@@ -6,10 +6,13 @@ population genetics data, variant frequencies, and gene constraint metrics
 using GraphQL.
 """
 
+import hashlib
+import json
 import re
 import requests
 from typing import Dict, Any, Optional, Tuple
 from .base_tool import BaseTool
+from .http_utils import request_with_retry
 from .tool_registry import register_tool
 
 
@@ -214,14 +217,13 @@ class gnomADGraphQLTool(BaseTool):
         )
         self.timeout = 30
 
+    def _post(self, payload):
+        return self.session.post(self.endpoint_url, json=payload, timeout=self.timeout)
+
     def run(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Execute GraphQL query with given arguments."""
         try:
-            response = self.session.post(
-                self.endpoint_url,
-                json={"query": self.query_schema, "variables": arguments},
-                timeout=self.timeout,
-            )
+            response = self._post({"query": self.query_schema, "variables": arguments})
             status_code = getattr(response, "status_code", None)
             response.raise_for_status()
             result = response.json()
@@ -415,6 +417,54 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
                 "exome { ac an populations { id ac an } } } }"
             )
 
+    def _post(self, payload):
+        if getattr(self, "_include_frequency_evidence", False):
+            return request_with_retry(
+                self.session,
+                "POST",
+                self.endpoint_url,
+                json=payload,
+                timeout=self.timeout,
+            )
+        return super()._post(payload)
+
+    @staticmethod
+    def _observation_id(value):
+        canonical = json.dumps(value, sort_keys=True, separators=(",", ":"))
+        return "gnomad_" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def _frequency_observation(self, variant, dataset, callset, source_url):
+        block = variant.get(callset)
+        if block is None:
+            return None
+        faf95 = block.get("faf95")
+        faf99 = block.get("faf99")
+        observation = {
+            "variant_id": variant.get("variant_id"),
+            "dataset": dataset,
+            "reference_genome": variant.get("reference_genome")
+            or resolve_dataset_assembly(dataset),
+            "callset": callset,
+            "ac": block.get("ac"),
+            "an": block.get("an"),
+            "af": self._compute_af(block.get("ac"), block.get("an")),
+            "faf95": faf95,
+            "faf99": faf99,
+            "fafmax": block.get("fafmax"),
+            "homozygote_count": block.get("homozygote_count"),
+            "filters": block.get("filters"),
+            "populations": block.get("populations"),
+            "source": {
+                "api_url": source_url,
+                "schema_url": (
+                    "https://github.com/broadinstitute/gnomad-browser/blob/main/"
+                    "graphql-api/src/graphql/types/variant.graphql"
+                ),
+            },
+        }
+        observation["observation_id"] = self._observation_id(observation)
+        return observation
+
     @staticmethod
     def _compute_af(ac, an):
         """Return ac/an, or None when an is missing/zero."""
@@ -453,6 +503,22 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
             return {"status": "error", "error": "variant_id is required", "data": None}
 
         dataset = arguments.get("dataset") or "gnomad_r4"
+        self._include_frequency_evidence = bool(
+            arguments.get("include_frequency_evidence", False)
+        )
+        if self._include_frequency_evidence:
+            self.query_schema = (
+                "query($variantId: String!, $dataset: DatasetId!) { "
+                "variant(variantId: $variantId, dataset: $dataset) { "
+                "variant_id reference_genome chrom pos ref alt rsid "
+                "genome { ac an homozygote_count filters faf95 { popmax popmax_population } "
+                "faf99 { popmax popmax_population } populations { id ac an homozygote_count } } "
+                "exome { ac an homozygote_count filters faf95 { popmax popmax_population } "
+                "faf99 { popmax popmax_population } populations { id ac an homozygote_count } } "
+                "joint { ac an homozygote_count filters "
+                "faf95 { popmax popmax_population } faf99 { popmax popmax_population } "
+                "populations { id ac an homozygote_count } } } }"
+            )
         graphql_args = {"variantId": variant_id, "dataset": dataset}
 
         result = super().run(graphql_args)
@@ -483,6 +549,16 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
         # dataset id was always reported here; the assembly and the structural
         # null now come with it.
         data.update(describe_dataset(dataset, data))
+        if self._include_frequency_evidence:
+            observations = [
+                self._frequency_observation(
+                    variant, dataset, callset, result.get("url")
+                )
+                for callset in ("joint", "genome", "exome")
+            ]
+            data["frequency_evidence"] = [
+                observation for observation in observations if observation is not None
+            ]
 
         return {
             "status": "success",

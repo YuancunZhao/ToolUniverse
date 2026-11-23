@@ -711,6 +711,11 @@
           "type": "string",
           "default": "gnomad_r4",
           "description": "gnomAD dataset ID. Allowed values: gnomad_r4, gnomad_r4_non_ukb, gnomad_r3, gnomad_r3_controls_and_biobanks, gnomad_r3_non_cancer, gnomad_r3_non_neuro, gnomad_r3_non_topmed, gnomad_r3_non_v2, gnomad_r2_1, gnomad_r2_1_controls, gnomad_r2_1_non_neuro, gnomad_r2_1_non_cancer, gnomad_r2_1_non_topmed, exac. Coverage: gnomad_r4* = GRCh38 with genomes + exomes; gnomad_r3* = GRCh38 with genomes ONLY (no exome component, so `exome` is always null); gnomad_r2_1* = GRCh37 with genomes + exomes; exac = GRCh37 with exomes only."
+        },
+        "include_frequency_evidence": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt in to content-addressed frequency_evidence observations with official joint/exome/genome FAF, ancestry AC/AN, homozygote_count, filters and dataset provenance. False preserves the legacy response shape."
         }
       },
       "required": [
@@ -754,6 +759,13 @@
             "dataset": {
               "type": "string",
               "description": "The gnomAD dataset that actually answered, including when it came from this tool's default."
+            },
+            "frequency_evidence": {
+              "type": "array",
+              "description": "Optional content-addressed observations with observation_id, callset, dataset, reference_genome, AC/AN, FAF, homozygote_count, filters and source locations; present only when include_frequency_evidence=true.",
+              "items": {
+                "type": "object"
+              }
             },
             "genome": {
               "type": [
