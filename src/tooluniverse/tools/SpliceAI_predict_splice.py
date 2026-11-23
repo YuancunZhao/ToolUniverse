@@ -4,17 +4,19 @@ SpliceAI_predict_splice
 Predict splice-altering effects using SpliceAI deep learning model. Returns delta scores for acce...
 """
 
-from typing import Any, Optional, Callable
+from collections.abc import Callable
+from typing import Any, Optional
+
 from ._shared_client import get_shared_client
 
 
 def SpliceAI_predict_splice(
     variant: str,
-    genome: Optional[str] = "38",
-    distance: Optional[int] = 50,
-    mask: Optional[bool] = False,
+    genome: str | None = "38",
+    distance: int | None = 50,
+    mask: bool | None = False,
     *,
-    stream_callback: Optional[Callable[[str], None]] = None,
+    stream_callback: Callable[[str], None] | None = None,
     use_cache: bool = False,
     validate: bool = True,
 ) -> dict[str, Any]:

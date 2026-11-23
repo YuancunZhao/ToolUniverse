@@ -4,14 +4,16 @@ ClinVar_get_submitted_records
 Retrieve the individual per-submitter assertions (SCV / ClinicalAssertion records) for a ClinVar ...
 """
 
-from typing import Any, Optional, Callable
+from collections.abc import Callable
+from typing import Any, Optional
+
 from ._shared_client import get_shared_client
 
 
 def ClinVar_get_submitted_records(
     variant_id: str,
     *,
-    stream_callback: Optional[Callable[[str], None]] = None,
+    stream_callback: Callable[[str], None] | None = None,
     use_cache: bool = False,
     validate: bool = True,
 ) -> dict[str, Any]:

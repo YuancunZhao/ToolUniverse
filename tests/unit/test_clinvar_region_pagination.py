@@ -11,7 +11,13 @@ def _reply(payload):
 
 def test_region_search_exposes_candidate_and_result_continuations():
     session = Mock()
-    esearch = {"esearchresult": {"count": "8", "idlist": ["1", "2", "3", "4"]}}
+    esearch = {
+        "esearchresult": {
+            "count": "8",
+            "idlist": ["1", "2", "3", "4"],
+            "querytranslation": "7[chr] AND window[chrpos37]",
+        }
+    }
     summaries = {
         "result": {
             str(i): {
@@ -58,7 +64,15 @@ def test_region_search_exposes_candidate_and_result_continuations():
 
 def test_region_search_passes_candidate_offset_to_entrez():
     session = Mock()
-    session.get.return_value = _reply({"esearchresult": {"count": "8", "idlist": []}})
+    session.get.return_value = _reply(
+        {
+            "esearchresult": {
+                "count": "8",
+                "idlist": [],
+                "querytranslation": "7[chr] AND window[chrpos37]",
+            }
+        }
+    )
     result = clinvar_variants_overlapping(
         session, "7", 100, 101, candidate_limit=4, candidate_offset=8
     )

@@ -6,6 +6,7 @@ token clinsig_vus[prop], NOT the naive clinsig_uncertain_significance[prop] the
 tool built, so it was a silent false-empty. The tool now ORs in the correct
 token via a clinsig-alias map.
 """
+
 from unittest.mock import patch
 
 import pytest
@@ -20,10 +21,21 @@ def _term_for(arguments):
     with patch.object(
         ClinVarSearchVariants,
         "_make_request",
-        return_value={"status": "success", "data": {}},
+        return_value={
+            "status": "success",
+            "data": {
+                "esearchresult": {
+                    "count": "1",
+                    "idlist": ["16870"],
+                    "querytranslation": "x[All Fields]",
+                }
+            },
+        },
     ) as mock_request:
         tool.run(arguments)
-    return mock_request.call_args[0][1]["term"]
+    return next(
+        c[0][1]["term"] for c in mock_request.call_args_list if "term" in c[0][1]
+    )
 
 
 def test_uncertain_significance_includes_vus_token():
@@ -36,7 +48,11 @@ def test_uncertain_significance_includes_vus_token():
 
 
 def test_underscore_and_casing_variants_also_get_vus():
-    for val in ("Uncertain_significance", "uncertain significance", "UNCERTAIN SIGNIFICANCE"):
+    for val in (
+        "Uncertain_significance",
+        "uncertain significance",
+        "UNCERTAIN SIGNIFICANCE",
+    ):
         term = _term_for({"gene": "BRCA2", "clinical_significance": val})
         assert "clinsig_vus[prop]" in term, val
 

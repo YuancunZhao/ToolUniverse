@@ -36,7 +36,7 @@ def _tool():
     return ClinVarSearchVariants({"name": "ClinVar_search_variants"})
 
 
-def _esearch_result(count, ids=None, query_translation=""):
+def _esearch_result(count, ids=None, query_translation="qt[All Fields]"):
     return {
         "status": "success",
         "data": {
@@ -63,7 +63,10 @@ def test_hyphenated_official_symbol_is_queried_with_hyphen_preserved():
         result = tool.run({"gene": "HLA-B"})
 
     assert mock_request.call_count == 1
-    assert mock_request.call_args[0][1]["term"] == "HLA-B[gene]"
+    assert (
+        next(c[0][1]["term"] for c in mock_request.call_args_list if "term" in c[0][1])
+        == "HLA-B[gene]"
+    )
     assert result["data"]["total_count"] == 130
 
 
@@ -114,7 +117,7 @@ def test_hyphenated_gene_with_no_real_match_stays_zero_after_fallback():
         side_effect=[
             _esearch_result(0),
             _esearch_result(0),
-            {"status": "success", "data": {"esearchresult": {"idlist": []}}},
+            _gene_db_result([]),
         ],
     ) as mock_request:
         result = tool.run({"gene": "NOT-A-REAL-GENE"})
@@ -135,7 +138,9 @@ def test_plain_gene_symbol_unaffected():
         tool.run({"gene": "BRCA2"})
 
     assert mock_request.call_count == 1
-    assert "BRCA2[gene]" in mock_request.call_args[0][1]["term"]
+    assert "BRCA2[gene]" in next(
+        c[0][1]["term"] for c in mock_request.call_args_list if "term" in c[0][1]
+    )
 
 
 def test_unrecognized_param_alone_names_itself_in_error():
@@ -179,7 +184,13 @@ def test_all_valid_params_have_no_ignored_parameters_key():
         "_make_request",
         return_value={
             "status": "success",
-            "data": {"esearchresult": {"idlist": [], "count": "1", "querytranslation": ""}},
+            "data": {
+                "esearchresult": {
+                    "idlist": [],
+                    "count": "1",
+                    "querytranslation": "BRCA2[gene]",
+                }
+            },
         },
     ):
         result = tool.run({"gene": "BRCA2"})
@@ -189,7 +200,20 @@ def test_all_valid_params_have_no_ignored_parameters_key():
 
 
 def _gene_db_result(ids):
-    return {"status": "success", "data": {"esearchresult": {"idlist": ids}}}
+    # Fix-A-20260922: a real gene-db eSearch response carries count and a
+    # querytranslation alongside the idlist; the alias resolver now
+    # validates the payload through _validate_esearch_payload, so a fixture
+    # without them would be a broken response, not a healthy one.
+    return {
+        "status": "success",
+        "data": {
+            "esearchresult": {
+                "idlist": ids,
+                "count": str(len(ids)),
+                "querytranslation": "sym[All Fields] AND human[orgn]",
+            }
+        },
+    }
 
 
 def _gene_summary_result(gene_id, current_symbol):
@@ -257,7 +281,10 @@ def test_gene_database_lookup_failure_does_not_crash_or_error():
         "_make_request",
         side_effect=[
             _esearch_result(0),
-            {"status": "error", "error": "Could not find a suitable TLS CA certificate bundle"},
+            {
+                "status": "error",
+                "error": "Could not find a suitable TLS CA certificate bundle",
+            },
         ],
     ) as mock_request:
         result = tool.run({"gene": "GBA"})

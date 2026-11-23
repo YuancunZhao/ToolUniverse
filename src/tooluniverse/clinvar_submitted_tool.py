@@ -244,6 +244,88 @@ def _citation_ids(assertion: ET.Element) -> List[str]:
     return out
 
 
+# The locations a ClinicalAssertion cites literature (Fix-F01-20261013:
+# confirmed against live VCV000013961 XML): a citation attached to the
+# classification itself (e.g. the functional-study basis of a Pathogenic
+# call), a citation attached to an AttributeSet (e.g. the methodology
+# reference of the asserting lab), a citation on observed evidence under
+# ObservedInList/ObservedIn/ObservedData, and a Citation placed directly
+# under the ClinicalAssertion. All are reported, each with its provenance,
+# because the same PMID can legitimately appear in several places for
+# different reasons.
+_CITATION_SOURCE_PATHS = (
+    "Citation",
+    "Classification/Citation",
+    "AttributeSet/Citation",
+    "ObservedInList/ObservedIn/ObservedData/Citation",
+)
+
+
+def _citations_from_assertion(
+    assertion: ET.Element, warnings: List[str]
+) -> List[Dict[str, Any]]:
+    """Collect per-submitter citations from a ClinicalAssertion.
+
+    Returns ``[{"pmid": ..., "title": None, "source_path": ...}, ...]`` --
+    titles are backfilled later from PubMed esummary. Only PubMed-sourced
+    IDs are exposed as ``pmid``; any other citation source is recorded as a
+    warning instead of being silently dropped. Duplicate (pmid, source_path)
+    pairs within the same submission are collapsed; the same PMID under a
+    DIFFERENT source_path is kept so the classification-vs-methodology-vs-
+    observed-evidence provenance survives.
+
+    Fix-F01-20261013: every ``Citation`` element in the assertion is
+    located by its relative path; a Citation found at a path OUTSIDE
+    ``_CITATION_SOURCE_PATHS`` is disclosed as a parse warning (so
+    ``citations_complete`` flips to False) rather than silently dropped --
+    no unfounded recursive collection of IDs from unknown locations.
+    """
+    citations: List[Dict[str, Any]] = []
+    seen = set()
+    scv_hint = None
+    accession = assertion.find("ClinVarAccession")
+    if accession is not None:
+        scv_hint = accession.get("Accession")
+    known_paths = frozenset(_CITATION_SOURCE_PATHS)
+    warned_paths = set()
+    # ElementTree elements carry no parent pointer: map descendants to
+    # parents once so each Citation's path relative to the assertion can
+    # be reconstructed cheaply.
+    parent_of = {child: parent for parent in assertion.iter() for child in parent}
+    for citation in assertion.iter("Citation"):
+        parts: List[str] = []
+        node: Optional[ET.Element] = citation
+        while node is not assertion:
+            parts.append(node.tag)
+            node = parent_of.get(node)
+        source_path = "/".join(reversed(parts))
+        if source_path not in known_paths:
+            if source_path not in warned_paths:
+                warned_paths.add(source_path)
+                warnings.append(
+                    f"{scv_hint or 'submission'}: citation present at "
+                    f"unsupported location {source_path!r}; not captured"
+                )
+            continue
+        for id_element in citation.findall("ID"):
+            source = id_element.get("Source")
+            pmid = (id_element.text or "").strip()
+            if not pmid:
+                continue
+            if source != "PubMed":
+                warnings.append(
+                    f"{scv_hint or 'submission'} {source_path}: citation "
+                    f"ID source {source!r} is not PubMed; not exposed as pmid"
+                )
+                continue
+            key = (pmid, source_path)
+            if key in seen:
+                continue
+            seen.add(key)
+            citations.append({"pmid": pmid, "title": None, "source_path": source_path})
+    return citations
+
+
 @register_tool("ClinVarSubmittedRecordsTool")
 class ClinVarSubmittedRecordsTool(BaseTool):
     """Return per-submitter (SCV / ClinicalAssertion) ClinVar records."""
@@ -345,9 +427,12 @@ class ClinVarSubmittedRecordsTool(BaseTool):
 
         aggregate = {"description": None, "review_status": None}
         submissions: List[Dict[str, Any]] = []
+        citation_warnings: List[str] = []
         if record is not None:
             aggregate = _aggregate_classification(record.find("Classifications"))
-            submissions = self._parse_assertions(record.find("ClinicalAssertionList"))
+            submissions, citation_warnings = self._parse_assertions(
+                record.find("ClinicalAssertionList")
+            )
 
         data = {
             "variation_id": variation_id,
@@ -358,6 +443,47 @@ class ClinVarSubmittedRecordsTool(BaseTool):
             "total_submissions": len(submissions),
             "submissions": submissions,
         }
+        # Fix-E-20260918: expose each submitter's citations (PMID, title,
+        # source path) and a single completeness flag. Titles are not in the
+        # VCV XML, so they are backfilled with ONE batch PubMed esummary
+        # request; backfill failure leaves title=None, records a warning and
+        # flips citations_complete to False -- it never discards the variant
+        # details that were already successfully retrieved.
+        all_pmids = sorted(
+            {
+                citation["pmid"]
+                for submission in submissions
+                for citation in submission.get("citations", [])
+            }
+        )
+        titles: Dict[str, Optional[str]] = {}
+        if all_pmids:
+            titles, backfill_warnings = self._backfill_pubmed_titles(all_pmids)
+            citation_warnings.extend(backfill_warnings)
+            for submission in submissions:
+                for citation in submission.get("citations", []):
+                    citation["title"] = titles.get(citation["pmid"])
+            missing = [
+                citation["pmid"]
+                for submission in submissions
+                for citation in submission.get("citations", [])
+                if citation.get("title") is None
+            ]
+            if missing:
+                citation_warnings.append(
+                    "No PubMed title retrieved for PMID(s): "
+                    + ", ".join(sorted(set(missing)))
+                )
+        # Fix-R2-20260922: complete only when BOTH parsing and enrichment
+        # finished cleanly. "No citations at all" is complete, but a
+        # parse warning must NOT be overridden by the empty-PMID shortcut
+        # (e.g. a non-PubMed citation ID produced a warning and zero
+        # outputtable PMIDs -- enrichment cannot be called complete).
+        data["citations_complete"] = not citation_warnings and (
+            not all_pmids or all(titles.get(pmid) is not None for pmid in all_pmids)
+        )
+        if citation_warnings:
+            data["citation_warnings"] = citation_warnings
         metadata = {
             "source": "NCBI ClinVar efetch (rettype=vcv)",
             "endpoint": self.EFETCH_URL,
@@ -373,12 +499,69 @@ class ClinVarSubmittedRecordsTool(BaseTool):
         return {"status": "success", "data": data, "metadata": metadata}
 
     @staticmethod
+    def _backfill_pubmed_titles(
+        pmids: List[str],
+    ) -> "tuple[Dict[str, Optional[str]], List[str]]":
+        """Fetch article titles for PMIDs with ONE batch PubMed esummary call.
+
+        Mirrors the request shape of pubmed_tool.py's summary fetch (same
+        endpoint, same retmode) without adding a dependency on that tool's
+        session/rate-limit machinery. Returns (titles, warnings); a failed
+        fetch/parse yields ({}, [warning]) so every title stays None and
+        citations_complete flips to False downstream.
+        """
+        url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+        try:
+            response = requests.get(
+                url,
+                params={"db": "pubmed", "id": ",".join(pmids), "retmode": "json"},
+                timeout=30,
+                headers={"User-Agent": "ToolUniverse/1.0"},
+            )
+        except requests.exceptions.RequestException as exc:
+            return {}, [f"PubMed title backfill request failed: {exc}"]
+        if response.status_code != 200:
+            return {}, [f"PubMed title backfill returned HTTP {response.status_code}"]
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            return {}, [f"PubMed title backfill returned invalid JSON: {exc}"]
+        # Fix-R2-20260922: the top-level JSON value is not guaranteed to be
+        # an object -- a proxy can hand back [], null or a scalar, and
+        # calling .get on those would raise AttributeError out of the tool
+        # and discard the already-retrieved variant record.
+        if not isinstance(payload, dict):
+            return {}, [
+                "PubMed title backfill response was not a JSON object "
+                f"(got {type(payload).__name__}); all titles left unresolved"
+            ]
+        result = payload.get("result", {})
+        if not isinstance(result, dict):
+            return {}, ["PubMed title backfill response missing 'result' object"]
+        titles: Dict[str, Optional[str]] = {}
+        for pmid in pmids:
+            article = result.get(pmid)
+            if isinstance(article, dict):
+                # Fix-R2-20260922: a title is only usable as a non-blank
+                # string; missing/blank/wrong-typed values stay None so the
+                # PMID is disclosed downstream as unresolved.
+                title = article.get("title")
+                titles[pmid] = (
+                    title if isinstance(title, str) and title.strip() else None
+                )
+            else:
+                titles[pmid] = None
+        return titles, []
+
+    @staticmethod
     def _parse_assertions(
         assertion_list: Optional[ET.Element],
-    ) -> List[Dict[str, Any]]:
+    ) -> "tuple[List[Dict[str, Any]], List[str]]":
+        """Return (submissions, parse_warnings)."""
         if assertion_list is None:
-            return []
+            return [], []
 
+        parse_warnings: List[str] = []
         submissions: List[Dict[str, Any]] = []
         for assertion in assertion_list.findall("ClinicalAssertion"):
             accession = assertion.find("ClinVarAccession")
@@ -418,8 +601,8 @@ class ClinVarSubmittedRecordsTool(BaseTool):
                     None if contributes is None else contributes.lower() == "true"
                 ),
                 "assertion_method": _assertion_method(assertion),
-                "citations": _citation_ids(assertion),
+                "citations": _citations_from_assertion(assertion, parse_warnings),
             }
             record.update(_observed_in_details(assertion))
             submissions.append(record)
-        return submissions
+        return submissions, parse_warnings

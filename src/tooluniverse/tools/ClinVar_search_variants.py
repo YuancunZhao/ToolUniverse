@@ -4,24 +4,26 @@ ClinVar_search_variants
 Search ClinVar variants with explicit offset pagination. Returns the true total plus returned, tr...
 """
 
-from typing import Any, Optional, Callable
+from collections.abc import Callable
+from typing import Any, Optional
+
 from ._shared_client import get_shared_client
 
 
 def ClinVar_search_variants(
-    gene: Optional[str] = None,
-    condition: Optional[str] = None,
-    variant_id: Optional[str] = None,
-    variant_name: Optional[str | list[Any]] = None,
-    max_results: Optional[int] = 20,
-    limit: Optional[int] = None,
-    offset: Optional[int] = 0,
-    clinical_significance: Optional[str] = None,
-    gene_symbol: Optional[str] = None,
-    significance: Optional[str] = None,
-    query: Optional[str] = None,
+    gene: str | None = None,
+    condition: str | None = None,
+    variant_id: str | None = None,
+    max_results: int | None = 20,
+    limit: int | None = None,
+    clinical_significance: str | None = None,
+    gene_symbol: str | None = None,
+    significance: str | None = None,
+    query: str | None = None,
+    variant_name: str | list[Any] | None = None,
+    offset: int | None = 0,
     *,
-    stream_callback: Optional[Callable[[str], None]] = None,
+    stream_callback: Callable[[str], None] | None = None,
     use_cache: bool = False,
     validate: bool = True,
 ) -> dict[str, Any]:
@@ -36,14 +38,10 @@ def ClinVar_search_variants(
         Disease or condition name (e.g., 'breast cancer', 'diabetes') At least one of...
     variant_id : str
         ClinVar variant ID (e.g., '12345') At least one of gene, condition, or varian...
-    variant_name : str | list[Any]
-        Protein change or HGVS notation to search for (e.g., 'Glu6Val', 'V600E', 'c.2...
     max_results : int
         Maximum number of results to return (default: 20). Alias: limit.
     limit : int
         Alias for max_results: maximum number of results to return.
-    offset : int
-        Zero-based result offset, mapped to NCBI ESearch retstart. Continue with data...
     clinical_significance : str
         Filter by clinical significance. Must be one of the classes ClinVar's index a...
     gene_symbol : str
@@ -52,6 +50,10 @@ def ClinVar_search_variants(
         Alias for clinical_significance (e.g., "pathogenic", "benign", "uncertain_sig...
     query : str
         Alias for condition. Free-text search mapped to condition/disease field.
+    variant_name : str | list[Any]
+        Protein change or HGVS notation to search for (e.g., 'Glu6Val', 'V600E', 'c.2...
+    offset : int
+        Zero-based result offset, mapped to NCBI ESearch retstart. Continue with data...
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False
@@ -72,14 +74,14 @@ def ClinVar_search_variants(
             "gene": gene,
             "condition": condition,
             "variant_id": variant_id,
-            "variant_name": variant_name,
             "max_results": max_results,
             "limit": limit,
-            "offset": offset,
             "clinical_significance": clinical_significance,
             "gene_symbol": gene_symbol,
             "significance": significance,
             "query": query,
+            "variant_name": variant_name,
+            "offset": offset,
         }.items()
         if v is not None
     }
