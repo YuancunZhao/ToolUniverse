@@ -313,7 +313,7 @@ def test_observed_and_direct_citations_match_submitted_records_entry():
     sub_cits = [
         (c["pmid"], c["source_path"])
         for s in sub_result["data"]["submissions"]
-        for c in s["citations"]
+        for c in s["citation_details"]
     ]
     detail_cits = [
         (c["pmid"], c["source_path"]) for c in details_result["data"]["citations"]

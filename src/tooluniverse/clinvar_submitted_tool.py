@@ -443,8 +443,8 @@ class ClinVarSubmittedRecordsTool(BaseTool):
             "total_submissions": len(submissions),
             "submissions": submissions,
         }
-        # Fix-E-20260918: expose each submitter's citations (PMID, title,
-        # source path) and a single completeness flag. Titles are not in the
+        # Fix-E-20260918: expose each submitter's citation_details (PMID,
+        # title, source path) and a single completeness flag. Titles are not in the
         # VCV XML, so they are backfilled with ONE batch PubMed esummary
         # request; backfill failure leaves title=None, records a warning and
         # flips citations_complete to False -- it never discards the variant
@@ -453,7 +453,7 @@ class ClinVarSubmittedRecordsTool(BaseTool):
             {
                 citation["pmid"]
                 for submission in submissions
-                for citation in submission.get("citations", [])
+                for citation in submission.get("citation_details", [])
             }
         )
         titles: Dict[str, Optional[str]] = {}
@@ -461,12 +461,12 @@ class ClinVarSubmittedRecordsTool(BaseTool):
             titles, backfill_warnings = self._backfill_pubmed_titles(all_pmids)
             citation_warnings.extend(backfill_warnings)
             for submission in submissions:
-                for citation in submission.get("citations", []):
+                for citation in submission.get("citation_details", []):
                     citation["title"] = titles.get(citation["pmid"])
             missing = [
                 citation["pmid"]
                 for submission in submissions
-                for citation in submission.get("citations", [])
+                for citation in submission.get("citation_details", [])
                 if citation.get("title") is None
             ]
             if missing:
@@ -601,7 +601,10 @@ class ClinVarSubmittedRecordsTool(BaseTool):
                     None if contributes is None else contributes.lower() == "true"
                 ),
                 "assertion_method": _assertion_method(assertion),
-                "citations": _citations_from_assertion(assertion, parse_warnings),
+                "citations": _citation_ids(assertion),
+                "citation_details": _citations_from_assertion(
+                    assertion, parse_warnings
+                ),
             }
             record.update(_observed_in_details(assertion))
             submissions.append(record)

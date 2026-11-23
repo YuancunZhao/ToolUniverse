@@ -1622,7 +1622,7 @@ class ClinVarGetVariantDetails(ClinVarRESTTool):
         return result
 
     def _submitter_citations(self, variant_id) -> Dict[str, Any]:
-        """Flatten submitter citations via ClinVarSubmittedRecordsTool.
+        """Flatten submitter citation_details via ClinVarSubmittedRecordsTool.
 
         Fix-R3-20260922: the flattened ``citations`` list keeps PER-SUBMITTER
         attribution -- two submitters citing the same PMID appear as two
@@ -1647,7 +1647,7 @@ class ClinVarGetVariantDetails(ClinVarRESTTool):
         data = submitted.get("data", {})
         citations: List[Dict[str, Any]] = []
         for submission in data.get("submissions", []):
-            for citation in submission.get("citations", []):
+            for citation in submission.get("citation_details", []):
                 citations.append(
                     {
                         "pmid": citation.get("pmid"),

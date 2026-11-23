@@ -2,7 +2,7 @@
   {
     "type": "ClinVarSubmittedRecordsTool",
     "name": "ClinVar_get_submitted_records",
-    "description": "Retrieve the individual per-submitter assertions (SCV / ClinicalAssertion records) for a ClinVar variant. Unlike ClinVar_search_variants / ClinVar_get_variant_details / ClinVar_get_clinical_significance (which use esummary and return only the single AGGREGATE germline classification), this tool calls NCBI eutils efetch (rettype=vcv) and parses the full VariationArchive XML to expose every submitter's own classification, review status, condition and last-evaluated date. Use this when you need to see who classified a variant and how (e.g. to inspect conflicting interpretations behind a 'Conflicting classifications of pathogenicity' aggregate). Keyless NCBI endpoint. Each submission also carries whether ClinVar counted it in the aggregate classification (contributes_to_aggregate_classification), how the observation was collected, the allele origin and affected status, the assertion method and cited PubMed ids, and -- where the submitter gave them -- sex, age bounds and HPO clinical features. Citation titles are backfilled with one batched PubMed esummary call; citations_complete=false plus citation_warnings disclose any incomplete part.",
+    "description": "Retrieve the individual per-submitter assertions (SCV / ClinicalAssertion records) for a ClinVar variant. Unlike ClinVar_search_variants / ClinVar_get_variant_details / ClinVar_get_clinical_significance (which use esummary and return only the single AGGREGATE germline classification), this tool calls NCBI eutils efetch (rettype=vcv) and parses the full VariationArchive XML to expose every submitter's own classification, review status, condition and last-evaluated date. Use this when you need to see who classified a variant and how (e.g. to inspect conflicting interpretations behind a 'Conflicting classifications of pathogenicity' aggregate). Keyless NCBI endpoint. Each submission also carries whether ClinVar counted it in the aggregate classification (contributes_to_aggregate_classification), how the observation was collected, the allele origin and affected status, the assertion method and cited PubMed ids, and -- where the submitter gave them -- sex, age bounds and HPO clinical features. citations is the upstream-compatible PMID string list from Classification/Citation; citation_details preserves every supported source path with title backfilled by one batched PubMed esummary call; citations_complete=false plus citation_warnings disclose any incomplete part.",
     "parameter": {
       "type": "object",
       "properties": {
@@ -158,7 +158,14 @@
                   },
                   "citations": {
                     "type": "array",
-                    "description": "Citations this submitter attached to the assertion, from all supported XML locations (direct Citation, Classification/Citation, AttributeSet/Citation, and ObservedInList/ObservedIn/ObservedData/Citation). Deduplicated within this submission and source path only; the same PMID under different submitters or paths stays separate.",
+                    "description": "PubMed ids from Classification/Citation only, deduplicated by first occurrence (upstream-compatible list of strings).",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "citation_details": {
+                    "type": "array",
+                    "description": "Detailed citations from all supported XML locations (direct Citation, Classification/Citation, AttributeSet/Citation, and ObservedInList/ObservedIn/ObservedData/Citation). Deduplicated within this submission and source path only; the same PMID under different submitters or paths stays separate.",
                     "items": {
                       "type": "object",
                       "properties": {
