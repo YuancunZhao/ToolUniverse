@@ -7,8 +7,10 @@ Genetics): ``ClinicalAssertion/Classification/Citation`` carries PMID
 used to discard entirely.
 
 Contract pinned here:
-- every submission gains ``citations`` entries with ``pmid``, ``title``
-  and ``source_path``; duplicate (pmid, source_path) pairs inside one
+- ``citations`` is the upstream-compatible list of PMID strings from
+  ``Classification/Citation`` only, deduplicated by first occurrence;
+- ``citation_details`` carries ``pmid``, ``title`` and ``source_path`` from
+  every supported location; duplicate (pmid, source_path) pairs inside one
   submission collapse, but the SAME PMID under different source paths
   survives (classification vs methodology provenance), as does the same
   PMID across different submitters;
@@ -22,6 +24,7 @@ Contract pinned here:
 All network access is mocked; no test reaches NCBI.
 """
 
+import json
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
@@ -133,11 +136,24 @@ def test_both_citation_locations_captured_with_source_path():
     assert result["status"] == "success"
     subs = result["data"]["submissions"]
     assert len(subs) == 1
-    cits = subs[0]["citations"]
+    assert subs[0]["citations"] == ["31573083"]
+    cits = subs[0]["citation_details"]
     assert {c["pmid"]: c["source_path"] for c in cits} == {
         "31573083": "Classification/Citation",
         "28492532": "AttributeSet/Citation",
     }
+
+
+def test_submitted_output_schema_splits_legacy_citations_and_details():
+    registry = json.load(open("src/tooluniverse/data/clinvar_submitted_tools.json"))
+    entry = next(t for t in registry if t["name"] == "ClinVar_get_submitted_records")
+    submission_props = entry["return_schema"]["oneOf"][0]["properties"]["submissions"][
+        "items"
+    ]["properties"]
+    assert submission_props["citations"]["items"]["type"] == "string"
+    detail_schema = submission_props["citation_details"]["items"]
+    assert detail_schema["type"] == "object"
+    assert set(detail_schema["properties"]) == {"pmid", "title", "source_path"}
 
 
 def test_titles_backfilled_and_complete():
@@ -147,7 +163,7 @@ def test_titles_backfilled_and_complete():
         titles_payload=_titles({"31573083": "A functional study of NF1"}),
     )
     assert result["status"] == "success"
-    cit = result["data"]["submissions"][0]["citations"][0]
+    cit = result["data"]["submissions"][0]["citation_details"][0]
     assert cit["title"] == "A functional study of NF1"
     assert result["data"]["citations_complete"] is True
     assert "citation_warnings" not in result["data"]
@@ -161,7 +177,7 @@ def test_title_backfill_failure_keeps_pmid_null_title_warning():
         titles_error=_requests.exceptions.ConnectionError("boom"),
     )
     assert result["status"] == "success"  # variant details survive
-    cit = result["data"]["submissions"][0]["citations"][0]
+    cit = result["data"]["submissions"][0]["citation_details"][0]
     assert cit["pmid"] == "31573083"
     assert cit["title"] is None
     assert result["data"]["citations_complete"] is False
@@ -182,7 +198,9 @@ def test_missing_pmid_in_esummary_response_is_incomplete():
         titles_payload=_titles({"31573083": "Known title"}),  # 99999999 absent
     )
     assert result["status"] == "success"
-    by_pmid = {c["pmid"]: c for c in result["data"]["submissions"][0]["citations"]}
+    by_pmid = {
+        c["pmid"]: c for c in result["data"]["submissions"][0]["citation_details"]
+    }
     assert by_pmid["31573083"]["title"] == "Known title"
     assert by_pmid["99999999"]["title"] is None
     assert result["data"]["citations_complete"] is False
@@ -200,7 +218,9 @@ def test_duplicate_pmid_same_path_collapses_same_pmid_two_paths_survives():
         }
     )
     result = _run_with(xml, titles_payload=_titles({}))
-    cits = result["data"]["submissions"][0]["citations"]
+    submission = result["data"]["submissions"][0]
+    assert submission["citations"] == ["123"]
+    cits = submission["citation_details"]
     assert len(cits) == 2
     assert {c["source_path"] for c in cits} == {
         "Classification/Citation",
@@ -217,8 +237,9 @@ def test_same_pmid_across_submitters_preserved():
     )
     result = _run_with(xml, titles_payload=_titles({"42": "Shared"}))
     subs = result["data"]["submissions"]
-    assert [s["citations"][0]["pmid"] for s in subs] == ["42", "42"]
-    assert all(s["citations"][0]["title"] == "Shared" for s in subs)
+    assert [s["citations"] for s in subs] == [["42"], ["42"]]
+    assert [s["citation_details"][0]["pmid"] for s in subs] == ["42", "42"]
+    assert all(s["citation_details"][0]["title"] == "Shared" for s in subs)
 
 
 def test_no_citations_empty_list_and_complete_true():
@@ -226,6 +247,7 @@ def test_no_citations_empty_list_and_complete_true():
     result = _run_with(xml)
     assert result["status"] == "success"
     assert result["data"]["submissions"][0]["citations"] == []
+    assert result["data"]["submissions"][0]["citation_details"] == []
     assert result["data"]["citations_complete"] is True
 
 
@@ -245,6 +267,7 @@ def test_non_pubmed_citation_source_warned_not_exposed():
     assert result["status"] == "success"
     subs = result["data"]["submissions"]
     assert subs[0]["citations"] == []
+    assert subs[0]["citation_details"] == []
     assert any("not PubMed" in w for w in result["data"].get("citation_warnings", []))
     # Fix-R2-20260922: the parse warning must NOT be overridden by the
     # empty-PMID shortcut -- enrichment is not complete here.
@@ -264,9 +287,9 @@ def test_non_object_esummary_payload_warns_and_keeps_records(bad_payload):
     assert result["status"] == "success"
     sub = result["data"]["submissions"][0]
     assert sub["scv_accession"] == "SCV1.1"
-    assert sub["citations"][0]["pmid"] == "31573083"
-    assert sub["citations"][0]["source_path"] == "Classification/Citation"
-    assert sub["citations"][0]["title"] is None
+    assert sub["citation_details"][0]["pmid"] == "31573083"
+    assert sub["citation_details"][0]["source_path"] == "Classification/Citation"
+    assert sub["citation_details"][0]["title"] is None
     assert result["data"]["citations_complete"] is False
     warnings = result["data"]["citation_warnings"]
     assert any("was not a JSON object" in w for w in warnings)
@@ -277,7 +300,7 @@ def test_corrupted_result_object_warns_and_keeps_records():
     xml = _vcv_xml({"SCV1": [("Classification/Citation", "31573083")]})
     result = _run_with(xml, titles_payload={"result": "corrupted"})
     assert result["status"] == "success"
-    assert result["data"]["submissions"][0]["citations"][0]["pmid"] == "31573083"
+    assert result["data"]["submissions"][0]["citation_details"][0]["pmid"] == "31573083"
     assert result["data"]["citations_complete"] is False
     assert any(
         "missing 'result' object" in w for w in result["data"]["citation_warnings"]
@@ -289,7 +312,7 @@ def test_blank_or_non_string_title_stays_null_with_pmid_disclosed(bad_title):
     xml = _vcv_xml({"SCV1": [("Classification/Citation", "31573083")]})
     result = _run_with(xml, titles_payload=_titles({"31573083": bad_title}))
     assert result["status"] == "success"
-    citation = result["data"]["submissions"][0]["citations"][0]
+    citation = result["data"]["submissions"][0]["citation_details"][0]
     assert citation["pmid"] == "31573083"
     assert citation["title"] is None
     assert result["data"]["citations_complete"] is False
@@ -310,7 +333,7 @@ def test_partial_title_success_keeps_the_successful_half():
     )
     result = _run_with(xml, titles_payload=_titles({"111": "Good title", "222": ""}))
     assert result["status"] == "success"
-    citations = result["data"]["submissions"][0]["citations"]
+    citations = result["data"]["submissions"][0]["citation_details"]
     by_pmid = {c["pmid"]: c for c in citations}
     assert by_pmid["111"]["title"] == "Good title"
     assert by_pmid["222"]["title"] is None
@@ -324,7 +347,7 @@ def test_request_failure_already_warns_without_raising():
     xml = _vcv_xml({"SCV1": [("Classification/Citation", "31573083")]})
     result = _run_with(xml, titles_error=_requests.exceptions.ConnectionError("boom"))
     assert result["status"] == "success"
-    assert result["data"]["submissions"][0]["citations"][0]["pmid"] == "31573083"
+    assert result["data"]["submissions"][0]["citation_details"][0]["pmid"] == "31573083"
     assert result["data"]["citations_complete"] is False
     assert any("request failed" in w for w in result["data"]["citation_warnings"])
 
@@ -431,7 +454,8 @@ def test_observed_data_citation_captured_with_exact_source_path():
     )
     assert result["status"] == "success"
     sub = result["data"]["submissions"][0]
-    assert sub["citations"] == [
+    assert sub["citations"] == []
+    assert sub["citation_details"] == [
         {
             "pmid": "12068308",
             "title": "BRAF observed-evidence title",
@@ -450,9 +474,9 @@ def test_direct_citation_under_assertion_extracted():
     result = _run_with(xml, titles_payload=_titles({"31573083": "Direct cite"}))
     assert result["status"] == "success"
     sub = result["data"]["submissions"][0]
-    assert [(c["pmid"], c["source_path"], c["title"]) for c in sub["citations"]] == [
-        ("31573083", "Citation", "Direct cite")
-    ]
+    assert [
+        (c["pmid"], c["source_path"], c["title"]) for c in sub["citation_details"]
+    ] == [("31573083", "Citation", "Direct cite")]
     assert result["data"]["citations_complete"] is True
 
 
@@ -473,12 +497,12 @@ def test_new_paths_attribution_and_dedup():
     result = _run_with(xml, titles_payload=_titles({"42": "Shared"}))
     assert result["status"] == "success"
     subs = result["data"]["submissions"]
-    assert {c["source_path"] for c in subs[0]["citations"]} == {
+    assert {c["source_path"] for c in subs[0]["citation_details"]} == {
         "ObservedInList/ObservedIn/ObservedData/Citation",
         "Citation",
     }
-    assert len(subs[0]["citations"]) == 2
-    assert [(s["scv_accession"], s["citations"][0]["pmid"]) for s in subs] == [
+    assert len(subs[0]["citation_details"]) == 2
+    assert [(s["scv_accession"], s["citation_details"][0]["pmid"]) for s in subs] == [
         ("SCV1.1", "42"),
         ("SCV2.1", "42"),
     ]
@@ -492,7 +516,7 @@ def test_unsupported_citation_location_warns_and_marks_incomplete():
     result = _run_with(xml)
     assert result["status"] == "success"
     sub = result["data"]["submissions"][0]
-    assert sub["citations"] == []
+    assert sub["citation_details"] == []
     warnings = result["data"].get("citation_warnings", [])
     assert any(
         "unsupported location" in w and "StudyList/Study/Citation" in w
@@ -510,7 +534,7 @@ def test_observed_data_non_pubmed_source_warned_not_exposed():
     result = _run_with(xml)
     assert result["status"] == "success"
     sub = result["data"]["submissions"][0]
-    assert sub["citations"] == []
+    assert sub["citation_details"] == []
     assert any(
         "not PubMed" in w and "ObservedInList/ObservedIn/ObservedData/Citation" in w
         for w in result["data"].get("citation_warnings", [])
