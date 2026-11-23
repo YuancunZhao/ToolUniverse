@@ -12,7 +12,8 @@ clinical judgement.
 """
 
 import math
-from typing import Dict, Any, Callable, Optional
+from typing import Dict, Any, Callable, List, Optional
+from urllib.parse import urlparse
 
 from .base_tool import BaseTool
 from .tool_registry import register_tool
@@ -780,6 +781,797 @@ def _ascvd(a: Dict[str, Any]) -> Dict[str, Any]:
     return _ok(risk, f"10-year ASCVD risk {risk}% — {band} risk", comp, **extra)
 
 
+# --------------------------------------------------------------------------- #
+# ACMG/AMP germline variant classification (Tavtigian 2020 point system)
+# --------------------------------------------------------------------------- #
+# The classification workflow splits responsibilities: an outer LLM evaluates
+# each of the 28 ACMG/AMP criteria against collected facts and the applicable
+# ClinGen specification; this handler only checks that input contract and
+# computes the deterministic result. It accepts no caller-supplied score,
+# classification, point override, or threshold -- the four input keys below
+# are the whole surface.
+_ACMG_PATHOGENIC = frozenset(
+    {
+        "PVS1",
+        "PS1",
+        "PS2",
+        "PS3",
+        "PS4",
+        "PM1",
+        "PM2",
+        "PM3",
+        "PM4",
+        "PM5",
+        "PM6",
+        "PP1",
+        "PP2",
+        "PP3",
+        "PP4",
+        "PP5",
+    }
+)
+_ACMG_BENIGN = frozenset(
+    {
+        "BA1",
+        "BS1",
+        "BS2",
+        "BS3",
+        "BS4",
+        "BP1",
+        "BP2",
+        "BP3",
+        "BP4",
+        "BP5",
+        "BP6",
+        "BP7",
+    }
+)
+_ACMG_CRITERIA = _ACMG_PATHOGENIC | _ACMG_BENIGN  # exactly 28 codes
+
+# PP5/BP6 are retired per ClinGen SVI guidance; they may be recorded, never
+# scored.
+_ACMG_RETIRED = frozenset({"PP5", "BP6"})
+
+_ACMG_STATUSES = frozenset(
+    {
+        "met",
+        "not_met",
+        "not_assessed",
+        "not_applicable",
+        "needs_review",
+        "deprecated",
+    }
+)
+
+# Tavtigian 2020 points by applied strength. BA1 is deliberately absent: it
+# runs the stand-alone path and never converts to points.
+_ACMG_STRENGTH_POINTS = {
+    "Supporting": 1,
+    "Moderate": 2,
+    "Strong": 4,
+    "VeryStrong": 8,
+}
+
+_ACMG_TOP_KEYS = ("variant_context", "rule_context", "evidence", "blocking_issues")
+_ACMG_EVIDENCE_KEYS = (
+    "criterion",
+    "status",
+    "strength",
+    "rationale",
+    "source_refs",
+    "rule_refs",
+    "evidence_ids",
+)
+# 2026-11-03: the one sanctioned optional evidence field -- the raw SVI
+# point-table value for a met PP1/PP4 record (see the scoring loop).
+_ACMG_EVIDENCE_OPTIONAL_KEYS = ("svi_points",)
+_ACMG_CSPEC_STATUSES = frozenset(
+    {"released_spec_found", "no_released_spec", "unresolved", "failed"}
+)
+_ACMG_METHOD = "tavtigian2020"
+
+
+def _acmg_error(message: str) -> ValueError:
+    return ValueError(f"ACMG_calculate_classification: {message}")
+
+
+def _acmg_num(value: float):
+    """Normalize a point sum for output: integral sums stay int, every
+    other value keeps its full computed precision. Display rounding is
+    deliberately absent -- at ec350710 the one-decimal rounding of a
+    1+2+2.99=5.99 total produced a self-contradictory receipt
+    (classification "VUS" computed on the unrounded value beside a
+    total_score of 6.0, inside the Likely Pathogenic band; a synthetic
+    contract counterexample, not a real clinical case, and not an
+    actual Likely Pathogenic return). Classification and total_score
+    now both use this same unrounded value (2026-11-09 acceptance
+    finding; provenance corrected in the 2026-11-09 closeout)."""
+    if float(value).is_integer():
+        return int(value)
+    return value
+
+
+def _acmg_fsum(values, what: str) -> float:
+    """math.fsum with explicit failure: a sum that overflows the float
+    range (or collapses to inf/nan) must surface as status:"error", never
+    as a zeroed score or a non-JSON-serializable receipt."""
+    try:
+        total = math.fsum(values)
+    except OverflowError as exc:
+        raise _acmg_error(f"{what} overflows the float range") from exc
+    if not math.isfinite(total):
+        raise _acmg_error(f"{what} is not a finite number")
+    return total
+
+
+def _acmg_classify(total: float) -> str:
+    """Map a Tavtigian 2020 point total to its five-tier classification.
+
+    Boundary comparisons are continuous: Pathogenic >= 10, Likely
+    Pathogenic >= 6, VUS >= 0, Likely Benign > -7, Benign <= -7. Integer
+    totals keep their classic classes (-6 -> Likely Benign, -7 -> Benign);
+    the -7 < total < 0 band extends Likely Benign to fractional totals
+    (e.g. PP1 0.4 + benign -7 = -6.6), a project decision for svi_points
+    input, not a new SVI recommendation.
+    """
+    if total >= 10:
+        return "Pathogenic"
+    if total >= 6:
+        return "Likely Pathogenic"
+    if total >= 0:
+        return "VUS"
+    if total > -7:
+        return "Likely Benign"
+    return "Benign"
+
+
+def _acmg_envelope(data: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "status": "success",
+        "data": data,
+        "metadata": {"calculator_type": "variant_classification"},
+    }
+
+
+def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministic Tavtigian 2020 classification from a full 28-code review.
+
+    Input contract (exact keys, nothing else is accepted):
+      * ``variant_context`` -- one normalized variant, gene, disease,
+        inheritance mode. Identity/scenario ambiguity belongs in
+        ``blocking_issues``, not in extra keys.
+      * ``rule_context`` -- CSpec lookup status, specification id/version/
+        source, whether the applicable rules were read completely, and the
+        combination method (only ``tavtigian2020`` is supported here).
+      * ``evidence`` -- exactly 28 records, one per ACMG/AMP code.
+      * ``blocking_issues`` -- explicit list; empty when nothing blocks.
+
+    Outcomes: ``computed`` (classification + points + contributions),
+    ``needs_review`` (classification null, reasons listed, records kept), or
+    ``status: error`` for structurally illegal input.
+    """
+    unexpected = set(a) - set(_ACMG_TOP_KEYS)
+    missing = [k for k in _ACMG_TOP_KEYS if k not in a]
+    if missing:
+        raise _acmg_error(f"missing required field(s): {', '.join(missing)}")
+    if unexpected:
+        # Also the guard for callers trying to pre-supply a score or
+        # classification: the calculator derives those itself.
+        raise _acmg_error(
+            f"unexpected field(s): {', '.join(sorted(unexpected))}. Only "
+            f"{', '.join(_ACMG_TOP_KEYS)} are accepted; scores, expected "
+            "classifications, point overrides, and thresholds are derived "
+            "here, not supplied."
+        )
+
+    variant_context = a["variant_context"]
+    if not isinstance(variant_context, dict):
+        raise _acmg_error("variant_context must be an object")
+    _ACMG_VC_KEYS = ("variant", "gene", "disease", "inheritance_mode")
+    missing_vc = [k for k in _ACMG_VC_KEYS if k not in variant_context]
+    if missing_vc:
+        raise _acmg_error(
+            "variant_context is missing field(s): "
+            f"{', '.join(missing_vc)} (all four are required; pass null for "
+            "unknown disease/inheritance_mode)"
+        )
+    extra_vc = set(variant_context) - set(_ACMG_VC_KEYS)
+    if extra_vc:
+        raise _acmg_error(
+            f"unexpected variant_context field(s): {', '.join(sorted(extra_vc))}"
+        )
+    for key in ("variant", "gene"):
+        value = variant_context[key]
+        if not isinstance(value, str) or not value.strip():
+            raise _acmg_error(
+                f"variant_context.{key} must be a non-empty string, got "
+                f"{value!r} (a single normalized variant and its gene); "
+                "resolve ambiguity before classifying"
+            )
+    # disease/inheritance_mode stay open questions as null or blank: the
+    # review is kept, but no formal classification is issued from them.
+    incomplete_context: List[str] = []
+    for key in ("disease", "inheritance_mode"):
+        value = variant_context[key]
+        if value is None:
+            incomplete_context.append(key)
+        elif not isinstance(value, str):
+            raise _acmg_error(
+                f"variant_context.{key} must be a string or null, got {value!r}"
+            )
+        elif not value.strip():
+            incomplete_context.append(key)
+
+    rule_context = a["rule_context"]
+    if not isinstance(rule_context, dict):
+        raise _acmg_error("rule_context must be an object")
+    _ACMG_RC_KEYS = (
+        "cspec_lookup_status",
+        "specification",
+        "applicable_rules_complete",
+        "combination_method",
+    )
+    missing_rc = [k for k in _ACMG_RC_KEYS if k not in rule_context]
+    if missing_rc:
+        raise _acmg_error("rule_context is missing field(s): " + ", ".join(missing_rc))
+    extra_rc = set(rule_context) - set(_ACMG_RC_KEYS)
+    if extra_rc:
+        raise _acmg_error(
+            f"unexpected rule_context field(s): {', '.join(sorted(extra_rc))}"
+        )
+    cspec_status = rule_context["cspec_lookup_status"]
+    if not isinstance(cspec_status, str) or cspec_status not in (_ACMG_CSPEC_STATUSES):
+        raise _acmg_error(
+            "rule_context.cspec_lookup_status must be one of "
+            f"{sorted(_ACMG_CSPEC_STATUSES)}, got {cspec_status!r}"
+        )
+    combination_method = rule_context["combination_method"]
+    if not isinstance(combination_method, str) or not combination_method.strip():
+        raise _acmg_error("rule_context.combination_method is required")
+    rules_complete = rule_context["applicable_rules_complete"]
+    if not isinstance(rules_complete, bool):
+        raise _acmg_error(
+            "rule_context.applicable_rules_complete must be a boolean "
+            f"(true/false), got {rules_complete!r}"
+        )
+    specification = rule_context["specification"]
+    if specification is not None:
+        if not isinstance(specification, dict):
+            raise _acmg_error(
+                "rule_context.specification must be null or an object, got "
+                f"{type(specification).__name__}"
+            )
+        _ACMG_SPEC_KEYS = ("id", "version", "source_url", "vcep")
+        missing_spec = [k for k in _ACMG_SPEC_KEYS if k not in specification]
+        if missing_spec:
+            raise _acmg_error(
+                "specification is missing field(s): " + ", ".join(missing_spec)
+            )
+        extra_spec = set(specification) - set(_ACMG_SPEC_KEYS)
+        if extra_spec:
+            raise _acmg_error(
+                "unexpected specification field(s): " + ", ".join(sorted(extra_spec))
+            )
+        for key in _ACMG_SPEC_KEYS:
+            value = specification[key]
+            if not isinstance(value, str) or not value.strip():
+                raise _acmg_error(
+                    f"specification.{key} must be a non-empty string, got {value!r}"
+                )
+        parsed_url = urlparse(specification["source_url"])
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+            raise _acmg_error(
+                "specification.source_url must be an http(s) URL with a "
+                f"host, got {specification['source_url']!r}"
+            )
+    if cspec_status == "no_released_spec" and specification is not None:
+        raise _acmg_error(
+            "contradictory rule_context: cspec_lookup_status="
+            "'no_released_spec' requires specification=null"
+        )
+
+    blocking_issues = a["blocking_issues"]
+    if not isinstance(blocking_issues, list):
+        raise _acmg_error("blocking_issues must be a list of strings")
+    for issue in blocking_issues:
+        if not isinstance(issue, str) or not issue.strip():
+            raise _acmg_error(
+                f"blocking_issues entries must be non-blank strings, got {issue!r}"
+            )
+
+    evidence = a["evidence"]
+    if not isinstance(evidence, list):
+        raise _acmg_error(
+            f"evidence must be a list of {len(_ACMG_CRITERIA)} records "
+            f"(one per ACMG/AMP code), got {type(evidence).__name__}"
+        )
+
+    seen: Dict[str, Dict[str, Any]] = {}
+    for item in evidence:
+        if not isinstance(item, dict):
+            raise _acmg_error("each evidence record must be an object")
+        extra_keys = (
+            set(item) - set(_ACMG_EVIDENCE_KEYS) - set(_ACMG_EVIDENCE_OPTIONAL_KEYS)
+        )
+        absent = [k for k in _ACMG_EVIDENCE_KEYS if k not in item]
+        if absent:
+            raise _acmg_error(f"evidence record missing key(s): {', '.join(absent)}")
+        if extra_keys:
+            # Still catches point overrides smuggled into a record: the
+            # only sanctioned numeric field is svi_points, validated below
+            # to PP1/PP4 'met' records carrying raw SVI table values.
+            raise _acmg_error(
+                f"evidence record for {item.get('criterion')!r} has "
+                f"unexpected key(s): {', '.join(sorted(extra_keys))}"
+            )
+        criterion = item["criterion"]
+        if not isinstance(criterion, str) or criterion not in _ACMG_CRITERIA:
+            raise _acmg_error(f"unknown criterion code: {criterion!r}")
+        if criterion in seen:
+            raise _acmg_error(f"criterion {criterion} appears more than once")
+        status = item["status"]
+        if not isinstance(status, str) or status not in _ACMG_STATUSES:
+            raise _acmg_error(
+                f"{criterion}: status must be one of "
+                f"{sorted(_ACMG_STATUSES)}, got {status!r}"
+            )
+        rationale = item["rationale"]
+        if not isinstance(rationale, str):
+            raise _acmg_error(
+                f"{criterion}: rationale must be a string, got {rationale!r}"
+            )
+        for ref_key in ("source_refs", "rule_refs", "evidence_ids"):
+            refs = item[ref_key]
+            if not isinstance(refs, list):
+                raise _acmg_error(
+                    f"{criterion}: {ref_key} must be a list of identifier strings"
+                )
+            for ref in refs:
+                if not isinstance(ref, str) or not ref.strip():
+                    raise _acmg_error(
+                        f"{criterion}: every {ref_key} entry must be a "
+                        f"non-blank string, got {ref!r}"
+                    )
+        if status != "met":
+            if item["strength"] is not None:
+                raise _acmg_error(
+                    f"{criterion}: strength must be null unless status is 'met'"
+                )
+        else:
+            if criterion in _ACMG_RETIRED:
+                raise _acmg_error(
+                    f"{criterion} is retired (ClinGen SVI PP5/BP6 retirement) "
+                    "and cannot be met or scored; record it as 'deprecated' "
+                    "or 'not_applicable'"
+                )
+            strength = item["strength"]
+            if criterion == "BA1":
+                if strength is not None and not (
+                    isinstance(strength, str) and strength == "StandAlone"
+                ):
+                    raise _acmg_error(
+                        "BA1 applies only at stand-alone strength; it does "
+                        "not convert to points"
+                    )
+            elif not isinstance(strength, str) or strength not in (
+                _ACMG_STRENGTH_POINTS
+            ):
+                raise _acmg_error(
+                    f"{criterion}: 'met' requires one of "
+                    f"{sorted(_ACMG_STRENGTH_POINTS)} (or 'StandAlone' for "
+                    f"BA1 only), got {strength!r}"
+                )
+            if not rationale.strip():
+                raise _acmg_error(f"{criterion}: 'met' requires a non-empty rationale")
+            for ref_key in ("source_refs", "rule_refs", "evidence_ids"):
+                if not item[ref_key]:
+                    raise _acmg_error(
+                        f"{criterion}: 'met' requires non-empty {ref_key}"
+                    )
+        # 2026-11-03: met PP1/PP4 records may carry their raw SVI
+        # point-table value (Biesecker et al., AJHG 2024;111:24-38,
+        # Tables 2/3) in svi_points -- fractional values the strength
+        # ladder cannot encode (Table 4's 3-3.9 and >=5 tiers have no
+        # single-code label). Validated to a positive finite number here;
+        # the scoring loop lets it take over that record's arithmetic.
+        if "svi_points" in item:
+            svi_value = item["svi_points"]
+            if criterion not in ("PP1", "PP4"):
+                raise _acmg_error(
+                    f"{criterion}: svi_points is accepted only on PP1/PP4 "
+                    "(raw Biesecker 2024 Table 2/3 values); every other "
+                    "criterion scores through the strength ladder"
+                )
+            if status != "met":
+                raise _acmg_error(
+                    f"{criterion}: svi_points is only meaningful on a 'met' "
+                    "record; drop the field or set the status to 'met'"
+                )
+            if (
+                isinstance(svi_value, bool)
+                or not isinstance(svi_value, (int, float))
+                or not math.isfinite(svi_value)
+                or svi_value <= 0
+            ):
+                raise _acmg_error(
+                    f"{criterion}: svi_points must be a positive finite "
+                    f"number (raw SVI table value), got {svi_value!r}"
+                )
+        seen[criterion] = item
+    absent_codes = sorted(_ACMG_CRITERIA - set(seen))
+    if absent_codes:
+        raise _acmg_error(f"missing evidence record(s): {', '.join(absent_codes)}")
+
+    # ---- Everything below sees structurally valid input ------------------ #
+    met_records = [seen[c] for c in _ACMG_CRITERIA if seen[c]["status"] == "met"]
+    ba1 = next((m for m in met_records if m["criterion"] == "BA1"), None)
+    scored = [
+        m for m in met_records if m["criterion"] != "BA1"
+    ]  # BA1 never converts to points
+
+    def _raw_points(record: Dict[str, Any]):
+        # A met PP1/PP4 record may carry svi_points (validated above);
+        # when present it takes over that record's arithmetic and the
+        # strength label stays descriptive. Values are returned as-is:
+        # integer ladder points keep their int type (old receipts never
+        # carried floats), svi_points keep their computed precision.
+        if "svi_points" in record:
+            return record["svi_points"]
+        return _ACMG_STRENGTH_POINTS[record["strength"]]
+
+    uses_svi_points = any("svi_points" in m for m in scored)
+
+    contributions = []
+    for record in scored:
+        direction = (
+            "pathogenic" if record["criterion"] in _ACMG_PATHOGENIC else "benign"
+        )
+        points = _raw_points(record)
+        entry = {
+            "criterion": record["criterion"],
+            "strength": record["strength"],
+            "points": points if direction == "pathogenic" else -points,
+            "direction": direction,
+        }
+        if "svi_points" in record:
+            entry["svi_points"] = record["svi_points"]
+        contributions.append(entry)
+
+    # 2026-11-03: with svi_points present the PP1+PP4 locus cap follows the
+    # source semantics -- Biesecker 2024 CLAMPS locus evidence at +5.0
+    # ("evidence is capped at +5.0 points for all locus evidence"), it does
+    # not pause. The integer-only path keeps its fail-closed pause below
+    # (Table 4's legal integer combinations never exceed +5, so an integer
+    # breach signals a mis-encoded strength).
+    # 2026-11-09: the cap is now applied as a POSITIVE budget allocation
+    # (budget 5.0; per code, PP1 first then PP4: applied = min(raw,
+    # budget); budget -= applied) instead of subtracting the excess back
+    # out of the raw total -- at 1e20 the subtraction was absorbed by the
+    # float and the entry was zeroed rather than capped. The allocation
+    # order (keep PP1, then PP4) matches the previous accounting; the raw
+    # values stay visible in svi_points and in the disclosure block.
+    locus_evidence = None
+    if uses_svi_points:
+        locus_records = {
+            m["criterion"]: m for m in scored if m["criterion"] in ("PP1", "PP4")
+        }
+        raw_total = _acmg_fsum(
+            (_raw_points(m) for m in locus_records.values()),
+            "the PP1+PP4 raw svi_points sum",
+        )
+        applied_total = min(raw_total, 5.0)
+        capped = raw_total > 5.0
+        if capped:
+            budget = 5.0
+            for code in ("PP1", "PP4"):
+                entry = next(
+                    (c for c in contributions if c["criterion"] == code),
+                    None,
+                )
+                if entry is None:
+                    continue
+                applied = min(_raw_points(locus_records[code]), budget)
+                budget -= applied
+                entry["points"] = applied
+        locus_evidence = {
+            "pp1_points": _acmg_num(_raw_points(locus_records["PP1"]))
+            if "PP1" in locus_records
+            else 0,
+            "pp4_points": _acmg_num(_raw_points(locus_records["PP4"]))
+            if "PP4" in locus_records
+            else 0,
+            "raw_total": _acmg_num(raw_total),
+            "cap": 5.0,
+            "applied_total": _acmg_num(applied_total),
+            "capped": capped,
+        }
+
+    pathogenic_points = _acmg_fsum(
+        (c["points"] for c in contributions if c["direction"] == "pathogenic"),
+        "the pathogenic point sum",
+    )
+    benign_points = _acmg_fsum(
+        (c["points"] for c in contributions if c["direction"] == "benign"),
+        "the benign point sum",
+    )
+    total = _acmg_fsum([pathogenic_points, benign_points], "the total point score")
+
+    uncounted = [
+        {
+            "criterion": code,
+            "status": seen[code]["status"],
+            "reason": (
+                "retired criterion, never scored"
+                if code in _ACMG_RETIRED
+                else f"status '{seen[code]['status']}' does not score"
+            ),
+        }
+        for code in _ACMG_CRITERIA
+        if seen[code]["status"] != "met"
+    ]
+    if ba1 is not None:
+        uncounted.append(
+            {
+                "criterion": "BA1",
+                "status": "met",
+                "reason": "stand-alone benign path; not converted to points",
+            }
+        )
+
+    base: Dict[str, Any] = {
+        "variant_context": variant_context,
+        "rule_context": rule_context,
+        "evidence": evidence,
+        "method": {
+            "name": _ACMG_METHOD,
+            "strength_points": dict(_ACMG_STRENGTH_POINTS),
+            "thresholds": {
+                "pathogenic": ">= 10",
+                "likely_pathogenic": "6 to 9",
+                "vus": "0 to 5",
+                "likely_benign": "-6 to -1",
+                "benign": "<= -7",
+            },
+        },
+        "point_contributions": contributions,
+        "pathogenic_points": _acmg_num(pathogenic_points),
+        "benign_points": _acmg_num(benign_points),
+        "uncounted_records": uncounted,
+    }
+    # Conditional additions only: receipts without svi_points keep their
+    # exact pre-existing shape.
+    if uses_svi_points:
+        base["method"]["svi_points"] = {
+            "accepted_on": ["PP1", "PP4"],
+            "semantics": (
+                "raw Biesecker 2024 Table 2/3 value; overrides the "
+                "strength ladder for that record's arithmetic (Table 4's "
+                "3-3.9 and >=5 tiers have no single-code label)"
+            ),
+            "locus_cap": (
+                "+5.0 on the PP1+PP4 sum, clamped with disclosure (the "
+                "budget is allocated to PP1 first, then PP4); the "
+                "integer-only path keeps its fail-closed pause"
+            ),
+        }
+        # Fractional totals classify on the continuous extension of the
+        # calibrated cut points (integer receipts keep the classic table).
+        base["method"]["thresholds"] = {
+            "pathogenic": "total >= 10",
+            "likely_pathogenic": "6 <= total < 10",
+            "vus": "0 <= total < 6",
+            "likely_benign": "-7 < total < 0",
+            "benign": "total <= -7",
+        }
+        base["locus_evidence"] = locus_evidence
+
+    review_reasons: List[Dict[str, Any]] = []
+    if blocking_issues:
+        review_reasons.append(
+            {
+                "reason": "blocking_issues_present",
+                "detail": list(blocking_issues),
+            }
+        )
+    if incomplete_context:
+        review_reasons.append(
+            {
+                "reason": "incomplete_variant_context",
+                "detail": {
+                    "blank_or_null_fields": incomplete_context,
+                    "note": (
+                        "disease/inheritance_mode are unrecorded; the review "
+                        "is kept but no formal classification is issued"
+                    ),
+                },
+            }
+        )
+    if cspec_status == "released_spec_found" and specification is None:
+        review_reasons.append(
+            {
+                "reason": "missing_specification_identity",
+                "detail": (
+                    "cspec_lookup_status is 'released_spec_found' but "
+                    "specification is null; re-run ClinGen_search_cspec and "
+                    "carry the chosen specification's id, version, "
+                    "source_url and vcep"
+                ),
+            }
+        )
+    if cspec_status in ("unresolved", "failed"):
+        review_reasons.append(
+            {
+                "reason": "cspec_applicability_unresolved",
+                "detail": (
+                    f"cspec_lookup_status is '{cspec_status}'; whether a "
+                    "Released specification applies must be settled before "
+                    "classification"
+                ),
+            }
+        )
+    if rules_complete is False:
+        review_reasons.append(
+            {
+                "reason": "incomplete_specification_material",
+                "detail": (
+                    "applicable_rules_complete is false: the materials the "
+                    "rules being applied depend on -- for a CSpec, the "
+                    "official page, attachments, and assertion method; "
+                    "under generic ACMG/AMP + SVI rules, the reference "
+                    "material each assessment relies on -- have not been "
+                    "fully verified. Complete the review before "
+                    "classifying; do not proceed on an unfinished material "
+                    "basis"
+                ),
+            }
+        )
+    if combination_method != _ACMG_METHOD:
+        review_reasons.append(
+            {
+                "reason": "unsupported_combination_method",
+                "detail": (
+                    f"combination_method '{combination_method}' is not "
+                    f"supported by this fixed {_ACMG_METHOD} point "
+                    "integrator (e.g. specification-specific combination "
+                    "caps or alternative thresholds); the evidence is kept "
+                    "for expert review"
+                ),
+            }
+        )
+    if ba1 is not None and any(
+        c["direction"] == "pathogenic" and c["points"] > 0 for c in contributions
+    ):
+        conflicting = [
+            c["criterion"] for c in contributions if c["direction"] == "pathogenic"
+        ]
+        review_reasons.append(
+            {
+                "reason": "ba1_pathogenic_conflict",
+                "detail": (
+                    "BA1 (stand-alone benign) conflicts with pathogenic "
+                    f"evidence: {', '.join(conflicting)}; resolve the "
+                    "conflict before classifying"
+                ),
+            }
+        )
+    fact_owners: Dict[str, List[str]] = {}
+    for record in scored:
+        # dict.fromkeys deduplicates WITHIN one record, preserving order: a
+        # repeated reference inside a single criterion is not double
+        # counting, and the owner list must name each criterion once.
+        for fact in dict.fromkeys(record["evidence_ids"]):
+            fact_owners.setdefault(str(fact), []).append(record["criterion"])
+    duplicates = {fact: codes for fact, codes in fact_owners.items() if len(codes) > 1}
+    if duplicates:
+        review_reasons.append(
+            {
+                "reason": "duplicate_scoring_facts",
+                "detail": {
+                    "shared_evidence_ids": duplicates,
+                    "note": (
+                        "the same scoring fact underlies multiple codes; "
+                        "same-paper distinct facts are not automatically "
+                        "duplicates -- review whether each code is "
+                        "independently supported"
+                    ),
+                },
+            }
+        )
+    # SVI combination caps the fixed integrator can enforce by code identity.
+    # Biesecker et al. 2024: locus evidence (PP1 + PP4) is capped at +5.0.
+    # Integer-only encoding: a breach pauses (Table 4's legal integer
+    # combinations never exceed +5, so this signals a mis-encoded
+    # strength). With svi_points the cap was already CLAMPED above per the
+    # paper's own wording, and the disclosure block carries the math.
+    locus_points = _acmg_fsum(
+        (c["points"] for c in contributions if c["criterion"] in ("PP1", "PP4")),
+        "the PP1+PP4 point sum",
+    )
+    if not uses_svi_points and locus_points > 5:
+        review_reasons.append(
+            {
+                "reason": "locus_evidence_cap_exceeded",
+                "detail": (
+                    f"PP1 + PP4 contribute {locus_points} points, but ClinGen "
+                    "SVI caps combined locus evidence at +5 (Biesecker et al. "
+                    "2024); supply the raw table values via svi_points -- the "
+                    "paper clamps locus evidence at +5.0 -- or reduce the "
+                    "applied strengths accordingly"
+                ),
+            }
+        )
+    # 2026-11-09 (Batch B): the unconditional PP4+PS4 both-met pause is
+    # REMOVED. Biesecker et al. 2024 still say a proband counts for PP4
+    # or PS4, never both -- but whether the two proband sets are
+    # independent is a case-level fact only the Skill workflow can
+    # verify, not something the calculator can see. The workflow now
+    # owns it: confirmed independent -> both met score normally;
+    # independence unknown -> carry it in blocking_issues (which pauses
+    # via blocking_issues_present); confirmed overlap -> assign the
+    # shared cases to one code and re-evaluate the other from its
+    # remaining independent support (no independent support -> not_met
+    # with a rationale). Shared evidence_ids still flag here through
+    # duplicate_scoring_facts -- that dedup behavior is unchanged.
+    # Pejaver et al. 2022: the summed strength of PP3 and PM1 must not
+    # exceed Strong (= 4 points in the Tavtigian 2020 system).
+    pp3_pm1_points = _acmg_fsum(
+        (c["points"] for c in contributions if c["criterion"] in ("PP3", "PM1")),
+        "the PP3+PM1 point sum",
+    )
+    if pp3_pm1_points > 4:
+        review_reasons.append(
+            {
+                "reason": "pp3_pm1_strength_cap_exceeded",
+                "detail": (
+                    f"PP3 + PM1 contribute {pp3_pm1_points} points, but "
+                    "ClinGen SVI caps their summed strength at Strong = 4 "
+                    "points (Pejaver et al. 2022)"
+                ),
+            }
+        )
+    if not met_records:
+        review_reasons.append(
+            {
+                "reason": "no_scoring_evidence",
+                "detail": (
+                    "no criterion is met, so there is nothing to score; a "
+                    "classification of VUS requires at least one scored "
+                    "criterion (or a positive/negative balance), not the "
+                    "absence of evidence"
+                ),
+            }
+        )
+
+    if review_reasons:
+        base.update(
+            classification_status="needs_review",
+            classification=None,
+            review_reasons=review_reasons,
+        )
+        base["note"] = (
+            "Provisional point breakdown is retained for the reviewer but "
+            "is not a classification."
+        )
+        return _acmg_envelope(base)
+
+    if ba1 is not None:
+        base.update(
+            classification_status="computed",
+            classification="Benign",
+            total_score=None,
+            ba1_standalone=True,
+        )
+        return _acmg_envelope(base)
+
+    base.update(
+        classification_status="computed",
+        classification=_acmg_classify(total),
+        total_score=_acmg_num(total),
+        ba1_standalone=False,
+    )
+    return _acmg_envelope(base)
+
+
 _DISPATCH: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "cha2ds2_vasc": _cha2ds2_vasc,
     "has_bled": _has_bled,
@@ -791,6 +1583,7 @@ _DISPATCH: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "meld_na": _meld_na,
     "ckd_epi": _ckd_epi,
     "ascvd": _ascvd,
+    "acmg_classification": _acmg_classification,
 }
 
 
