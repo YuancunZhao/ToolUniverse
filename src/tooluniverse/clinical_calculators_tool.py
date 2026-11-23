@@ -19,6 +19,7 @@ from .base_tool import BaseTool
 from .cspec_calculator_runtime import (
     execute_resolution_snapshot,
     summarize_result,
+    validate_resolution_scene,
 )
 from .cspec_runtime import load_cspec_snapshot
 from .tool_registry import register_tool
@@ -944,6 +945,91 @@ def _acmg_finish(data: Dict[str, Any], response_mode: str) -> Dict[str, Any]:
     return _acmg_envelope(data)
 
 
+def _acmg_common_review_reasons(
+    incomplete_context,
+    cspec_status,
+    specification,
+    rules_complete,
+    combination_method,
+    resolution_id,
+    blocking_issues,
+    met_records,
+):
+    reasons = []
+    if blocking_issues:
+        reasons.append(
+            {"reason": "blocking_issues_present", "detail": list(blocking_issues)}
+        )
+    if incomplete_context:
+        reasons.append(
+            {
+                "reason": "incomplete_variant_context",
+                "detail": {"blank_or_null_fields": incomplete_context},
+            }
+        )
+    if cspec_status == "released_spec_found" and specification is None:
+        reasons.append(
+            {
+                "reason": "missing_specification_identity",
+                "detail": "released_spec_found requires a specification identity",
+            }
+        )
+    if cspec_status in ("unresolved", "failed"):
+        reasons.append(
+            {
+                "reason": "cspec_applicability_unresolved",
+                "detail": f"cspec_lookup_status is '{cspec_status}'",
+            }
+        )
+    if rules_complete is False:
+        reasons.append(
+            {
+                "reason": "incomplete_specification_material",
+                "detail": "applicable_rules_complete is false",
+            }
+        )
+    if cspec_status == "released_spec_found" and not resolution_id:
+        reasons.append(
+            {
+                "reason": "cspec_resolution_missing",
+                "detail": "Released CSpec classification requires a verified resolution_id",
+            }
+        )
+        if combination_method not in {_ACMG_METHOD, "cspec_combination_v1"}:
+            reasons.append(
+                {
+                    "reason": "unsupported_combination_method",
+                    "detail": combination_method,
+                }
+            )
+    ba1 = next((item for item in met_records if item["criterion"] == "BA1"), None)
+    pathogenic = [
+        item["criterion"]
+        for item in met_records
+        if item["criterion"] in _ACMG_PATHOGENIC
+    ]
+    if ba1 and pathogenic:
+        reasons.append(
+            {
+                "reason": "ba1_pathogenic_conflict",
+                "detail": f"BA1 conflicts with pathogenic evidence: {', '.join(pathogenic)}",
+            }
+        )
+    fact_owners = {}
+    for record in met_records:
+        for fact in dict.fromkeys(record["evidence_ids"]):
+            fact_owners.setdefault(str(fact), []).append(record["criterion"])
+    duplicates = {fact: codes for fact, codes in fact_owners.items() if len(codes) > 1}
+    if duplicates:
+        reasons.append(
+            {
+                "reason": "duplicate_scoring_facts",
+                "detail": {"shared_evidence_ids": duplicates},
+            }
+        )
+    return reasons
+
+
 def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
     """Deterministic Tavtigian 2020 classification from a full 28-code review.
 
@@ -979,6 +1065,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(variant_context, dict):
         raise _acmg_error("variant_context must be an object")
     _ACMG_VC_KEYS = ("variant", "gene", "disease", "inheritance_mode")
+    _ACMG_VC_OPTIONAL_KEYS = ("genomic_id", "reference_genome")
     missing_vc = [k for k in _ACMG_VC_KEYS if k not in variant_context]
     if missing_vc:
         raise _acmg_error(
@@ -986,11 +1073,19 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
             f"{', '.join(missing_vc)} (all four are required; pass null for "
             "unknown disease/inheritance_mode)"
         )
-    extra_vc = set(variant_context) - set(_ACMG_VC_KEYS)
+    extra_vc = set(variant_context) - set(_ACMG_VC_KEYS) - set(_ACMG_VC_OPTIONAL_KEYS)
     if extra_vc:
         raise _acmg_error(
             f"unexpected variant_context field(s): {', '.join(sorted(extra_vc))}"
         )
+    for key in _ACMG_VC_OPTIONAL_KEYS:
+        if key in variant_context and (
+            not isinstance(variant_context[key], str)
+            or not variant_context[key].strip()
+        ):
+            raise _acmg_error(f"variant_context.{key} must be a non-empty string")
+    if variant_context.get("reference_genome") not in {None, "GRCh37", "GRCh38"}:
+        raise _acmg_error("variant_context.reference_genome must be GRCh37 or GRCh38")
     for key in ("variant", "gene"):
         value = variant_context[key]
         if not isinstance(value, str) or not value.strip():
@@ -1229,6 +1324,28 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
 
     # ---- Everything below sees structurally valid input ------------------ #
     resolution_id = rule_context.get("resolution_id")
+    common_reasons = _acmg_common_review_reasons(
+        incomplete_context,
+        cspec_status,
+        specification,
+        rules_complete,
+        combination_method,
+        resolution_id,
+        blocking_issues,
+        [seen[c] for c in _ACMG_CRITERIA if seen[c]["status"] == "met"],
+    )
+    if common_reasons and (resolution_id or cspec_status == "released_spec_found"):
+        return _acmg_finish(
+            {
+                "variant_context": variant_context,
+                "rule_context": rule_context,
+                "evidence": evidence,
+                "classification_status": "needs_review",
+                "classification": None,
+                "review_reasons": common_reasons,
+            },
+            response_mode,
+        )
     if resolution_id:
         try:
             snapshot = load_cspec_snapshot(resolution_id)
@@ -1250,6 +1367,24 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                 response_mode,
             )
         resolution_response = snapshot["response"]
+        scene_error = validate_resolution_scene(snapshot, variant_context)
+        if scene_error:
+            return _acmg_finish(
+                {
+                    "classification_status": "needs_review",
+                    "classification": None,
+                    "review_reasons": [
+                        {
+                            "reason": "cspec_scene_binding_mismatch",
+                            "detail": scene_error,
+                        }
+                    ],
+                    "variant_context": variant_context,
+                    "rule_context": rule_context,
+                    "evidence": evidence,
+                },
+                response_mode,
+            )
         if resolution_response["resolution_status"] == "no_applicable_spec":
             if cspec_status != "no_released_spec":
                 return _acmg_finish(
@@ -1290,7 +1425,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                         response_mode,
                     )
             runtime_result = execute_resolution_snapshot(
-                snapshot, evidence, combination_method
+                snapshot, evidence, combination_method, variant_context
             )
             runtime_result.update(
                 {

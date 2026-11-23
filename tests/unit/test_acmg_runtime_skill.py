@@ -28,6 +28,15 @@ def test_specialist_runs_resolve_evidence_validate_then_summary():
     )
 
 
+def test_frequency_skill_requires_explicit_genomic_id_and_assembly_binding():
+    text = (SPECIALIST / "SKILL.md").read_text()
+    assert "genomic_id" in text
+    assert "reference_genome" in text
+    assert "chrom-pos-ref-alt" in text
+    assert "other assembly" in text
+    assert "Both are then mandatory" in text
+
+
 def test_generic_path_requires_verified_empty_resolution():
     text = (SPECIALIST / "SKILL.md").read_text()
     assert "no_applicable_spec" in text

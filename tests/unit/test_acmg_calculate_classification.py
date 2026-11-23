@@ -627,7 +627,7 @@ def test_needs_review_preserves_full_evidence_record():
     assert pm2["evidence_ids"] == ["fact-PM2"]
 
 
-def test_released_spec_with_complete_materials_classifies():
+def test_released_spec_without_verified_resolution_pauses():
     result = run(
         args(
             build_evidence(met("PVS1", "VeryStrong"), met("PM2", "Supporting")),
@@ -635,9 +635,11 @@ def test_released_spec_with_complete_materials_classifies():
         )
     )
     data = result["data"]
-    assert data["classification_status"] == "computed"
-    assert data["classification"] == "Likely Pathogenic"
-    assert data["total_score"] == 9
+    assert data["classification_status"] == "needs_review"
+    assert data["classification"] is None
+    assert "cspec_resolution_missing" in [
+        reason["reason"] for reason in data["review_reasons"]
+    ]
 
 
 # --------------------------------------------------------------------------- #

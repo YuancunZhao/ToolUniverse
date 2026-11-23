@@ -1,7 +1,12 @@
 """Gene-independent execution of official CSpec combination tables."""
 
+import hashlib
 import re
-from typing import Any, Dict, List
+from html.parser import HTMLParser
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+
+from bs4 import BeautifulSoup
 
 
 COMBINATION_SOURCES = {
@@ -9,61 +14,7 @@ COMBINATION_SOURCES = {
     "GN003": "https://cspec.clinicalgenome.org/cspec/ui/svi/doc/GN003",
 }
 
-COMBINATION_TABLES = {
-    "GN094": """
-Pathogenic
-1 Very Strong(PVS1, PS2_Very Strong, PM3_Very Strong)AND≥ 1 Strong(PVS1_Strong, PS1, PS2, PS4, PM3_Strong, PM5_Strong, PM6_Strong, PP1_Strong)
-1 Very Strong(PVS1, PS2_Very Strong, PM3_Very Strong)AND≥ 2 Moderate(PVS1_Moderate, PS2_Moderate, PS4_Moderate, PM3, PM4, PM5, PM6, PP1_Moderate)
-1 Very Strong(PVS1, PS2_Very Strong, PM3_Very Strong)AND1 Moderate(PVS1_Moderate, PS2_Moderate, PS4_Moderate, PM3, PM4, PM5, PM6, PP1_Moderate)AND1 Supporting(PVS1_Supporting, PS3_Supporting, PS4_Supporting, PM2_Supporting, PM3_Supporting, PM6_Supporting, PP1, PP3)
-1 Very Strong(PVS1, PS2_Very Strong, PM3_Very Strong)AND≥ 2 Supporting(PVS1_Supporting, PS3_Supporting, PS4_Supporting, PM2_Supporting, PM3_Supporting, PM6_Supporting, PP1, PP3)
-≥ 2 Strong(PVS1_Strong, PS1, PS2, PS4, PM3_Strong, PM5_Strong, PM6_Strong, PP1_Strong)
-1 Strong(PVS1_Strong, PS1, PS2, PS4, PM3_Strong, PM5_Strong, PM6_Strong, PP1_Strong)AND≥ 3 Moderate(PVS1_Moderate, PS2_Moderate, PS4_Moderate, PM3, PM4, PM5, PM6, PP1_Moderate)
-1 Strong(PVS1_Strong, PS1, PS2, PS4, PM3_Strong, PM5_Strong, PM6_Strong, PP1_Strong)AND2 Moderate(PVS1_Moderate, PS2_Moderate, PS4_Moderate, PM3, PM4, PM5, PM6, PP1_Moderate)AND≥ 2 Supporting(PVS1_Supporting, PS3_Supporting, PS4_Supporting, PM2_Supporting, PM3_Supporting, PM6_Supporting, PP1, PP3)
-1 Strong(PVS1_Strong, PS1, PS2, PS4, PM3_Strong, PM5_Strong, PM6_Strong, PP1_Strong)AND1 Moderate(PVS1_Moderate, PS2_Moderate, PS4_Moderate, PM3, PM4, PM5, PM6, PP1_Moderate)AND≥ 4 Supporting(PVS1_Supporting, PS3_Supporting, PS4_Supporting, PM2_Supporting, PM3_Supporting, PM6_Supporting, PP1, PP3)
-Likely Pathogenic
-1 Very Strong(PVS1, PS2_Very Strong, PM3_Very Strong)AND1 Moderate(PVS1_Moderate, PS2_Moderate, PS4_Moderate, PM3, PM4, PM5, PM6, PP1_Moderate)
-1 Strong(PVS1_Strong, PS1, PS2, PS4, PM3_Strong, PM5_Strong, PM6_Strong, PP1_Strong)AND1 Moderate(PVS1_Moderate, PS2_Moderate, PS4_Moderate, PM3, PM4, PM5, PM6, PP1_Moderate)
-1 Strong(PVS1_Strong, PS1, PS2, PS4, PM3_Strong, PM5_Strong, PM6_Strong, PP1_Strong)AND≥ 2 Supporting(PVS1_Supporting, PS3_Supporting, PS4_Supporting, PM2_Supporting, PM3_Supporting, PM6_Supporting, PP1, PP3)
-≥ 3 Moderate(PVS1_Moderate, PS2_Moderate, PS4_Moderate, PM3, PM4, PM5, PM6, PP1_Moderate)
-2 Moderate(PVS1_Moderate, PS2_Moderate, PS4_Moderate, PM3, PM4, PM5, PM6, PP1_Moderate)AND≥ 2 Supporting(PVS1_Supporting, PS3_Supporting, PS4_Supporting, PM2_Supporting, PM3_Supporting, PM6_Supporting, PP1, PP3)
-1 Moderate(PVS1_Moderate, PS2_Moderate, PS4_Moderate, PM3, PM4, PM5, PM6, PP1_Moderate)AND≥ 4 Supporting(PVS1_Supporting, PS3_Supporting, PS4_Supporting, PM2_Supporting, PM3_Supporting, PM6_Supporting, PP1, PP3)
-Benign
-≥ 2 Strong(BS1, BS2, BS4, BP2_Strong, BP5_Strong)
-1 Stand Alone(BA1)
-Likely Benign
-1 Strong(BS1, BS2, BS4, BP2_Strong, BP5_Strong)AND1 Supporting(BS2_Supporting, BP1, BP2, BP4, BP5, BP7)
-≥ 2 Supporting(BS2_Supporting, BP1, BP2, BP4, BP5, BP7)
-1 Strong(BS1, BS2, BS4, BP2_Strong, BP5_Strong)
-1 Strong(BS1)
-""",
-    "GN003": """
-Pathogenic
-1 Very Strong(PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong)AND≥ 1 Strong(PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong)
-1 Very Strong(PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong)AND≥ 2 Moderate(PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
-1 Very Strong(PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong)AND1 Moderate(PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)AND1 Supporting(PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
-1 Very Strong(PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong)AND≥ 2 Supporting(PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
-≥ 2 Strong(PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong)
-1 Strong(PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong)AND≥ 3 Moderate(PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
-1 Strong(PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong)AND2 Moderate(PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)AND≥ 2 Supporting(PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
-1 Strong(PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong)AND1 Moderate(PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)AND≥ 4 Supporting(PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
-Likely Pathogenic
-1 Very Strong(PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong)AND1 Moderate(PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
-1 Strong(PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong)AND1 Moderate(PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
-1 Strong(PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong)AND≥ 2 Supporting(PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
-≥ 3 Moderate(PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
-2 Moderate(PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)AND≥ 2 Supporting(PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
-1 Moderate(PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)AND≥ 4 Supporting(PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
-1 Strong(PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong)AND2 Moderate(PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
-1 Very Strong(PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong)AND1 Supporting(PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
-Benign
-≥ 2 Strong(BS1, BS2, BS3, BS4)
-1 Stand Alone(BA1)
-Likely Benign
-≥ 2 Supporting(BS1_Supporting, BS2_Supporting, BS3_Supporting, BS4_Supporting, BP2, BP4, BP5, BP7)
-1 Strong(BS1, BS2, BS3, BS4)
-""",
-}
-
+_CLASSIFICATIONS = {"Pathogenic", "Likely Pathogenic", "Benign", "Likely Benign"}
 _STRENGTHS = {
     "Very Strong": "VeryStrong",
     "Strong": "Strong",
@@ -73,44 +24,343 @@ _STRENGTHS = {
 }
 
 
-def parse_combination_table(spec_id: str) -> List[Dict[str, Any]]:
-    text = COMBINATION_TABLES[spec_id]
-    rows = []
-    classification = None
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if line in {"Pathogenic", "Likely Pathogenic", "Benign", "Likely Benign"}:
-            classification = line
-            continue
-        terms = []
-        for term_text in line.split("AND"):
-            match = re.fullmatch(
-                r"(≥\s*\d+|\d+)\s+(Very Strong|Strong|Moderate|Supporting|Stand Alone)\((.*)\)",
-                term_text.strip(),
-            )
-            if not match:
-                raise ValueError(f"unsupported combination row for {spec_id}: {line}")
-            count_text, strength_text, criteria_text = match.groups()
-            minimum = int(count_text.lstrip("≥ ").strip())
-            criteria = [item.strip() for item in criteria_text.split(",")]
-            terms.append(
-                {
-                    "minimum": minimum,
-                    "strength": _STRENGTHS[strength_text],
-                    "criteria": criteria,
-                }
-            )
-        rows.append(
+class _TextExtractor(HTMLParser):
+    _BLOCKS = {
+        "br",
+        "div",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "li",
+        "p",
+        "section",
+        "table",
+        "td",
+        "th",
+        "tr",
+    }
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def _newline(self):
+        self.parts.append("\n")
+
+    def handle_starttag(self, _tag, _attrs):
+        if _tag in self._BLOCKS:
+            self._newline()
+
+    def handle_endtag(self, _tag):
+        if _tag in self._BLOCKS:
+            self._newline()
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def _page_lines(page_text: str) -> List[str]:
+    if "<" in page_text and ">" in page_text:
+        parser = _TextExtractor()
+        parser.feed(page_text)
+        page_text = "".join(parser.parts)
+    return [line.strip() for line in page_text.splitlines() if line.strip()]
+
+
+def page_visible_text(page_text: str) -> str:
+    if "<" in page_text and ">" in page_text:
+        return BeautifulSoup(page_text, "html.parser").get_text(" ", strip=True)
+    return " ".join(page_text.split())
+
+
+def _parse_combination_row(
+    line: str, classification: str, page_url: str, row_number: int
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    terms = []
+    for term_text in re.split(r"\s+AND\s+", line):
+        match = re.fullmatch(
+            r"(≥\s*\d+|\d+)\s+(Very Strong|Strong|Moderate|Supporting|Stand Alone)\s*\((.*)\)",
+            term_text.strip(),
+        )
+        if not match:
+            return None, f"combination row {row_number} is not machine readable"
+        count_text, strength_text, criteria_text = match.groups()
+        minimum = int(count_text.lstrip("≥ ").strip())
+        criteria = [item.strip() for item in criteria_text.split(",") if item.strip()]
+        if not criteria:
+            return None, f"combination row {row_number} has no criteria"
+        terms.append(
             {
-                "classification": classification,
-                "terms": terms,
-                "text": line,
-                "source_url": COMBINATION_SOURCES[spec_id],
+                "minimum": minimum,
+                "strength": _STRENGTHS[strength_text],
+                "criteria": criteria,
             }
         )
-    return rows
+    return (
+        {
+            "classification": classification,
+            "terms": terms,
+            "text": line,
+            "source_url": page_url,
+            "source_location": f"{page_url}#combination-rules/row-{row_number}",
+        },
+        None,
+    )
+
+
+def _dom_combination_chapter(
+    panel, spec_id: str, version: str, rule_set_id: str, page_url: str
+):
+    rows = []
+    chapter_lines = ["Rules for Combining Criteria"]
+    classifications = set()
+    for inference in panel.select(".row.inference"):
+        titles = inference.select(".assertion-title")
+        if len(titles) != 1:
+            return None, "each inference group must have one assertion-title"
+        classification = titles[0].get_text(" ", strip=True)
+        if (
+            classification not in _CLASSIFICATIONS
+            or inference.get("data-cspec-inference") != classification
+        ):
+            return None, "inference classification title does not match its container"
+        classifications.add(classification)
+        chapter_lines.append(classification)
+        rules = inference.select(".rule")
+        if not rules:
+            return None, f"combination section {classification} has no rule containers"
+        for rule in rules:
+            subrules = rule.find_all("span", class_="subrule", recursive=False)
+            operators = rule.find_all("span", class_="match-operator", recursive=False)
+            if len(subrules) != len(operators) + 1 or any(
+                operator.get_text(" ", strip=True) != "AND" for operator in operators
+            ):
+                return None, "DOM rule does not contain a complete AND/subrule sequence"
+            term_lines = []
+            for subrule in subrules:
+                values = {}
+                for name in ("operator", "count", "strength", "ccs"):
+                    node = subrule.find("span", class_=name)
+                    if node is None:
+                        return (
+                            None,
+                            "DOM subrule is missing operator/count/strength/criteria",
+                        )
+                    values[name] = node.get_text(" ", strip=True)
+                if (
+                    not values["count"].isdigit()
+                    or values["strength"] not in _STRENGTHS
+                ):
+                    return None, "DOM subrule has an invalid count or strength"
+                if values["operator"] not in {"", "≥"}:
+                    return None, "DOM subrule has an unsupported comparison operator"
+                prefix = f"{values['operator']} " if values["operator"] else ""
+                term_lines.append(
+                    f"{prefix}{values['count']} {values['strength']} {values['ccs']}"
+                )
+            line = " AND ".join(term_lines)
+            row_number = len(rows) + 1
+            row, error = _parse_combination_row(
+                line, classification, page_url, row_number
+            )
+            if error:
+                return None, error
+            dom_id = rule.get("id") or f"row-{row_number}"
+            row["source_location"] = (
+                f"{page_url}#rules-combinations-panel-{rule_set_id}/{dom_id}"
+            )
+            for identity_key, identity_value in (
+                ("spec_id", spec_id),
+                ("version", version),
+                ("rule_set_id", rule_set_id),
+            ):
+                row[identity_key] = identity_value
+            rows.append(row)
+            chapter_lines.append(line)
+    if classifications != _CLASSIFICATIONS:
+        return None, "DOM combination panel does not contain all four classifications"
+    return rows, "\n".join(chapter_lines)
+
+
+def build_combination_material(
+    spec_id: str,
+    version: str,
+    rule_set_id: str,
+    page_url: str,
+    page_text: str,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Extract executable rows from the exact official page and rule-set identity."""
+    if not page_text or not page_text.strip():
+        return (
+            None,
+            "official material text is missing; a source link alone is insufficient",
+        )
+    parsed_url = urlparse(page_url)
+    if not parsed_url.path.rstrip("/").endswith(f"/{spec_id}"):
+        return None, "official page URL does not match the specification id"
+    if parse_qs(parsed_url.query).get("version") != [version]:
+        return None, "official page URL version does not match the Released index"
+    soup = None
+    rows = None
+    chapter_text = None
+    combination_anchor = f"{page_url}#combination-rules"
+    if "<" in page_text and ">" in page_text:
+        soup = BeautifulSoup(page_text, "html.parser")
+        version_containers = soup.select("span.prop-value.version")
+        if version_containers:
+            if len(version_containers) != 1:
+                return None, "official page must have one version container"
+            container = version_containers[0]
+            label = container.select_one(".prop")
+            value = container.select_one(".value")
+            if (
+                label is None
+                or label.get_text(" ", strip=True) != "Version"
+                or value is None
+                or value.get_text(" ", strip=True) != version
+            ):
+                return (
+                    None,
+                    "official page version does not exactly match the Released index",
+                )
+        else:
+            version_tokens = re.findall(
+                r"\bVersion\s*:\s*([0-9]+(?:\.[0-9]+)*)",
+                page_visible_text(page_text),
+                re.IGNORECASE,
+            )
+            if version_tokens != [version]:
+                return (
+                    None,
+                    "official page version does not exactly match the Released index",
+                )
+        panels = soup.find_all(id=f"rules-combinations-panel-{rule_set_id}")
+        if len(panels) > 1:
+            return None, "official page has duplicate rule-set combination panels"
+        if panels:
+            rows, chapter_text = _dom_combination_chapter(
+                panels[0], spec_id, version, rule_set_id, page_url
+            )
+            if rows is None:
+                return None, chapter_text
+            combination_anchor = f"{page_url}#rules-combinations-panel-{rule_set_id}"
+    else:
+        version_tokens = re.findall(
+            r"\bVersion\s*:\s*([0-9]+(?:\.[0-9]+)*)", page_text, re.IGNORECASE
+        )
+        if version_tokens != [version]:
+            return (
+                None,
+                "official page version does not exactly match the Released index",
+            )
+    if rows is not None:
+        return (
+            {
+                "spec_id": spec_id,
+                "version": version,
+                "rule_set_id": rule_set_id,
+                "method": "cspec_combination_v1",
+                "source_url": page_url,
+                "source_location": combination_anchor,
+                "text": chapter_text,
+                "sha256": hashlib.sha256(chapter_text.encode("utf-8")).hexdigest(),
+                "rows": rows,
+            },
+            None,
+        )
+    lines = _page_lines(page_text)
+    headings = [
+        index
+        for index, line in enumerate(lines)
+        if line.casefold() == "rules for combining criteria"
+    ]
+    if len(headings) != 1:
+        return (
+            None,
+            "official page must contain one Rules for Combining Criteria chapter",
+        )
+    start = headings[0]
+    end = next(
+        (
+            index
+            for index in range(start + 1, len(lines))
+            if lines[index].casefold() in {"files & images", "references"}
+        ),
+        None,
+    )
+    if end is None:
+        return None, "combination chapter has no verifiable ending boundary"
+    classification = None
+    seen_classifications = set()
+    rows = []
+    for line in lines[start + 1 : end]:
+        if line in _CLASSIFICATIONS:
+            classification = line
+            seen_classifications.add(line)
+            continue
+        if classification is None:
+            return None, "combination row appears before a classification heading"
+        row, error = _parse_combination_row(
+            line, classification, page_url, len(rows) + 1
+        )
+        if error:
+            return None, error
+        for identity_key, identity_value in (
+            ("spec_id", spec_id),
+            ("version", version),
+            ("rule_set_id", rule_set_id),
+        ):
+            row[identity_key] = identity_value
+        rows.append(row)
+    if seen_classifications != _CLASSIFICATIONS or not rows:
+        return (
+            None,
+            "combination chapter does not contain all four classification sections",
+        )
+    chapter_text = "\n".join(lines[start:end])
+    return (
+        {
+            "spec_id": spec_id,
+            "version": version,
+            "rule_set_id": rule_set_id,
+            "method": "cspec_combination_v1",
+            "source_url": page_url,
+            "source_location": f"{page_url}#combination-rules",
+            "text": chapter_text,
+            "sha256": hashlib.sha256(chapter_text.encode("utf-8")).hexdigest(),
+            "rows": rows,
+        },
+        None,
+    )
+
+
+def verified_combination_rows(
+    snapshot: Dict[str, Any],
+) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
+    response = snapshot.get("response") or {}
+    material = snapshot.get("public_material") or {}
+    combination = material.get("combination")
+    page = material.get("official_page") or {}
+    if not isinstance(combination, dict) or not page.get("text"):
+        return None, "verified official page and combination material are missing"
+    if combination.get("method") != "cspec_combination_v1":
+        return None, "combination method is missing or unsupported"
+    if combination.get("source_url") != page.get("url"):
+        return None, "combination source does not match the official page"
+    rebuilt, error = build_combination_material(
+        response.get("spec_id"),
+        response.get("version"),
+        response.get("rule_set_id"),
+        page.get("url") or "",
+        page["text"],
+    )
+    if error:
+        return None, f"official chapter re-extraction failed: {error}"
+    for key in ("spec_id", "version", "rule_set_id", "text", "sha256", "rows"):
+        if combination.get(key) != rebuilt.get(key):
+            return None, f"re-extracted combination rows or identity mismatch: {key}"
+    return rebuilt["rows"], None
 
 
 def _criterion_base(value: str) -> str:
@@ -119,9 +369,9 @@ def _criterion_base(value: str) -> str:
     )
 
 
-def _matching_rows(evidence: Dict[str, Dict[str, Any]], spec_id: str):
+def _matching_rows(evidence: Dict[str, Dict[str, Any]], rows):
     matched = []
-    for row in parse_combination_table(spec_id):
+    for row in rows:
         if all(
             len(
                 {
@@ -138,70 +388,91 @@ def _matching_rows(evidence: Dict[str, Dict[str, Any]], spec_id: str):
     return matched
 
 
+def _review(reason: str, detail: str, source_url: str):
+    return {
+        "classification_status": "needs_review",
+        "classification": None,
+        "review_reasons": [
+            {"reason": reason, "detail": detail, "source_url": source_url}
+        ],
+    }
+
+
 def execute_combination_rules(
-    evidence: Dict[str, Dict[str, Any]], spec_id: str
+    evidence: Dict[str, Dict[str, Any]], snapshot: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Execute official rows without a gene-specific conditional branch."""
+    """Execute only rows extracted from this exact verified public snapshot."""
+    rows, error = verified_combination_rows(snapshot)
+    if error:
+        return _review(
+            "combination_material_unresolved",
+            error,
+            (snapshot.get("response") or {}).get("sources", {}).get("official_page"),
+        )
+    response = snapshot["response"]
+    spec_id = response["spec_id"]
+    page = snapshot["public_material"]["official_page"]
+    page_text = page_visible_text(page["text"])
+    page_url = page["url"]
     if spec_id == "GN003" and all(
         evidence.get(code, {}).get("status") == "met" for code in ("PS4", "PP4")
     ):
-        return {
-            "classification_status": "needs_review",
-            "classification": None,
-            "review_reasons": [
-                {
-                    "reason": "mutually_exclusive_criteria",
-                    "detail": "PTEN PS4 and PP4 cannot both be applied",
-                    "source_url": COMBINATION_SOURCES[spec_id],
-                }
-            ],
-        }
+        exclusion = "this criterion may not be applied in combination with pp4."
+        if exclusion not in page_text.casefold():
+            return _review(
+                "mutual_exclusion_unresolved",
+                "PTEN PS4/PP4 exclusion is absent from this exact public material",
+                page_url,
+            )
+        return _review(
+            "mutually_exclusive_criteria",
+            "PTEN PS4 and PP4 cannot both be applied",
+            f"{page_url}#criterion-PS4",
+        )
 
     effective = dict(evidence)
     overrides = []
     if spec_id == "GN003" and effective.get("BS1", {}).get("status") == "met":
         if effective.get("BS2", {}).get("status") == "met":
+            downgrade = "if bs1 is also applied, this criteria will be applied at the supporting evidence level"
+            if downgrade not in page_text.casefold():
+                return _review(
+                    "strength_override_unresolved",
+                    "PTEN BS1/BS2 downgrade is absent from this exact public material",
+                    page_url,
+                )
             effective["BS2"] = dict(effective["BS2"], strength="Supporting")
             overrides.append(
                 {
                     "criterion": "BS2",
                     "applied_strength": "Supporting",
-                    "source_url": COMBINATION_SOURCES[spec_id],
+                    "source_url": f"{page_url}#criterion-BS2",
                 }
             )
 
-    matched = _matching_rows(effective, spec_id)
+    matched = _matching_rows(effective, rows)
     directions = {row["classification"] for row in matched}
     if any(
         direction in {"Pathogenic", "Likely Pathogenic"} for direction in directions
     ) and any(direction in {"Benign", "Likely Benign"} for direction in directions):
-        return {
-            "classification_status": "needs_review",
-            "classification": None,
-            "review_reasons": [
-                {
-                    "reason": "conflicting_combination_rules",
-                    "detail": "both pathogenic and benign official rows matched",
-                    "source_url": COMBINATION_SOURCES[spec_id],
-                }
-            ],
-        }
+        return _review(
+            "conflicting_combination_rules",
+            "both pathogenic and benign official rows matched",
+            combination_source(rows),
+        )
     if not matched:
-        return {
-            "classification_status": "needs_review",
-            "classification": None,
-            "review_reasons": [
-                {
-                    "reason": "no_combination_rule_matched",
-                    "detail": "no official CSpec combination row is fully satisfied",
-                    "source_url": COMBINATION_SOURCES[spec_id],
-                }
-            ],
-        }
-    first = matched[0]
+        return _review(
+            "no_combination_rule_matched",
+            "no official CSpec combination row is fully satisfied",
+            combination_source(rows),
+        )
     return {
         "classification_status": "computed",
-        "classification": first["classification"],
+        "classification": matched[0]["classification"],
         "combination_matches": matched,
         "strength_overrides": overrides,
     }
+
+
+def combination_source(rows):
+    return rows[0]["source_url"] if rows else None

@@ -1048,9 +1048,19 @@
                 "null"
               ],
               "description": "Inheritance mode; null/blank keeps the review open (needs_review)"
+            },
+            "genomic_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Verified gnomAD-style genomic variant ID (chrom-pos-ref-alt) for the same variant. Required only when a CSpec frequency criterion consumes frequency_observation_ids; must exactly equal each observation.variant_id."
+            },
+            "reference_genome": {
+              "type": "string",
+              "enum": ["GRCh37", "GRCh38"],
+              "description": "Assembly of genomic_id. Required with genomic_id for CSpec frequency evidence and must exactly equal each observation.reference_genome; the same coordinates under another assembly are rejected."
             }
           },
-          "description": "Single normalized variant and its context: variant (required), gene (required, HGNC symbol), disease and inheritance_mode (string or null; null/blank keeps the review open -- the calculator then pauses with incomplete_variant_context instead of issuing a formal classification)."
+          "description": "Single normalized variant and its context: variant (required), gene (required, HGNC symbol), disease and inheritance_mode (string or null; null/blank keeps the review open -- the calculator then pauses with incomplete_variant_context instead of issuing a formal classification). Optional genomic_id and reference_genome are required together only for CSpec frequency evidence and bind the exact gnomAD observation identity and assembly; legacy generic four-field calls remain valid."
         },
         "rule_context": {
           "type": "object",
