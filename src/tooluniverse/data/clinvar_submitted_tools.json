@@ -8,7 +8,7 @@
       "properties": {
         "variant_id": {
           "type": "string",
-          "description": "ClinVar variant identifier. Accepts a VCV accession (e.g. 'VCV000013961') OR a bare ClinVar variation id (e.g. '13961'); a numeric id is normalized to VCV%09d. Example: 'VCV000013961' (BRAF V600E)."
+          "description": "ClinVar variant identifier. Accepts a VCV accession (e.g. 'VCV000013961'), a versioned VCV accession (e.g. 'VCV000995609.18'), OR a bare ClinVar variation id (e.g. '13961'); a numeric id is normalized to VCV%09d. A versioned request preserves its suffix and fails rather than falling back when the response accession or Version does not match."
         }
       },
       "required": [

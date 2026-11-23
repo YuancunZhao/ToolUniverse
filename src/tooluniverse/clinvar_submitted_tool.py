@@ -31,10 +31,11 @@ def _normalize_variant_id(raw: str) -> Optional[str]:
 
     Accepts:
       - A VCV accession (e.g. ``"VCV000013961"`` or lowercase ``"vcv13961"``)
+      - A versioned VCV accession (e.g. ``"VCV000995609.18"``)
       - A bare ClinVar variation id (e.g. ``"13961"`` or ``13961``)
 
-    Bare numeric ids are zero-padded to the ``VCV%09d`` form. Returns ``None``
-    when the input cannot be interpreted as either form.
+    Bare numeric ids are zero-padded to the ``VCV%09d`` form. A version suffix
+    is preserved exactly. Returns ``None`` when the input cannot be interpreted.
     """
     if raw is None:
         return None
@@ -44,9 +45,12 @@ def _normalize_variant_id(raw: str) -> Optional[str]:
 
     upper = text.upper()
     if upper.startswith("VCV"):
-        digits = upper[3:]
-        if digits.isdigit():
-            return "VCV{:09d}".format(int(digits))
+        accession = upper[3:]
+        if accession.isdigit():
+            return "VCV{:09d}".format(int(accession))
+        base, separator, version = accession.partition(".")
+        if separator and base.isdigit() and version.isdigit():
+            return f"VCV{int(base):09d}.{version}"
         return None
 
     if text.isdigit():
@@ -392,6 +396,13 @@ class ClinVarSubmittedRecordsTool(BaseTool):
                 "variant_id": vcv,
             }
 
+        if not response.content or not response.content.strip():
+            return {
+                "status": "error",
+                "error": f"Empty ClinVar XML response for {vcv}; no record was returned.",
+                "variant_id": vcv,
+            }
+
         try:
             root = ET.fromstring(response.content)
         except ET.ParseError as exc:
@@ -411,6 +422,38 @@ class ClinVarSubmittedRecordsTool(BaseTool):
                 ),
                 "variant_id": vcv,
             }
+
+        if "." in vcv:
+            requested_accession, requested_version = vcv.rsplit(".", 1)
+            response_accession = variation_archive.get("Accession")
+            response_version = variation_archive.get("Version")
+            if response_accession != requested_accession:
+                return {
+                    "status": "error",
+                    "error": (
+                        f"ClinVar accession mismatch for {vcv}: response contains "
+                        f"{response_accession or 'no accession'}; no fallback was attempted."
+                    ),
+                    "variant_id": vcv,
+                }
+            if not response_version:
+                return {
+                    "status": "error",
+                    "error": (
+                        f"ClinVar response for {vcv} has no Version attribute; "
+                        "the requested version cannot be verified and no fallback was attempted."
+                    ),
+                    "variant_id": vcv,
+                }
+            if response_version != requested_version:
+                return {
+                    "status": "error",
+                    "error": (
+                        f"ClinVar version mismatch for {vcv}: response contains "
+                        f"version {response_version}; no fallback was attempted."
+                    ),
+                    "variant_id": vcv,
+                }
 
         return self._build_result(vcv, variation_archive)
 
