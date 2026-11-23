@@ -1,7 +1,7 @@
 """
 ToolUniverse Tools
 
-Type-safe Python interface to 2901 scientific tools.
+Type-safe Python interface to 2902 scientific tools.
 Each tool is in its own module for minimal import overhead.
 
 Usage:
@@ -26,6 +26,7 @@ from ._shared_client import get_shared_client, reset_shared_client
 
 # Import all tools
 from .ACC_list_guidelines import ACC_list_guidelines
+from .ACMG_calculate_classification import ACMG_calculate_classification
 from .ADA_get_standards_section import ADA_get_standards_section
 from .ADA_list_standards_sections import ADA_list_standards_sections
 from .ADA_search_standards import ADA_search_standards
@@ -3473,6 +3474,7 @@ __all__ = [
     "get_shared_client",
     "reset_shared_client",
     "ACC_list_guidelines",
+    "ACMG_calculate_classification",
     "ADA_get_standards_section",
     "ADA_list_standards_sections",
     "ADA_search_standards",
