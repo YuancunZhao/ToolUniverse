@@ -12,6 +12,7 @@ import re
 import requests
 from typing import Dict, Any, Optional, Tuple
 from .base_tool import BaseTool
+from .frequency_evidence import store_frequency_observation
 from .http_utils import request_with_retry
 from .tool_registry import register_tool
 
@@ -462,6 +463,7 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
             },
         }
         observation["observation_id"] = self._observation_id(observation)
+        store_frequency_observation(observation)
         return observation
 
     @staticmethod

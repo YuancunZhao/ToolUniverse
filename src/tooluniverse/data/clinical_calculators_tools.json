@@ -1115,10 +1115,20 @@
             "combination_method": {
               "type": "string",
               "minLength": 1,
-              "description": "Only 'tavtigian2020' is supported; specification-specific methods pause classification"
+              "description": "'tavtigian2020' for the generic point path or 'cspec_combination_v1' for a verified official CSpec table; unsupported methods pause classification"
+            },
+            "resolution_id": {
+              "type": ["string", "null"],
+              "description": "Optional ClinGen_resolve_cspec receipt binding this calculation to a frozen public rule snapshot. A released CSpec without a valid receipt pauses."
+            },
+            "response_mode": {
+              "type": "string",
+              "enum": ["full", "summary"],
+              "default": "full",
+              "description": "full returns the auditable 28-record payload and references; summary returns outcome/method/version/reasons and compact combination evidence only."
             }
           },
-          "description": "Rule-basis status: cspec_lookup_status, the chosen specification's identity (null unless released_spec_found), applicable_rules_complete (true only when the materials the applied rules depend on are fully verified -- a CSpec's official page, attachments and assertion method, or the SVI reference material a generic-rules assessment relies on), and combination_method (only 'tavtigian2020' is supported)."
+          "description": "Rule-basis status: cspec_lookup_status, the chosen specification's identity (null unless released_spec_found), applicable_rules_complete (true only when the materials the applied rules depend on are fully verified -- a CSpec's official page, attachments and assertion method, or the SVI reference material a generic-rules assessment relies on), combination_method, optional resolution_id for verified snapshots, and response_mode full|summary (default full)."
         },
         "evidence": {
           "type": "array",
@@ -1220,6 +1230,14 @@
                 "type": "number",
                 "exclusiveMinimum": 0,
                 "description": "Optional, PP1/PP4 'met' records only: the raw SVI point-table value (Biesecker et al., AJHG 2024;111:24-38 -- PP4 diagnostic-yield Table 2, PP1 co-segregation Table 3; fractional values such as 3.0, 3.5, 5.5, 0.4). When present it takes over that record's arithmetic; the required strength stays as a descriptive label. The PP1+PP4 sum is clamped at +5.0 per the paper, with the clamp disclosed. Rejected on any other criterion, on non-'met' records, or when not a positive finite number."
+              },
+              "frequency_observation_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "Optional gnomAD observation IDs bound to this criterion. Required for a met BA1/BS1/PM2 item when resolution_id is present; dataset, callset, measure and threshold must match."
               }
             }
           },

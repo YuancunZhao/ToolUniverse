@@ -1,7 +1,41 @@
 """Structured CSpec frequency rules and their gnomAD observation binding."""
 
+import json
+import os
 import re
+from pathlib import Path
 from typing import Any, Dict, List
+
+
+def _observation_dir() -> Path:
+    configured = os.environ.get("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR")
+    if configured:
+        return Path(configured)
+    return Path.home() / ".tooluniverse" / "frequency_observations"
+
+
+def store_frequency_observation(observation: Dict[str, Any]) -> str:
+    """Persist one public gnomAD observation and return its content id."""
+    observation_id = observation.get("observation_id")
+    if not observation_id:
+        canonical = json.dumps(observation, sort_keys=True, separators=(",", ":"))
+        import hashlib
+
+        observation_id = "gnomad_" + hashlib.sha256(canonical.encode()).hexdigest()
+        observation = dict(observation, observation_id=observation_id)
+    directory = _observation_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{observation_id}.json"
+    if not path.is_file():
+        path.write_text(json.dumps(observation, sort_keys=True), encoding="utf-8")
+    return observation_id
+
+
+def load_frequency_observation(observation_id: str) -> Dict[str, Any]:
+    path = _observation_dir() / f"{observation_id}.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"unknown frequency observation_id: {observation_id}")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def parse_frequency_rule(
@@ -53,6 +87,19 @@ def parse_frequency_rule(
     elif "exac" in lowered:
         allowed_datasets = ["exac"]
 
+    upper_threshold = None
+    upper_comparator = None
+    if threshold_match:
+        upper_match = re.search(
+            r"(<=|<)\s*(\d+(?:\.\d+)?)\s*(%?)",
+            text[threshold_match.end() :],
+        )
+        if upper_match:
+            upper_comparator = upper_match.group(1)
+            upper_threshold = float(upper_match.group(2))
+            if upper_match.group(3):
+                upper_threshold /= 100.0
+
     exception = None
     exception_match = re.search(r"\bexcept\s+(.+)$", text, re.IGNORECASE)
     if exception_match:
@@ -61,6 +108,8 @@ def parse_frequency_rule(
     rule.update(
         threshold=threshold,
         comparator=comparator,
+        upper_threshold=upper_threshold,
+        upper_comparator=upper_comparator,
         measure=measure,
         callset=callset,
         allowed_datasets=allowed_datasets,
@@ -122,6 +171,11 @@ def evaluate_frequency_rule(
         passed = value >= threshold
     else:
         passed = value > threshold
+    if rule.get("upper_threshold") is not None:
+        if rule["upper_comparator"] == "<=":
+            passed = passed and value <= rule["upper_threshold"]
+        else:
+            passed = passed and value < rule["upper_threshold"]
     return {
         "status": "met" if passed else "not_met",
         "observed_value": value,

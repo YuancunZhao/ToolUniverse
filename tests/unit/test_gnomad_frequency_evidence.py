@@ -11,6 +11,11 @@ from tooluniverse.gnomad_tool import gnomADGetVariantPopulations
 
 pytestmark = pytest.mark.unit
 
+@pytest.fixture(autouse=True)
+def _public_observation_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+
+
 TOOL_CONFIG = {
     "type": "gnomADGetVariantPopulations",
     "name": "gnomad_get_variant_populations",
