@@ -18,14 +18,6 @@
           "type": "string",
           "description": "ClinVar variant ID (e.g., '12345') At least one of gene, condition, or variant_id must be provided."
         },
-        "variant_name": {
-          "type": [
-            "string",
-            "array",
-            "null"
-          ],
-          "description": "Protein change or HGVS notation to search for (e.g., 'Glu6Val', 'V600E', 'c.20A>T'), matched against ClinVar's own [Variant name] index -- combine with 'gene' for an exact-match lookup of a specific known variant instead of browsing all of a gene's ClinVar entries. A gene-level browse can silently miss well-known but old/low-ID records once a gene has more entries than max_results (e.g. HBB's canonical sickle-cell record, NM_000518.5(HBB):c.20A>T (p.Glu7Val), isn't within the first 100-425 gene-level rows). Accepts a list to try multiple candidate names in one call (e.g. every allele at a multi-allelic site) -- combined with OR."
-        },
         "max_results": {
           "type": "integer",
           "description": "Maximum number of results to return (default: 20). Alias: limit.",
@@ -38,12 +30,6 @@
           "description": "Alias for max_results: maximum number of results to return.",
           "minimum": 1,
           "maximum": 100
-        },
-        "offset": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 0,
-          "description": "Zero-based result offset, mapped to NCBI ESearch retstart. Continue with data.next_offset."
         },
         "clinical_significance": {
           "type": "string",
@@ -69,6 +55,20 @@
             "null"
           ],
           "description": "Alias for condition. Free-text search mapped to condition/disease field."
+        },
+        "variant_name": {
+          "type": [
+            "string",
+            "array",
+            "null"
+          ],
+          "description": "Protein change or HGVS notation to search for (e.g., 'Glu6Val', 'V600E', 'c.20A>T'), matched against ClinVar's own [Variant name] index -- combine with 'gene' for an exact-match lookup of a specific known variant instead of browsing all of a gene's ClinVar entries. Accepts a list to try multiple candidate names in one call, combined with OR; a JSON array string from MCP is also accepted."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Zero-based result offset, mapped to NCBI ESearch retstart. Continue with data.next_offset."
         }
       },
       "required": []
@@ -164,6 +164,25 @@
             }
           }
         },
+        "details_complete": {
+          "type": "boolean",
+          "description": "True iff every returned variant_ids entry has parseable details; a healthy empty query is complete. Measured against returned IDs, not total_count."
+        },
+        "missing_variant_ids": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Returned IDs whose details are missing or failed to parse, in returned order, deduplicated."
+        },
+        "warnings": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Response-level warnings, including why details are incomplete; never duplicates query_warnings."
+        },
+        "query_warnings": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Warnings about the query/eSearch payload itself."
+        },
         "query_translation": {
           "type": "string"
         },
@@ -233,7 +252,7 @@
   {
     "type": "ClinVarGetVariantDetails",
     "name": "ClinVar_get_variant_details",
-    "description": "Get variant summary information from ClinVar by variant ID. Returns accession, title, genes, clinical significance, review status, chromosome location, and variation name. For the same variant, this provides a different field view than ClinVar_get_clinical_significance.",
+    "description": "Get variant summary information from ClinVar by variant ID. Returns accession, title, genes, clinical significance, review status, chromosome location, variation name, and submitter citations flattened from the SCV records with per-submitter attribution. citations_complete=false and citation_warnings disclose incomplete citation retrieval or title enrichment. For the same variant, this provides a different field view than ClinVar_get_clinical_significance.",
     "parameter": {
       "type": "object",
       "properties": {
@@ -304,6 +323,32 @@
             "review_status": {
               "type": "string",
               "description": "ClinVar review status for the germline classification"
+            },
+            "citations": {
+              "type": "array",
+              "description": "Submitter citations flattened from SCV records. Each entry keeps its own attribution; repeated PMIDs from different submitters or source paths stay separate.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "pmid": {"type": "string"},
+                  "title": {
+                    "type": ["string", "null"],
+                    "description": "Article title from PubMed; null when unresolved and disclosed via citation_warnings."
+                  },
+                  "source_path": {"type": "string"},
+                  "scv_accession": {"type": ["string", "null"]},
+                  "submitter": {"type": ["string", "null"]}
+                }
+              }
+            },
+            "citations_complete": {
+              "type": "boolean",
+              "description": "True only when citation parsing and title enrichment finished cleanly; a citation-fetch failure leaves details intact with empty citations and false here."
+            },
+            "citation_warnings": {
+              "type": "array",
+              "items": {"type": "string"},
+              "description": "Present when citation retrieval, parsing, or title enrichment was incomplete."
             },
             "raw_data": {
               "type": "object",

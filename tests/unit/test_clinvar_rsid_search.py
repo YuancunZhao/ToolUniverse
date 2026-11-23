@@ -7,6 +7,7 @@ silently returning 0 -- but ClinVar's free-text index matches a bare rsID
 pharmacogenomics chain rsID -> ClinVar clinical significance. rsIDs are now
 routed to a bare-term search.
 """
+
 from unittest.mock import patch
 
 import pytest
@@ -25,10 +26,21 @@ def _term_for(arguments):
     with patch.object(
         ClinVarSearchVariants,
         "_make_request",
-        return_value={"status": "success", "data": {}},
+        return_value={
+            "status": "success",
+            "data": {
+                "esearchresult": {
+                    "count": "1",
+                    "idlist": ["16870"],
+                    "querytranslation": "x[All Fields]",
+                }
+            },
+        },
     ) as mock_request:
         tool.run(arguments)
-    return mock_request.call_args[0][1]["term"]
+    return next(
+        c[0][1]["term"] for c in mock_request.call_args_list if "term" in c[0][1]
+    )
 
 
 def test_rsid_query_becomes_bare_term_not_disease_field():

@@ -5,11 +5,13 @@ This tool provides access to the ClinVar database for clinical variant informati
 disease associations, and clinical significance data.
 """
 
+import json
 import re
 import requests
 import time
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional, Tuple
 from .base_tool import BaseTool
+from .clinvar_submitted_tool import ClinVarSubmittedRecordsTool
 from .tool_registry import register_tool
 
 # Human-readable clinical-significance classes whose NCBI clinsig [prop] token is
@@ -219,6 +221,65 @@ def _condition_filter_disclosure(
     return {}
 
 
+def _optional_record_list(record: Dict[str, Any], field: str) -> list:
+    """Return an optional record-list field, validating its shape.
+
+    Follow-up 2026-10-23 (Batch C): absence, null and empty list mean
+    "optional information not provided" and yield ``[]`` (the detail
+    assemblies keep their existing empty output fields). A PRESENT,
+    non-empty value of any other shape -- or holding non-object
+    elements -- is corrupted input and raises ``ValueError`` naming the
+    field, instead of the IndexError/AttributeError the ``[0]``/``.get``
+    indexing used to throw deep inside the detail assembly.
+    """
+    value = record.get(field)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(
+            f"'{field}' must be a list of objects when present, got "
+            f"{type(value).__name__}"
+        )
+    for element in value:
+        if not isinstance(element, dict):
+            raise ValueError(
+                f"'{field}' entries must be objects, got "
+                f"{type(element).__name__} ({element!r})"
+            )
+    return value
+
+
+def _validate_optional_detail_containers(variant_data: Dict[str, Any]) -> None:
+    """Validate the optional containers the single-DETAIL tools index into.
+
+    Pairs with ``_parse_variant_summary`` (which has already validated the
+    record object itself plus ``genes`` and ``germline_classification``):
+    the fields below are only read by the details / clinical-significance
+    assemblies, so their shape contract lives here. Null-or-absent means
+    optional-not-provided; a present value of the wrong shape is an
+    explicit error. First-record selection semantics and every public
+    output field are unchanged; no position inference or assembly
+    auto-selection is added.
+    """
+    variation_set = _optional_record_list(variant_data, "variation_set")
+    if variation_set:
+        # Only the FIRST record is ever read by the details assembly, so
+        # only its nested loc container needs the shape contract here.
+        _optional_record_list(variation_set[0], "variation_loc")
+    germline = variant_data.get("germline_classification")
+    if germline:
+        _optional_record_list(germline, "trait_set")
+    for field in (
+        "clinical_impact_classification",
+        "oncogenicity_classification",
+    ):
+        value = variant_data.get(field)
+        if value is not None and not isinstance(value, dict):
+            raise ValueError(
+                f"'{field}' must be an object when present, got {type(value).__name__}"
+            )
+
+
 class ClinVarRESTTool(BaseTool):
     """Base class for ClinVar REST API tools."""
 
@@ -306,11 +367,54 @@ class ClinVarRESTTool(BaseTool):
         return {"status": "error", "error": "Maximum retries exceeded", "url": url}
 
     def _parse_variant_summary(self, vdata: Dict[str, Any]) -> Dict[str, Any]:
-        """Extract common fields from a single esummary variant record."""
-        gc = vdata.get("germline_classification", {})
+        """Strictly validate and extract fields from ONE esummary record.
+
+        Follow-up 2026-10-14: this parser is shared by the search tool's
+        per-record loop and the details tool. Structural damage used to
+        escape as a raw TypeError/AttributeError (``genes=None``,
+        ``genes={}``, a non-object list entry, ``germline_classification``
+        of non-object type) or pass silently as an all-blank "valid"
+        detail (an empty object). Now the record's SHAPE is validated
+        first and damage raises ``ValueError`` naming the offending
+        field; callers isolate or surface it explicitly.
+
+        No biological applicability condition is added: a record may
+        legitimately lack ``genes``, ``germline_classification`` (no
+        classification yet) or any other optional field -- omitted keys
+        yield blank values and the record stays valid.
+        """
+        if not isinstance(vdata, dict) or not vdata:
+            raise ValueError("record is empty or not a JSON object")
+        if "genes" in vdata:
+            genes = vdata["genes"]
+            if genes is None:
+                raise ValueError("'genes' is null; omit the key or use a list")
+            if not isinstance(genes, list):
+                raise ValueError(
+                    f"'genes' must be a list of objects, got {type(genes).__name__}"
+                )
+            for gene in genes:
+                if not isinstance(gene, dict):
+                    raise ValueError(
+                        f"'genes' entries must be objects, got "
+                        f"{type(gene).__name__} ({gene!r})"
+                    )
+        if "germline_classification" in vdata:
+            gc_value = vdata["germline_classification"]
+            if gc_value is None:
+                raise ValueError(
+                    "'germline_classification' is null; omit the key or use an object"
+                )
+            if not isinstance(gc_value, dict):
+                raise ValueError(
+                    f"'germline_classification' must be an object, got "
+                    f"{type(gc_value).__name__}"
+                )
+        gc = vdata.get("germline_classification") or {}
+        genes = vdata.get("genes") or []
         return {
             "title": vdata.get("title", ""),
-            "genes": [g.get("symbol", "") for g in vdata.get("genes", [])],
+            "genes": [g.get("symbol", "") for g in genes],
             "clinical_significance": gc.get("description", ""),
             "review_status": gc.get("review_status", ""),
             # WHAT the classification is for. The row said "Uncertain
@@ -349,15 +453,59 @@ class ClinVarRESTTool(BaseTool):
         if result.get("status") != "success":
             return {"error_result": result}
 
-        data = result.get("data", {})
-        variant_data = data.get("result", {}).get(variant_id)
+        # Follow-up 2026-10-23 (Batch C): type-check the envelope BEFORE
+        # any nested ``.get``. A present-but-wrong-type ``data``/``result``
+        # (e.g. ``data: []`` or ``result: null``) used to crash with a raw
+        # AttributeError; a UID key mapped to a list crashed on the record's
+        # own ``.get``. Each now surfaces as an explicit malformed-envelope
+        # error -- present-null follows the parser's house rule that a
+        # declared-but-null container is damaged, not "absent". A MISSING
+        # key keeps the pre-existing not-found path.
+        envelope_problems = []
+        if "data" in result and not isinstance(result["data"], dict):
+            envelope_problems.append(
+                f"'data' must be a JSON object, got {type(result['data']).__name__}"
+            )
+        data = result.get("data")
+        if data is None:
+            data = {}
+        if (
+            isinstance(data, dict)
+            and "result" in data
+            and not isinstance(data["result"], dict)
+        ):
+            envelope_problems.append(
+                f"'result' must be a JSON object, got {type(data['result']).__name__}"
+            )
+        if envelope_problems:
+            return {
+                "error_result": {
+                    "status": "error",
+                    "error": "ClinVar esummary response is malformed: "
+                    + "; ".join(envelope_problems),
+                    "url": result.get("url"),
+                }
+            }
+        inner = data.get("result") or {}
+        variant_data = inner.get(variant_id)
+        if variant_data is not None and not isinstance(variant_data, dict):
+            return {
+                "error_result": {
+                    "status": "error",
+                    "error": (
+                        f"ClinVar esummary record for uid '{variant_id}' "
+                        f"must be a JSON object, got {type(variant_data).__name__}"
+                    ),
+                    "url": result.get("url"),
+                }
+            }
 
         if not variant_data:
             # NCBI returns HTTP 200 with an empty uids list and an inline
             # "Invalid uid ..." message when the id is not a numeric ClinVar
             # Variation ID (e.g. a dbSNP rsID was passed). Surface this as a
             # real error instead of forwarding the raw success envelope.
-            ncbi_err = data.get("error") or data.get("result", {}).get("error")
+            ncbi_err = data.get("error") or inner.get("error")
             msg = f"No ClinVar record found for variant_id '{variant_id}'."
             if isinstance(variant_id, str) and variant_id.lower().startswith("rs"):
                 msg += (
@@ -384,7 +532,36 @@ class ClinVarRESTTool(BaseTool):
                 }
             }
 
-        return {"variant_data": variant_data, "result": result}
+        # Follow-up 2026-10-14: validate the record's SHAPE with the shared
+        # strict parser BEFORE the caller assembles details or fetches
+        # submitter citations -- a malformed record surfaces as an explicit
+        # error here instead of a raw AttributeError or an empty-details
+        # "success" downstream. Only the parser's ValueError is caught.
+        # Follow-up 2026-10-23 (Batch C): the optional detail containers
+        # (variation_set/variation_loc, trait_set, clinical_impact and
+        # oncogenicity classifications) are validated in the same step so a
+        # corrupt detail errors out BEFORE any citation fetch; a citation
+        # fetch that merely fails still degrades to a healthy detail with
+        # citations_complete=false downstream.
+        try:
+            variant_summary = self._parse_variant_summary(variant_data)
+            _validate_optional_detail_containers(variant_data)
+        except ValueError as exc:
+            return {
+                "error_result": {
+                    "status": "error",
+                    "error": (
+                        f"Variant {variant_id} esummary record is malformed: {exc}"
+                    ),
+                    "url": result.get("url"),
+                }
+            }
+
+        return {
+            "variant_data": variant_data,
+            "variant_summary": variant_summary,
+            "result": result,
+        }
 
     def run(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Execute the tool with given arguments."""
@@ -466,6 +643,12 @@ class ClinVarSearchVariants(ClinVarRESTTool):
         # Build search query
         query_parts = []
         compound_clnsig = False
+        # Fix-C-20260918 diagnostics: what variant_name actually arrived as
+        # (string vs list) and, when a stringified JSON array was compat-
+        # parsed, which names were used. Attached to search_params below.
+        variant_name_compat = None
+        variant_names_used = None
+        variant_id_normalized = None
 
         # An expression the caller wrote themselves goes to Entrez untouched.
         if arguments.get("raw_term"):
@@ -508,6 +691,13 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             # official symbols work.
             if "-" in gene:
                 gene_hyphen_variant = gene.replace("-", "")
+            # F05 (2026-10-13): record WHERE the gene term sits instead of
+            # assuming index 0 -- a raw_term Entrez expression (via `query`)
+            # is appended before it, and the retries below used
+            # query_parts[1:], which dropped the caller's expression and
+            # kept the OLD gene term ({"gene":"GBA","query":"1[chr]"}
+            # retried as "GBA1[gene] AND GBA[gene]").
+            gene_query_index = len(query_parts)
             query_parts.append(f"{gene}[gene]")
 
         condition_dis_index = None
@@ -529,12 +719,23 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             # across the record (not via [dis]/[gene]/[Variant name]).
             query_parts.append(str(arguments["rsid"]).strip())
 
-        if "variant_id" in arguments:
-            # Feature-70B-004: [variant_id] is not recognized by ClinVar eSearch.
-            # Use [uid] to look up by numeric variation ID.
-            query_parts.append(f"{arguments['variant_id']}[uid]")
+        if "variant_id" in arguments and arguments["variant_id"] is not None:
+            # Feature-70B-004: [variant_id] is not recognized by ClinVar
+            # eSearch. Use [uid] to look up by numeric variation ID.
+            # Fix-D-20260918: anything other than a positive numeric ID or
+            # a suffix-free VCV accession pasted into "<N>[uid]" silently
+            # returned count 0 with an empty translation (confirmed live:
+            # "rs2151556776[uid]" -> 0 hits, while the same rsID as free
+            # text hits VCV 2737810). Validate and normalize BEFORE the
+            # request instead of letting eSearch answer a query that
+            # cannot match; never silently rewrite the caller's argument.
+            uid, vid_error = _normalize_variant_id(arguments["variant_id"])
+            if vid_error is not None:
+                return {"status": "error", "error": vid_error}
+            variant_id_normalized = uid
+            query_parts.append(f"{uid}[uid]")
 
-        if arguments.get("variant_name"):
+        if arguments.get("variant_name") is not None:
             # Fix-R78B-1: the Fix-R5D-1/R8C-1 comment above assumed there was
             # "no such parameter" -- but ClinVar eSearch DOES support a real
             # [Variant name] field tag (confirmed live: "HBB[gene] AND
@@ -554,6 +755,19 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             # every candidate must be tried) -- combined with OR so one
             # request covers all candidates.
             names = arguments["variant_name"]
+            # Fix-C-20260918: some MCP hosts serialize a JSON-array
+            # argument into a single string. Without this compat step the
+            # whole string was treated as ONE name and the quote-stripping
+            # below folded it into a single malformed term that matches
+            # nothing (see _coerce_stringified_name_array). Only the exact
+            # stringified-array shape is parsed; plain names and legal HGVS
+            # internal brackets are never touched, and malformed arrays are
+            # reported rather than comma-split.
+            if isinstance(names, str):
+                try:
+                    names, variant_name_compat = _coerce_stringified_name_array(names)
+                except ValueError as exc:
+                    return {"status": "error", "error": str(exc)}
             names = names if isinstance(names, list) else [names]
             names = [str(n).strip() for n in names if str(n).strip()]
             # An rsID passed as variant_name (e.g. rs776746) belongs in a bare
@@ -561,8 +775,20 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             # it -- route it like the rsid param instead of a false-empty.
             rsid_names = [n for n in names if re.fullmatch(r"rs\d+", n, re.IGNORECASE)]
             names = [n for n in names if n not in rsid_names]
-            for _rs in rsid_names:
-                query_parts.append(_rs)
+            variant_names_used = names + rsid_names
+            # A variant_name that yields no usable term at all (blank string,
+            # empty array, nothing but whitespace) used to be silently
+            # dropped -- the same silent-ignore class as Fix-R5D-1. Report it
+            # instead, unless every element routed to the rsid path above.
+            if not names and not rsid_names:
+                return {
+                    "status": "error",
+                    "error": (
+                        "variant_name was provided but contained no usable "
+                        "names: pass a non-empty string or a JSON array of "
+                        "non-empty strings"
+                    ),
+                }
             # NCBI's [Variant name] index mangles the '.' in an unquoted HGVS
             # reference prefix ('p.Glu342Lys' -> 'p0x2eGlu342Lys') and matches
             # nothing, so a clinician typing standard HGVS got a silent
@@ -589,9 +815,19 @@ class ClinVarSearchVariants(ClinVarRESTTool):
                     form = form.replace('"', "").strip()
                     if form and form not in spellings:
                         spellings.append(form)
-            if spellings:
-                terms = " OR ".join(f'"{s}"[Variant name]' for s in spellings)
-                query_parts.append(f"({terms})" if len(spellings) > 1 else terms)
+            # F04 (2026-10-13): every variant_name candidate -- bare rsID
+            # terms AND the [Variant name] spellings -- is ONE OR group.
+            # The old code appended each rsID as its own query part, so
+            # " AND " joined them into an intersection: two rsIDs returned
+            # the (usually empty) overlap, and rsID+HGVS searched
+            # rsID AND names instead of any-of, turning the documented
+            # candidate OR into needless false empties.
+            candidate_terms = list(rsid_names) + [
+                f'"{s}"[Variant name]' for s in spellings
+            ]
+            if candidate_terms:
+                terms = " OR ".join(candidate_terms)
+                query_parts.append(f"({terms})" if len(candidate_terms) > 1 else terms)
 
         if "clinical_significance" in arguments:
             # Feature-82A-002: NCBI silently translates [clnsig] to [All Fields],
@@ -650,6 +886,12 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             "max_results",
             "limit",
             "offset",
+            # 2026-10-23 review (Batch D): `query` values carrying Entrez
+            # field tags are rewritten to raw_term above and DO join the
+            # query term -- listing them as ignored accused the one input
+            # that was applied. Internal name only; no public schema param
+            # is added, and genuinely misspelled parameters stay disclosed.
+            "raw_term",
         }
         unrecognized = sorted(set(arguments) - recognized)
 
@@ -677,24 +919,41 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             return result
 
         data = result.get("data", {})
-        if "esearchresult" not in data:
-            return result
+        # Fix-D-20260918: a broken/truncated eSearch payload must not
+        # degrade into "query succeeded, zero results". Fix-R1-20260922:
+        # the validator now also rejects explicit API errors and malformed
+        # count/idlist/translation, and returns the retainable
+        # errorlist/warninglist entries to disclose with the result.
+        structural_error, query_warnings = _validate_esearch_payload(data)
+        if structural_error is not None:
+            return {
+                "status": "error",
+                "error": structural_error,
+                "raw_response": data,
+            }
+        # Warnings from lookups that only EXPLAIN an already-established
+        # zero (never replace the result) -- see Fix-R1-20260922.
+        auxiliary_warnings: List[str] = []
 
         # Fix-R49A-1: the hyphen-preserved gene query above found nothing --
         # retry once with the hyphen stripped, for the informally-hyphenated
         # BRCA-2/HER-2-style names ClinVar's index doesn't recognize.
         if gene_hyphen_variant and int(data["esearchresult"].get("count", 0)) == 0:
             # "gene" is always the first query part appended when present.
-            fallback_query_parts = [f"{gene_hyphen_variant}[gene]"] + query_parts[1:]
+            fallback_query_parts = (
+                query_parts[:gene_query_index]
+                + [f"{gene_hyphen_variant}[gene]"]
+                + query_parts[gene_query_index + 1 :]
+            )
             fallback_params = dict(params, term=" AND ".join(fallback_query_parts))
-            fallback_result = self._make_request(self.endpoint, fallback_params)
-            if (
-                fallback_result.get("status") == "success"
-                and "esearchresult" in fallback_result.get("data", {})
-                and int(fallback_result["data"]["esearchresult"].get("count", 0)) > 0
-            ):
-                result = fallback_result
-                data = result["data"]
+            retry_data, retry_error, retry_warnings = self._replacement_retry(
+                fallback_params, "hyphen-stripped gene"
+            )
+            if retry_error is not None:
+                return {"status": "error", "error": retry_error}
+            if int(retry_data["esearchresult"].get("count", 0)) > 0:
+                data = retry_data
+                query_warnings = retry_warnings
 
         # Fix-R62A-1: some gene symbols are HGNC-deprecated/renamed entirely,
         # not just informally hyphenated -- e.g. "GBA" (glucocerebrosidase,
@@ -708,19 +967,24 @@ class ClinVarSearchVariants(ClinVarRESTTool):
         # alias of gene ID 2629, current official symbol "GBA1") instead of
         # hardcoding a growing alias list.
         if "gene" in arguments and int(data["esearchresult"].get("count", 0)) == 0:
-            resolved_gene = self._resolve_deprecated_gene_symbol(gene)
+            resolved_gene, alias_warning = self._resolve_deprecated_gene_symbol(gene)
+            if alias_warning:
+                auxiliary_warnings.append(alias_warning)
             if resolved_gene and resolved_gene.upper() != gene.upper():
-                resolved_query_parts = [f"{resolved_gene}[gene]"] + query_parts[1:]
+                resolved_query_parts = (
+                    query_parts[:gene_query_index]
+                    + [f"{resolved_gene}[gene]"]
+                    + query_parts[gene_query_index + 1 :]
+                )
                 resolved_params = dict(params, term=" AND ".join(resolved_query_parts))
-                resolved_result = self._make_request(self.endpoint, resolved_params)
-                if (
-                    resolved_result.get("status") == "success"
-                    and "esearchresult" in resolved_result.get("data", {})
-                    and int(resolved_result["data"]["esearchresult"].get("count", 0))
-                    > 0
-                ):
-                    result = resolved_result
-                    data = result["data"]
+                retry_data, retry_error, retry_warnings = self._replacement_retry(
+                    resolved_params, f"alias-resolved gene {resolved_gene}"
+                )
+                if retry_error is not None:
+                    return {"status": "error", "error": retry_error}
+                if int(retry_data["esearchresult"].get("count", 0)) > 0:
+                    data = retry_data
+                    query_warnings = retry_warnings
 
         # Fix-R9B-1: the [dis] field only matches ClinVar's own indexed
         # disease/phenotype name for a record, which frequently differs from
@@ -751,34 +1015,108 @@ class ClinVarSearchVariants(ClinVarRESTTool):
                 condition_dis_index
             ][: -len("[dis]")]
             freetext_params = dict(params, term=" AND ".join(freetext_query_parts))
-            freetext_result = self._make_request(self.endpoint, freetext_params)
-            if (
-                freetext_result.get("status") == "success"
-                and "esearchresult" in freetext_result.get("data", {})
-                and int(freetext_result["data"]["esearchresult"].get("count", 0)) > 0
-            ):
-                result = freetext_result
-                data = result["data"]
+            retry_data, retry_error, retry_warnings = self._replacement_retry(
+                freetext_params, "condition free-text"
+            )
+            if retry_error is not None:
+                return {"status": "error", "error": retry_error}
+            if int(retry_data["esearchresult"].get("count", 0)) > 0:
+                data = retry_data
+                query_warnings = retry_warnings
                 condition_freetext_retry = True
 
         esearch = data["esearchresult"]
-        ids = esearch.get("idlist", [])
-        count = int(esearch.get("count", 0))
+        ids = esearch["idlist"]
+        count = int(esearch["count"])
+        # Fix-D-20260918: retainable query warnings are surfaced, not fatal
+        # -- a real OR query with phrasesnotfound (errorlist, its REAL
+        # position in eSearch responses) can still have valid hits, so
+        # errorlist/warninglist must never turn a populated result into an
+        # error. The warnings tracked here are the ADOPTED payload's; the
+        # auxiliary explain-zero warnings collected above are appended below.
+        query_warnings = list(query_warnings) + auxiliary_warnings
 
         variants = []
+        # F06 (2026-10-13): a failing or partially broken details (esummary)
+        # fetch after a successful search used to be silently swallowed --
+        # counts and IDs came back with variants: [] and nothing said the
+        # details were missing. Completeness is measured against the
+        # RETURNED ids only (a total_count above the page size is
+        # pagination, not missing details); reasons go to `warnings`, never
+        # query_warnings; a healthy empty query is complete.
+        missing_variant_ids: List[str] = []
+        detail_warnings: List[str] = []
         if ids:
             summary_result = self._make_request(
                 "/esummary.fcgi",
                 {"db": "clinvar", "id": ",".join(ids[:200]), "retmode": "json"},
             )
-            if summary_result.get("status") == "success":
-                result_map = summary_result.get("data", {}).get("result", {})
+            result_map = None
+            if summary_result.get("status") != "success":
+                detail_warnings.append(
+                    "variant details (esummary) request failed: "
+                    + str(summary_result.get("error") or "request failed")
+                    + "; search counts and IDs are kept but no details "
+                    "could be parsed"
+                )
+            else:
+                summary_data = summary_result.get("data")
+                container = (
+                    summary_data.get("result")
+                    if isinstance(summary_data, dict)
+                    else None
+                )
+                if isinstance(container, dict):
+                    result_map = container
+                else:
+                    detail_warnings.append(
+                        "variant details (esummary) response was missing or "
+                        "malformed at the top level (no result object); "
+                        "search counts and IDs are kept but no details "
+                        "could be parsed"
+                    )
+            if result_map is not None:
                 for vid in ids:
                     vdata = result_map.get(vid)
-                    if vdata and not vdata.get("error"):
-                        variants.append(
-                            {"variant_id": vid, **self._parse_variant_summary(vdata)}
+                    if not isinstance(vdata, dict):
+                        missing_variant_ids.append(vid)
+                        continue
+                    if vdata.get("error"):
+                        missing_variant_ids.append(vid)
+                        detail_warnings.append(
+                            f"esummary record for variant id {vid} returned "
+                            f"an error: {vdata['error']}"
                         )
+                        continue
+                    # Follow-up 2026-10-14: the shared parser validates the
+                    # record's SHAPE (genes list-of-objects,
+                    # germline_classification object, non-empty record). One
+                    # damaged record is isolated -- counts, IDs and the
+                    # other healthy details are kept, the failed UID is
+                    # disclosed as missing with its field-level reason.
+                    # Only ValueError from the parser is caught; other
+                    # programming errors still propagate.
+                    try:
+                        summary = self._parse_variant_summary(vdata)
+                    except ValueError as exc:
+                        missing_variant_ids.append(vid)
+                        detail_warnings.append(
+                            f"esummary record for variant id {vid} is malformed: {exc}"
+                        )
+                        continue
+                    variants.append({"variant_id": vid, **summary})
+            else:
+                missing_variant_ids = list(dict.fromkeys(ids))
+        # Order-preserving dedup of the missing IDs (the idlist is normally
+        # unique already; this guards against pathological payloads).
+        missing_variant_ids = list(dict.fromkeys(missing_variant_ids))
+        if missing_variant_ids and not detail_warnings:
+            detail_warnings.append(
+                "no parseable details for "
+                f"{len(missing_variant_ids)} of {len(ids)} returned "
+                "variant id(s): " + ", ".join(missing_variant_ids)
+            )
+        details_complete = not missing_variant_ids and not detail_warnings
 
         search_params = {
             k: v
@@ -790,14 +1128,45 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             }.items()
             if v is not None
         }
+        # Fix-C-20260918: disclose what variant_name arrived as and what was
+        # actually queried, and warn when a stringified JSON array had to be
+        # compat-parsed -- the caller should fix the serialization, but the
+        # query itself is now correct either way.
+        response_warnings = []
+        response_warnings.extend(detail_warnings)
+        if variant_names_used is not None:
+            search_params["variant_name_received_type"] = (
+                variant_name_compat["received_type"]
+                if variant_name_compat
+                else (
+                    "list"
+                    if isinstance(arguments.get("variant_name"), list)
+                    else "string"
+                )
+            )
+            search_params["variant_names_used"] = variant_names_used
+        if variant_name_compat is not None:
+            response_warnings.append(
+                "variant_name arrived as a string containing a stringified "
+                "JSON array and was parsed with json.loads; pass a real "
+                "JSON array to avoid ambiguity"
+            )
+        if variant_id_normalized is not None:
+            search_params["variant_id_used"] = variant_id_normalized
         query_translation = esearch.get("querytranslation", "")
         response_data = {
             "total_count": count,
             "variant_ids": ids,
             "variants": variants,
+            "details_complete": details_complete,
+            "missing_variant_ids": missing_variant_ids,
             "query_translation": query_translation,
             "search_params": search_params,
         }
+        if response_warnings:
+            response_data["warnings"] = response_warnings
+        if query_warnings:
+            response_data["query_warnings"] = query_warnings
         # Whether `condition` acted as a disease filter on the count above is
         # part of what the count MEANS, so it belongs beside it at the top
         # level rather than inside a note the caller has to read to notice.
@@ -812,16 +1181,20 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             response_data.update(disclosure)
             condition_applied = disclosure.get("condition_filter_applied")
         if count == 0:
-            response_data.update(
-                self._explain_empty_result(
-                    arguments=arguments,
-                    gene=gene,
-                    condition_term=condition_query_term,
-                    condition_applied=condition_applied,
-                    clnsig_param=_clnsig_param,
-                    clnsig_components=clnsig_components,
-                )
+            extras = self._explain_empty_result(
+                arguments=arguments,
+                gene=gene,
+                condition_term=condition_query_term,
+                condition_applied=condition_applied,
+                clnsig_param=_clnsig_param,
+                clnsig_components=clnsig_components,
             )
+            # Fix-R1-20260922: auxiliary explain-zero failures ride along as
+            # query_warnings; the zero result itself is untouched.
+            zero_warnings = extras.pop("zero_result_warnings", None)
+            response_data.update(extras)
+            if zero_warnings:
+                response_data.setdefault("query_warnings", []).extend(zero_warnings)
         offset = params["retstart"]
         returned = len(ids)
         has_more = offset + returned < count
@@ -866,6 +1239,10 @@ class ClinVarSearchVariants(ClinVarRESTTool):
         condition are checked on their own before anything is blamed.
         """
         extras: Dict[str, Any] = {}
+        # Fix-R1-20260922: these evidence lookups only explain an
+        # already-valid zero; their failures are warnings, never errors,
+        # and the caller merges them into query_warnings.
+        zero_warnings: List[str] = []
         condition = arguments.get("condition")
         has_gene = "gene" in arguments
 
@@ -901,11 +1278,11 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             )
             if present
         ]
-        gene_only_count = (
-            self._count_for_term(f"{gene}[gene]")
-            if has_gene and other_filters
-            else None
-        )
+        gene_only_count: Optional[int] = None
+        if has_gene and other_filters:
+            gene_only_count, gene_check_warning = self._count_for_term(f"{gene}[gene]")
+            if gene_check_warning:
+                zero_warnings.append(gene_check_warning)
         if gene_only_count is not None:
             extras["gene_only_match_count"] = gene_only_count
         # The same evidence, for the condition: `condition` is the only other
@@ -914,13 +1291,17 @@ class ClinVarSearchVariants(ClinVarRESTTool):
         # name, a misspelling) empties the result just as silently as a wrong
         # gene symbol -- yet it used to go unmentioned while the hint sent the
         # caller off to re-verify the symbol.
-        condition_only_count = (
-            self._count_for_term(f"{condition_term}[dis]")
-            if condition_term is not None
-            else None
-        )
+        condition_only_count: Optional[int] = None
+        if condition_term is not None:
+            condition_only_count, condition_check_warning = self._count_for_term(
+                f"{condition_term}[dis]"
+            )
+            if condition_check_warning:
+                zero_warnings.append(condition_check_warning)
         if condition_only_count is not None:
             extras["condition_only_match_count"] = condition_only_count
+        if zero_warnings:
+            extras["zero_result_warnings"] = zero_warnings
 
         gene_verdict = ""
         if has_gene and gene_only_count:
@@ -941,7 +1322,31 @@ class ClinVarSearchVariants(ClinVarRESTTool):
                 f"condition.{gene_verdict} " + _CONDITION_INDEX_GUIDANCE
             )
             return extras
-        # 2. The condition name matches nothing in ClinVar's disease index at
+        # 2. Fix-B-20260922: the condition-only evidence query itself
+        #    failed (request error or a broken payload). Without that
+        #    count it is UNKNOWN whether the condition name (a synonym, a
+        #    locus name, a misspelling ClinVar's disease index does not
+        #    carry) is what emptied the result -- so no "recognized
+        #    disease term" claim, no "(None record(s))" placeholder, and
+        #    no definitive attribution to the other filter(s). The
+        #    already-established gene-only count, if any, is kept and
+        #    reported; the failure itself also rides along as a
+        #    query_warning via zero_warnings above.
+        if condition_term is not None and condition_only_count is None:
+            hint = (
+                f"No ClinVar records matched. The zero-result check for the "
+                f"condition '{condition}' could not be completed, so it is "
+                "unknown whether the condition name is something ClinVar's "
+                "disease index does not carry (a synonym, a locus name, a "
+                "misspelling) or whether the other search input(s) produced "
+                "the empty result -- retry with the condition removed to "
+                "tell them apart."
+            )
+            extras["zero_result_hint"] = (
+                hint + gene_verdict + " " + _CONDITION_INDEX_GUIDANCE
+            )
+            return extras
+        # 3. The condition name matches nothing in ClinVar's disease index at
         #    all, so it -- not the gene, not the other filters -- is what
         #    emptied the result.
         if condition_term is not None and condition_only_count == 0:
@@ -972,12 +1377,19 @@ class ClinVarSearchVariants(ClinVarRESTTool):
                 "satisfies. Relax or correct them (or drop them to see the "
                 "gene's full record set) rather than re-checking the symbol."
             )
+            # 2026-10-23 review (Batch D): the old continuation derived "this
+            # gene and this condition simply have no record in common" from
+            # two SINGLE-input counts. Neither count combined the two inputs
+            # (and the actual query often carried a third filter), so the
+            # intersection conclusion was unsupported. Report the verified
+            # single-input fact only; the zero itself is already attributed
+            # to the combined filter list above. No extra attribution query
+            # is issued.
             if condition_only_count:
                 hint += (
                     f" The condition '{condition}' is itself a recognized ClinVar "
                     f"disease term ({condition_only_count} record(s) across all "
-                    "genes), so this gene and this condition simply have no record "
-                    "in common."
+                    "genes)."
                 )
             extras["zero_result_hint"] = hint
         elif has_gene:
@@ -1000,11 +1412,16 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             )
         return extras
 
-    def _count_for_term(self, term: str) -> "int | None":
+    def _count_for_term(self, term: str) -> Tuple[Optional[int], Optional[str]]:
         """Count-only eSearch for `term` (retmax=0, no summaries fetched).
 
         Used to establish, rather than assume, which input caused an empty
-        result. Best-effort: returns None on any failure, never raises.
+        result. Fix-R1-20260922: this lookup only EXPLAINS an already-valid
+        zero, so its failure keeps the original result and yields a warning
+        -- the zero stands but its attribution is unknown, and the caller
+        must not read it as "this gene/condition has no records". Returns
+        ``(count, failure_warning)``; ``(None, None)`` never happens for a
+        completed check, and the method never raises.
         """
         try:
             result = self._make_request(
@@ -1012,17 +1429,84 @@ class ClinVarSearchVariants(ClinVarRESTTool):
                 {"db": "clinvar", "term": term, "retmode": "json", "retmax": 0},
             )
             if result.get("status") != "success":
-                return None
-            return int(result["data"]["esearchresult"]["count"])
-        except (KeyError, TypeError, ValueError, AttributeError):
-            return None
+                return None, self._zero_check_warning(term, "request failed")
+            data = result.get("data", {})
+            error, _warnings = _validate_esearch_payload(data)
+            if error is not None:
+                return None, self._zero_check_warning(term, error)
+            # retmax=0 legitimately pairs a positive count with an empty
+            # idlist -- the validator above allows exactly that.
+            return int(data["esearchresult"]["count"]), None
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            return None, self._zero_check_warning(term, f"{type(exc).__name__}")
 
-    def _resolve_deprecated_gene_symbol(self, gene: str) -> Optional[str]:
+    @staticmethod
+    def _zero_check_warning(term: str, reason: str) -> str:
+        return (
+            f"zero-result attribution check for '{term}' failed ({reason}): "
+            "total_count 0 is reported from the original query, but it could "
+            "not be verified against this term, so do not read it as "
+            "'no ClinVar records exist for this input'"
+        )
+
+    def _replacement_retry(
+        self, retry_params: Dict[str, Any], label: str
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str], List[str]]:
+        """Run one replacement retry and validate it through the SAME
+        eSearch validator as the first query.
+
+        Fix-R1-20260922: the replacement retries (hyphen-stripped gene,
+        alias-resolved gene, condition free-text) exist because a zero on
+        the strict query may be an index artifact -- so a retry that itself
+        fails (request error or a structurally broken payload) must surface
+        as an explicit error instead of silently keeping the original zero:
+        reporting that zero would attribute it to biology when the retry
+        pipeline is broken. A VALID zero retry still just leaves the
+        original (valid) zero in place. Returns ``(data, error,
+        query_warnings)``; exactly one of data/error is None.
+        """
+        retry_result = self._make_request(self.endpoint, retry_params)
+        if retry_result.get("status") != "success":
+            return (
+                None,
+                f"{label} retry failed: "
+                f"{retry_result.get('error', retry_result.get('status'))}",
+                [],
+            )
+        retry_data = retry_result.get("data", {})
+        retry_error, retry_warnings = _validate_esearch_payload(retry_data)
+        if retry_error is not None:
+            return (
+                None,
+                f"{label} retry returned an invalid response: {retry_error}",
+                [],
+            )
+        return retry_data, None, retry_warnings
+
+    def _resolve_deprecated_gene_symbol(
+        self, gene: str
+    ) -> Tuple[Optional[str], Optional[str]]:
         """Look up `gene` in NCBI's own gene database (which tracks
         deprecated/previous symbols as aliases, e.g. "GBA" -> current
-        official symbol "GBA1") and return its current official symbol.
-        Best-effort: returns None on any failure or if no gene is found,
-        never raises -- this is a fallback, not a hard requirement."""
+        official symbol "GBA1") and return ``(current_symbol, warning)``.
+
+        Fix-R1-20260922: this lookup is auxiliary -- it only runs to explain
+        an already-valid zero, so a request/payload failure returns a
+        warning (the zero cannot be checked against a renamed symbol) while
+        a healthy empty lookup still means "not renamed" and yields
+        ``(None, None)``. Never raises.
+
+        Fix-A-20260922: the gene-db eSearch response is validated through
+        the SAME ``_validate_esearch_payload`` entry as the ClinVar queries
+        (an API error, blank translation, malformed count or non-UID idlist
+        entry is a broken response, not a healthy "no alias found"), and
+        the validator's non-fatal reminders (errorlist/warninglist) are
+        retained labelled with the alias-lookup provenance instead of being
+        dropped. The gene esummary hit record must likewise provide a
+        non-blank string ``name`` -- a missing/blank/wrong-typed name (or
+        a corrupted result object) warns rather than silently reporting
+        "no alias", and a numeric name can never reach the caller's
+        ``.upper()``."""
         try:
             search_result = self._make_request(
                 "/esearch.fcgi",
@@ -1033,21 +1517,41 @@ class ClinVarSearchVariants(ClinVarRESTTool):
                 },
             )
             if search_result.get("status") != "success":
-                return None
-            ids = (
-                search_result.get("data", {}).get("esearchresult", {}).get("idlist", [])
-            )
+                return None, self._gene_alias_warning("gene-database search failed")
+            search_data = search_result.get("data", {})
+            search_error, search_warnings = _validate_esearch_payload(search_data)
+            if search_error is not None:
+                return None, self._gene_alias_warning(
+                    f"gene-database response was invalid ({search_error})"
+                )
+            notes = [f"gene-alias lookup reported: {w}" for w in search_warnings]
+            ids = search_data["esearchresult"]["idlist"]
             if not ids:
-                return None
+                return None, ("\n".join(notes) if notes else None)
             summary_result = self._make_request(
                 "/esummary.fcgi", {"db": "gene", "id": ids[0], "retmode": "json"}
             )
             if summary_result.get("status") != "success":
-                return None
-            gene_data = summary_result.get("data", {}).get("result", {}).get(ids[0], {})
-            return gene_data.get("name") or None
-        except Exception:
-            return None
+                return None, self._gene_alias_warning("gene summary fetch failed")
+            gene_data = summary_result.get("data", {}).get("result", {})
+            entry = gene_data.get(ids[0]) if isinstance(gene_data, dict) else None
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not name.strip():
+                return None, self._gene_alias_warning(
+                    "gene summary record lacked a usable symbol name"
+                )
+            return name, ("\n".join(notes) if notes else None)
+        except Exception as exc:
+            return None, self._gene_alias_warning(f"{type(exc).__name__} raised")
+
+    @staticmethod
+    def _gene_alias_warning(reason: str) -> str:
+        return (
+            f"gene-alias lookup failed ({reason}): the possibility that the "
+            "gene symbol is HGNC-deprecated/renamed could not be checked, so "
+            "do not read total_count 0 as 'ClinVar holds no records for "
+            "this gene'"
+        )
 
 
 @register_tool("ClinVarGetVariantDetails")
@@ -1069,8 +1573,18 @@ class ClinVarGetVariantDetails(ClinVarRESTTool):
             return fetch["error_result"]
 
         variant_data = fetch["variant_data"]
+        variant_summary = fetch["variant_summary"]
         result = fetch["result"]
         result["variant_id"] = variant_id
+        # Follow-up 2026-10-23 (Batch C): the optional location containers
+        # were already shape-validated in _fetch_variant (absent/null/empty
+        # list = optional info not provided), so this first-record selection
+        # is safe without a [0] on a possibly-empty list. Selection
+        # semantics are unchanged: FIRST variation_set entry, FIRST loc.
+        variation_set = variant_data.get("variation_set") or []
+        first_variation = variation_set[0] if variation_set else {}
+        variation_loc = first_variation.get("variation_loc") or []
+        first_loc = variation_loc[0] if variation_loc else {}
         # Fix-R8E-1/R6C-2: assign the formatted payload *over* `result["data"]`
         # (the full, unprocessed esummary envelope from _make_request) instead
         # of publishing it alongside under a second key. Keeping both roughly
@@ -1080,22 +1594,74 @@ class ClinVarGetVariantDetails(ClinVarRESTTool):
         # de-duplication -- raw access remains at data["raw_data"] -- while
         # delivering the payload under the `data` key the return_schema
         # declares and every other tool in the registry uses.
+        # Follow-up 2026-10-14: the summary fields come from the strict
+        # parse already performed (and validated) in _fetch_variant.
         result["data"] = {
             "variant_id": variant_id,
             "accession": variant_data.get("accession", ""),
             "obj_type": variant_data.get("obj_type", ""),
             "chromosome": variant_data.get("chr_sort", ""),
-            "location": variant_data.get("variation_set", [{}])[0]
-            .get("variation_loc", [{}])[0]
-            .get("band", ""),
-            "variation_name": variant_data.get("variation_set", [{}])[0].get(
-                "variation_name", ""
-            ),
-            **self._parse_variant_summary(variant_data),
+            "location": first_loc.get("band", ""),
+            "variation_name": first_variation.get("variation_name", ""),
+            **variant_summary,
             "raw_data": variant_data,
         }
 
+        # Fix-R3-20260922: submitter citations, obtained by reusing the
+        # submitted-records tool's fetch+parse path (one VCV efetch plus
+        # one batched PubMed esummary) exactly once -- no second XML or
+        # PubMed implementation here. A details (esummary) failure returned
+        # above; a citation-fetch failure below keeps the details with
+        # empty citations, citations_complete=false and a warning.
+        citations = self._submitter_citations(variant_id)
+        result["data"]["citations"] = citations["citations"]
+        result["data"]["citations_complete"] = citations["citations_complete"]
+        if citations["citation_warnings"]:
+            result["data"]["citation_warnings"] = citations["citation_warnings"]
+
         return result
+
+    def _submitter_citations(self, variant_id) -> Dict[str, Any]:
+        """Flatten submitter citations via ClinVarSubmittedRecordsTool.
+
+        Fix-R3-20260922: the flattened ``citations`` list keeps PER-SUBMITTER
+        attribution -- two submitters citing the same PMID appear as two
+        entries (unlike the submitted-records tool's dedup within one
+        submission), each carrying its scv_accession and submitter. Any
+        failure of the citation fetch degrades to empty citations +
+        ``citations_complete=False`` + an explicit warning; it never touches
+        the already-retrieved variant details.
+        """
+        submitted = ClinVarSubmittedRecordsTool(
+            {"name": "ClinVar_get_submitted_records"}
+        ).run({"variant_id": variant_id})
+        if submitted.get("status") != "success":
+            return {
+                "citations": [],
+                "citations_complete": False,
+                "citation_warnings": [
+                    "Submitter citation fetch failed: "
+                    f"{submitted.get('error', 'unknown error')}"
+                ],
+            }
+        data = submitted.get("data", {})
+        citations: List[Dict[str, Any]] = []
+        for submission in data.get("submissions", []):
+            for citation in submission.get("citations", []):
+                citations.append(
+                    {
+                        "pmid": citation.get("pmid"),
+                        "title": citation.get("title"),
+                        "source_path": citation.get("source_path"),
+                        "scv_accession": submission.get("scv_accession"),
+                        "submitter": submission.get("submitter"),
+                    }
+                )
+        return {
+            "citations": citations,
+            "citations_complete": bool(data.get("citations_complete", False)),
+            "citation_warnings": list(data.get("citation_warnings", [])),
+        }
 
 
 @register_tool("ClinVarGetClinicalSignificance")
@@ -1120,10 +1686,14 @@ class ClinVarGetClinicalSignificance(ClinVarRESTTool):
         result = fetch["result"]
         result["variant_id"] = variant_id
 
-        # Extract clinical significance information
-        germline_class = variant_data.get("germline_classification", {})
-        clinical_impact = variant_data.get("clinical_impact_classification", {})
-        oncogenicity = variant_data.get("oncogenicity_classification", {})
+        # Extract clinical significance information. Follow-up 2026-10-23
+        # (Batch C): every container below was shape-validated in
+        # _fetch_variant, so null-or-absent degrades to empty output via
+        # ``or`` -- a present-but-corrupt value already errored there.
+        germline_class = variant_data.get("germline_classification") or {}
+        clinical_impact = variant_data.get("clinical_impact_classification") or {}
+        oncogenicity = variant_data.get("oncogenicity_classification") or {}
+        trait_set = germline_class.get("trait_set") or []
 
         # Fix-R8E-1/R6C-2: see the matching fix in ClinVarGetVariantDetails --
         # assigning over `result["data"]` (the raw esummary envelope) both
@@ -1136,10 +1706,7 @@ class ClinVarGetClinicalSignificance(ClinVarRESTTool):
                 "review_status": germline_class.get("review_status", ""),
                 "last_evaluated": germline_class.get("last_evaluated", ""),
                 "fda_recognized": germline_class.get("fda_recognized_database", ""),
-                "traits": [
-                    trait.get("trait_name", "")
-                    for trait in germline_class.get("trait_set", [])
-                ],
+                "traits": [trait.get("trait_name", "") for trait in trait_set],
                 # The same conditions with the identifiers that resolve them.
                 # `traits` is a list of names, and a name alone is ambiguous
                 # -- "Hereditary cancer-predisposing syndrome" is one string
@@ -1159,7 +1726,7 @@ class ClinVarGetClinicalSignificance(ClinVarRESTTool):
                             if isinstance(x, dict)
                         ],
                     }
-                    for trait in germline_class.get("trait_set", [])
+                    for trait in trait_set
                 ],
             },
             "clinical_impact": {
@@ -1193,6 +1760,176 @@ _CANDIDATE_CAP = 500
 _EDGE_PAD = 10
 
 
+def _normalize_variant_id(raw):
+    """Validate/normalize a ClinVar ``variant_id`` into a numeric UID.
+
+    Fix-D-20260918: an rsID (or any malformed value) pasted into
+    ``<N>[uid]`` silently returned count 0 with an empty translation --
+    ``rs2151556776[uid]`` finds nothing while the free-text form hits VCV
+    2737810. Accepted forms, normalized to the numeric variation ID:
+
+    - a positive integer (JSON number) or its digit-string form (``2737810``)
+    - a suffix-free VCV accession (``VCV002737810``)
+
+    Everything else returns an explicit error: rsIDs point at dbSNP, not the
+    ClinVar variation-ID index (the message names the free-text form that
+    works); versioned VCV accessions, zeros, blanks, booleans and other
+    types are rejected before any request is made. Returns
+    ``(uid, None)`` or ``(None, error_message)``.
+    """
+    if isinstance(raw, bool):
+        return None, (
+            f"variant_id must be a ClinVar variation ID or suffix-free "
+            f"VCV accession, got boolean {raw}"
+        )
+    if isinstance(raw, int):
+        number: int = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return (
+                None,
+                "variant_id is blank: pass a ClinVar variation ID or VCV accession",
+            )
+        m = re.fullmatch(r"(?i)VCV\.?(\d+)(\.\d+)?", text)
+        if m:
+            if m.group(2):
+                return None, (
+                    f"variant_id {text!r} carries a version suffix; use the "
+                    "accession without it (e.g. VCV002737810)"
+                )
+            number = int(m.group(1))
+        elif re.fullmatch(r"(?i)rs\d+", text):
+            return None, (
+                f"variant_id {text!r} is a dbSNP rsID, but the ClinVar "
+                "[uid] index only matches numeric variation IDs; search the "
+                f'rsID as free text instead: query="{text}"'
+            )
+        elif text.isdigit():
+            number = int(text)
+        else:
+            return None, (
+                f"variant_id must be a positive ClinVar variation ID or a "
+                f"suffix-free VCV accession, got {raw!r}"
+            )
+    else:
+        return None, (
+            f"variant_id must be a positive integer or VCV accession "
+            f"string, got {type(raw).__name__}"
+        )
+    if number <= 0:
+        return None, f"variant_id must be a positive ID, got {number}"
+    return number, None
+
+
+_ESEARCH_COUNT_RE = re.compile(r"\d+")
+
+
+def _validate_esearch_payload(data):
+    """Validate an eSearch payload; return ``(error, query_warnings)``.
+
+    Fix-D-20260918 / Fix-R1-20260922: a missing/malformed ``esearchresult``
+    used to pass through as the caller's (fake) success -- ``{"status":
+    "success", "data": {}}`` from a broken proxy or a truncated response
+    degraded to "query succeeded, zero results". Required structure: an
+    ``esearchresult`` object carrying a non-negative integer ``count``
+    (bool/negative/float/"--1" are broken payloads, not zero results), a
+    list ``idlist`` of UID strings, and a non-blank ``querytranslation``
+    string, with no explicit API ``error`` at the top level or inside
+    ``esearchresult``. Retainable query warnings -- ``errorlist`` entries
+    (a real OR query can report ``phrasesnotfound`` and still return valid
+    hits) and ``warninglist`` entries -- are NOT structural faults; they
+    are returned separately for the caller to disclose. A count-only
+    query (``retmax=0``) legitimately pairs a positive ``count`` with an
+    empty ``idlist``, so ``count`` is never checked against the idlist
+    length.
+    """
+    if not isinstance(data, dict):
+        return (
+            "eSearch response is structurally invalid: 'esearchresult' "
+            f"missing from data ({type(data).__name__}) -- this is a "
+            "broken response, not an empty result",
+            [],
+        )
+    # An explicit API error is checked BEFORE structure: an error response
+    # carries no esearchresult to validate.
+    error_value = data.get("error")
+    if isinstance(error_value, str) and error_value.strip():
+        return (f"eSearch API error: {error_value.strip()}", [])
+    if isinstance(error_value, list) and error_value:
+        joined = "; ".join(str(entry) for entry in error_value)
+        return (f"eSearch API error: {joined}", [])
+    if "esearchresult" not in data:
+        return (
+            "eSearch response is structurally invalid: 'esearchresult' "
+            f"missing from data ({type(data).__name__}) -- this is a "
+            "broken response, not an empty result",
+            [],
+        )
+    esearch = data["esearchresult"]
+    if not isinstance(esearch, dict):
+        return (
+            "eSearch response is structurally invalid: 'esearchresult' is "
+            f"{type(esearch).__name__}, not an object",
+            [],
+        )
+    inner_error = esearch.get("error")
+    if isinstance(inner_error, str) and inner_error.strip():
+        return (f"eSearch API error: {inner_error.strip()}", [])
+    if isinstance(inner_error, list) and inner_error:
+        joined = "; ".join(str(entry) for entry in inner_error)
+        return (f"eSearch API error: {joined}", [])
+    count = esearch.get("count")
+    # bool is an int subclass -- reject it explicitly alongside negatives,
+    # floats and non-decimal strings ("--1" must not survive a sign-strip).
+    if isinstance(count, bool) or not (
+        (isinstance(count, int) and count >= 0)
+        or (
+            isinstance(count, str)
+            and _ESEARCH_COUNT_RE.fullmatch(count.strip()) is not None
+        )
+    ):
+        return (
+            "eSearch response is structurally invalid: 'count' missing or "
+            f"not a non-negative integer ({count!r})",
+            [],
+        )
+    idlist = esearch.get("idlist")
+    if not isinstance(idlist, list):
+        return (
+            "eSearch response is structurally invalid: 'idlist' missing or "
+            f"not a list ({type(idlist).__name__})",
+            [],
+        )
+    for uid in idlist:
+        if (
+            isinstance(uid, bool)
+            or not isinstance(uid, str)
+            or not uid.strip().isdigit()
+        ):
+            return (
+                "eSearch response is structurally invalid: 'idlist' "
+                f"contains a non-UID entry ({uid!r})",
+                [],
+            )
+    translation = esearch.get("querytranslation")
+    if not isinstance(translation, str) or not translation.strip():
+        return (
+            "eSearch response is structurally invalid: 'querytranslation' "
+            "missing, null, or blank -- eSearch always returns one for a "
+            "real query",
+            [],
+        )
+    query_warnings = []
+    for section in ("errorlist", "warninglist"):
+        entries = esearch.get(section)
+        if isinstance(entries, dict):
+            for key, value in entries.items():
+                if isinstance(value, list):
+                    query_warnings.extend(f"{key}: {v}" for v in value)
+    return None, query_warnings
+
+
 def _overlap_search_term(chrom, start, end, tag, margin):
     """The Entrez term for records that could overlap [start, end].
 
@@ -1218,6 +1955,67 @@ def _overlap_search_term(chrom, start, end, tag, margin):
             f"{chrom}[chr] AND {upstream_lo}:{upstream_hi}[{tag}] NOT 1:1[VLEN]"
         )
     return " OR ".join(f"({p})" for p in parts)
+
+
+def _coerce_stringified_name_array(raw):
+    """Compatibility-parse a stringified JSON array of variant names.
+
+    Some MCP hosts serialize a JSON-array argument into a single string
+    before it reaches the server (observed live:
+    ``'["NM_001042492.3:c.6642+26C>G", "c.6642+26C>G"]'``). Treated as one
+    name, the quote-stripping further down folded it into the malformed
+    single term ``"[NM_...c.6642+26C>G, c.6642+26C>G]"[Variant name]``
+    that matches nothing.
+
+    Only the exact stringified-array shape is parsed -- the string must
+    BOTH start with ``[`` and end with ``]`` AND parse via stdlib
+    ``json.loads`` into a list whose elements are all strings. Everything
+    else keeps its original meaning: a plain name (even one with legal
+    internal HGVS brackets such as ``NM_000518.5(HBB):c.20A>T``) never
+    starts with ``[``, so it is never touched. Malformed arrays (e.g.
+    ``[A, B]`` without JSON quoting) raise a ValueError instead of being
+    comma-split, and non-string or nested-array elements are rejected
+    with the offending positions named.
+
+    Returns ``(names_list, {"received_type": ..., "parsed_from": ...})``
+    for the search-params disclosure; raises ValueError on malformed or
+    non-string content.
+    """
+    if not isinstance(raw, str):
+        # Non-strings (a real list already, or a scalar) keep the existing
+        # list-wrapping/coercion path untouched.
+        return raw, None
+    text = raw.strip()
+    # A string that STARTS with '[' can only be an attempted array -- no
+    # legitimate ClinVar variant name begins with a bracket -- so attempt
+    # the JSON parse and report failure instead of querying a guaranteed-
+    # zero malformed name. Plain names and HGVS with INTERNAL brackets
+    # never start with '[' and are untouched.
+    if not text.startswith("["):
+        return raw, None
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        raise ValueError(
+            "variant_name looks like a stringified JSON array but is not "
+            f"valid JSON: {text!r}. Pass a real JSON array "
+            '(["name1", "name2"]) or a single name; comma-splitting is '
+            "not guessed."
+        )
+    if not isinstance(parsed, list):
+        # json.loads of a '['-prefixed string can only yield an array or
+        # fail, so this is defensive: anything else is not a name list.
+        raise ValueError(
+            f"variant_name stringified payload is a JSON "
+            f"{type(parsed).__name__}, not an array: {text!r}"
+        )
+    bad = [(i, item) for i, item in enumerate(parsed) if not isinstance(item, str)]
+    if bad:
+        raise ValueError(
+            "variant_name stringified array must contain only strings; "
+            "got " + ", ".join(f"[{i}]={item!r}" for i, item in bad) + f" in {text!r}"
+        )
+    return parsed, {"received_type": "string", "parsed_from": "stringified_json_array"}
 
 
 _OVERLAP_NOTE = (
@@ -1271,6 +2069,47 @@ def _truncation_disclosure(total, inspected, how_to_get_more):
             f"this region. {how_to_get_more}"
         ),
     }
+
+
+def _require_http_ok(response, stage: str) -> None:
+    """Raise unless the Entrez response reports a healthy HTTP status.
+
+    Follow-up 2026-10-23 (Batch A): the region scan used to call .json()
+    directly, so an HTTP error page either raised somewhere deep inside
+    parsing or -- worse -- parsed into something the loose readers treated
+    as "zero matches", producing a success envelope with n_overlapping=0.
+    """
+    raise_for_status = getattr(response, "raise_for_status", None)
+    if raise_for_status is None:
+        return  # test doubles predating this contract
+    try:
+        raise_for_status()
+    except Exception as exc:  # requests.HTTPError and lookalikes
+        raise ValueError(f"{stage} request failed: {exc}") from exc
+
+
+def _parse_span_int(value, uid: str, field: str) -> int:
+    """Parse one variation_loc coordinate; accept only parseable integers.
+
+    Follow-up 2026-10-23 (Batch A): the old bare ``int(...)`` accepted
+    booleans (bool is an int subclass -> True became start=1) and silently
+    truncated floats; both are now explicit errors. Integral strings are
+    accepted -- esummary legitimately serializes coordinates as strings --
+    but non-numeric strings, None, bools and floats are rejected.
+    """
+    if isinstance(value, bool):
+        raise ValueError(
+            f"eSummary stage: uid {uid} has a boolean {field} coordinate ({value!r})"
+        )
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r"[+-]?\d+", text):
+            return int(text)
+    raise ValueError(
+        f"eSummary stage: uid {uid} has a non-integer {field} coordinate ({value!r})"
+    )
 
 
 def clinvar_variants_overlapping(
@@ -1327,7 +2166,28 @@ def clinvar_variants_overlapping(
     candidate_offset = max(0, int(candidate_offset))
     result_offset = max(0, int(result_offset))
     max_results = max(1, min(int(max_results), 500))
-    es = session.get(
+    # Follow-up 2026-10-23 (Batch A): an incomplete scan is a WHOLE-CALL
+    # error, never a healthy-looking negative. Every request checks its
+    # HTTP status; the eSearch JSON is validated by the shared
+    # _validate_esearch_payload; and because the region query pins a
+    # POSITIVE retmax, `count` is additionally checked against the idlist
+    # (count>0 with no ids before the final offset, or count<len(idlist),
+    # are broken payloads here -- count>len(idlist) is legitimate truncation,
+    # and an offset at/past the end legitimately returns no ids). Damage raises
+    # ValueError with the stage/UID/field path, which
+    # ClinVarSearchByRegion.run turns into status:"error".
+    #
+    # Follow-up 2026-10-28 (Batch A): every returned UID is scanned across
+    # ALL of its variation_sets and locations -- validation never stops at
+    # the first usable coordinate. Each variation_set contributes at most
+    # one row: its first VALID OVERLAPPING location, so one UID can yield
+    # several rows (one per set) and results are not deduplicated by UID.
+    # A location clearly on another assembly, or another chromosome under
+    # the requested assembly, is not this query's to judge and its
+    # coordinates are never parsed; a location whose attribution cannot be
+    # recognized (missing/non-string assembly_name) is a corrupt element
+    # and raises.
+    es_response = session.get(
         "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
         params={
             "db": "clinvar",
@@ -1337,72 +2197,155 @@ def clinvar_variants_overlapping(
             "retmode": "json",
         },
         timeout=timeout,
-    ).json()
-    esearchresult = es.get("esearchresult") or {}
-    ids = esearchresult.get("idlist") or []
+    )
+    _require_http_ok(es_response, "eSearch")
+    es = es_response.json()
+    esearch_error, _query_warnings = _validate_esearch_payload(es)
+    if esearch_error:
+        raise ValueError(f"eSearch stage: {esearch_error}")
+    esearchresult = es["esearchresult"]
+    ids = esearchresult["idlist"]
     # esearch reports the size of the whole match set in `count` whatever retmax
-    # is, so the honest denominator costs no extra request.
-    try:
-        total_available = int(esearchresult.get("count"))
-    except (TypeError, ValueError):
-        total_available = None
+    # is, so the honest denominator costs no extra request. The shared
+    # validator already guarantees count is a non-negative integer or a
+    # decimal-digit string, so a direct int() read cannot fail here.
+    total_available = int(esearchresult["count"])
+    # Region queries pin a positive retmax, so the count/idlist pairing
+    # can be checked here (the shared validator cannot: a retmax=0
+    # count-only query legitimately pairs count>0 with an empty idlist).
+    # 2026-10-28 (Batch A): count < len(idlist) is broken at ANY count --
+    # the earlier `0 <` prefix let count=0 with a non-empty idlist through
+    # as a healthy success with candidates the search says do not exist.
+    if total_available > 0 and not ids and candidate_offset < total_available:
+        raise ValueError(
+            "eSearch stage: esearchresult reports count="
+            f"{total_available} but an empty idlist under a positive "
+            "retmax -- a broken response, not an empty result"
+        )
+    if total_available < len(ids):
+        raise ValueError(
+            "eSearch stage: esearchresult reports count="
+            f"{total_available}, smaller than the {len(ids)} ids "
+            "returned -- a broken payload, not a truncated page"
+        )
 
     out = []
     for chunk_start in range(0, len(ids), 200):
         chunk = ids[chunk_start : chunk_start + 200]
-        summ = (
-            session.get(
-                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
-                params={"db": "clinvar", "id": ",".join(chunk), "retmode": "json"},
-                timeout=timeout,
-            )
-            .json()
-            .get("result", {})
+        summ_response = session.get(
+            "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+            params={"db": "clinvar", "id": ",".join(chunk), "retmode": "json"},
+            timeout=timeout,
         )
+        _require_http_ok(summ_response, f"eSummary (uids {chunk[0]}..{chunk[-1]})")
+        summ = summ_response.json().get("result")
+        if not isinstance(summ, dict):
+            raise ValueError(
+                "eSummary stage: response is missing the 'result' object "
+                f"(got {type(summ).__name__}) for uids {chunk[0]}.."
+                f"{chunk[-1]} -- a broken response, not an empty overlap set"
+            )
         for vid in chunk:
-            rec = summ.get(vid) or {}
-            for vset in rec.get("variation_set") or []:
-                for loc in vset.get("variation_loc") or []:
-                    if (
-                        str(loc.get("assembly_name", "")).upper()
-                        != str(assembly).upper()
-                    ):
-                        continue
-                    try:
-                        v_start, v_stop = int(loc.get("start")), int(loc.get("stop"))
-                    except (TypeError, ValueError):
-                        continue
-                    if v_start <= int(end) and v_stop >= int(start):
-                        out.append(
-                            {
-                                "variation_id": vid,
-                                "title": rec.get("title"),
-                                "obj_type": rec.get("obj_type"),
-                                "chr": loc.get("chr"),
-                                "start": v_start,
-                                "stop": v_stop,
-                                "span": v_stop - v_start + 1,
-                                "classification": (
-                                    rec.get("germline_classification") or {}
-                                ).get("description"),
-                                "review_status": (
-                                    rec.get("germline_classification") or {}
-                                ).get("review_status"),
-                                # WHICH GENES the variant covers. A 30 kb
-                                # pathogenic deletion reported as a span and a
-                                # title told a caller nothing about what it
-                                # removes; record 147398 lists 696 genes.
-                                "genes": _gene_rows(rec),
-                                "gene_count": len(rec.get("genes") or []),
-                                "genes_truncated": len(rec.get("genes") or [])
-                                > len(_gene_rows(rec)),
-                                # The ClinVar accession, which is how the
-                                # record is cited and fetched.
-                                "accession": rec.get("accession"),
-                                "accession_version": rec.get("accession_version"),
-                            }
+            rec = summ.get(vid)
+            if not isinstance(rec, dict) or not rec:
+                raise ValueError(
+                    f"eSummary stage: uid {vid} has no detail record in "
+                    "the esummary response -- the scan cannot decide "
+                    "overlap for it, so no complete-negative claim is made"
+                )
+            if rec.get("error"):
+                raise ValueError(
+                    f"eSummary stage: uid {vid} returned an API error: {rec['error']}"
+                )
+            # Follow-up 2026-10-28 (Batch A): scan EVERY variation_set and
+            # EVERY location -- the 2026-10-23 rewrite stopped at the first
+            # usable current-assembly coordinate, which let a
+            # non-overlapping first location hide an overlapping second
+            # variation_set and skipped validation of everything after it.
+            # Now each variation_set contributes at most one row -- its
+            # first VALID OVERLAPPING location -- while remaining entries
+            # are still validated; damage found anywhere is a whole-call
+            # error and no partial result is returned. Locations clearly
+            # on another assembly, or another chromosome under the
+            # requested assembly, are not this query's to judge: their
+            # coordinates are never parsed. A location whose attribution
+            # cannot be recognized (missing/non-string assembly_name) is a
+            # corrupt element and raises.
+            try:
+                variation_sets = _optional_record_list(rec, "variation_set")
+            except ValueError as exc:
+                raise ValueError(f"eSummary stage: uid {vid}: {exc}") from exc
+            attributable_loc = False
+            for vset in variation_sets:
+                try:
+                    locations = _optional_record_list(vset, "variation_loc")
+                except ValueError as exc:
+                    raise ValueError(f"eSummary stage: uid {vid}: {exc}") from exc
+                first_overlap = None
+                for loc in locations:
+                    assembly_name = loc.get("assembly_name")
+                    if not isinstance(assembly_name, str) or not assembly_name.strip():
+                        raise ValueError(
+                            f"eSummary stage: uid {vid} has a "
+                            "variation_loc entry whose assembly_name is "
+                            "missing or not a string -- its attribution "
+                            "cannot be recognized"
                         )
-                    break
+                    if assembly_name.strip().upper() != str(assembly).upper():
+                        continue
+                    chr_name = loc.get("chr")
+                    if isinstance(chr_name, str) and chr_name.strip():
+                        normalized_chr = re.sub(
+                            r"^chr",
+                            "",
+                            chr_name.strip(),
+                            flags=re.IGNORECASE,
+                        ).upper()
+                        if normalized_chr != str(chrom).strip().upper():
+                            continue
+                    attributable_loc = True
+                    v_start = _parse_span_int(loc.get("start"), vid, "start")
+                    v_stop = _parse_span_int(loc.get("stop"), vid, "stop")
+                    if v_stop < v_start:
+                        raise ValueError(
+                            f"eSummary stage: uid {vid} has an inverted "
+                            f"interval start={v_start} > stop={v_stop}"
+                        )
+                    if (
+                        first_overlap is None
+                        and v_start <= int(end)
+                        and v_stop >= int(start)
+                    ):
+                        first_overlap = {
+                            "variation_id": vid,
+                            "title": rec.get("title"),
+                            "obj_type": rec.get("obj_type"),
+                            "chr": loc.get("chr"),
+                            "start": v_start,
+                            "stop": v_stop,
+                            "span": v_stop - v_start + 1,
+                            "classification": (
+                                rec.get("germline_classification") or {}
+                            ).get("description"),
+                            "review_status": (
+                                rec.get("germline_classification") or {}
+                            ).get("review_status"),
+                            "genes": _gene_rows(rec),
+                            "gene_count": len(rec.get("genes") or []),
+                            "genes_truncated": len(rec.get("genes") or [])
+                            > len(_gene_rows(rec)),
+                            "accession": rec.get("accession"),
+                            "accession_version": rec.get("accession_version"),
+                        }
+                if first_overlap is not None:
+                    out.append(first_overlap)
+            if not attributable_loc:
+                raise ValueError(
+                    f"eSummary stage: uid {vid} exposes no "
+                    f"{assembly} variation_loc on chromosome {chrom}, so "
+                    "its overlap with the region cannot be decided -- no "
+                    "complete-negative claim is made"
+                )
     # Smallest span first: the most specific variant covering the region.
     out.sort(key=lambda v: v["span"])
     result_page = out[result_offset : result_offset + max_results]

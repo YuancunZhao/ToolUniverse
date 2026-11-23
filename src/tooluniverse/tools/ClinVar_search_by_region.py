@@ -4,24 +4,26 @@ ClinVar_search_by_region
 Find ClinVar variants that OVERLAP a genomic region, including large copy-number variants that be...
 """
 
-from typing import Any, Optional, Callable
+from collections.abc import Callable
+from typing import Any, Optional
+
 from ._shared_client import get_shared_client
 
 
 def ClinVar_search_by_region(
-    region: Optional[str] = None,
-    chrom: Optional[str] = None,
-    start: Optional[int] = None,
-    end: Optional[int] = None,
-    assembly: Optional[str] = "GRCh37",
-    clinical_significance: Optional[str] = None,
-    margin: Optional[int] = 2000000,
-    max_results: Optional[int] = 50,
-    result_offset: Optional[int] = 0,
-    candidate_limit: Optional[int] = 500,
-    candidate_offset: Optional[int] = 0,
+    region: str | None = None,
+    chrom: str | None = None,
+    start: int | None = None,
+    end: int | None = None,
+    assembly: str | None = "GRCh37",
+    clinical_significance: str | None = None,
+    margin: int | None = 2000000,
+    max_results: int | None = 50,
+    result_offset: int | None = 0,
+    candidate_limit: int | None = 500,
+    candidate_offset: int | None = 0,
     *,
-    stream_callback: Optional[Callable[[str], None]] = None,
+    stream_callback: Callable[[str], None] | None = None,
     use_cache: bool = False,
     validate: bool = True,
 ) -> dict[str, Any]:

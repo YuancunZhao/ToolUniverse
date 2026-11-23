@@ -17,8 +17,11 @@ from tooluniverse.compound_variant_tool import (
 
 def _tool():
     return CompoundVariantAnnotationTool(
-        {"name": "annotate_variant_multi_source", "type": "CompoundVariantAnnotationTool",
-         "parameter": {"type": "object", "properties": {}}}
+        {
+            "name": "annotate_variant_multi_source",
+            "type": "CompoundVariantAnnotationTool",
+            "parameter": {"type": "object", "properties": {}},
+        }
     )
 
 
@@ -33,21 +36,55 @@ def test_variant_match_forms_expands_to_hgvs_3letter():
 
 def test_parse_gnomad_reads_nested_gene():
     t = _tool()
-    real = {"status": "success", "data": {"gene": {
-        "gene_id": "ENSG00000157764", "symbol": "BRAF", "name": "B-Raf", "chrom": "7",
-        "canonical_transcript_id": "ENST00000646891"}}}
+    real = {
+        "status": "success",
+        "data": {
+            "gene": {
+                "gene_id": "ENSG00000157764",
+                "symbol": "BRAF",
+                "name": "B-Raf",
+                "chrom": "7",
+                "canonical_transcript_id": "ENST00000646891",
+            }
+        },
+    }
     out = t._parse_gnomad(real)
     assert out["gene_id"] == "ENSG00000157764"
     assert out["symbol"] == "BRAF"
     # missing gene → empty (not a misleading partial)
-    assert t._parse_gnomad({"status": "success", "data": {}}) == {}
+    assert (
+        t._parse_gnomad(
+            {
+                "status": "success",
+                "data": {
+                    "esearchresult": {
+                        "count": "1",
+                        "idlist": ["16870"],
+                        "querytranslation": "x[All Fields]",
+                    }
+                },
+            }
+        )
+        == {}
+    )
 
 
 def test_parse_civic_reads_nested_nodes_and_filters():
     t = _tool()
-    real = {"data": {"gene": {"id": 5, "name": "BRAF", "variants": {"nodes": [
-        {"id": 12, "name": "V600E", "feature": {"name": "BRAF"}},
-        {"id": 99, "name": "V600K"}]}}}}
+    real = {
+        "data": {
+            "gene": {
+                "id": 5,
+                "name": "BRAF",
+                "variants": {
+                    "nodes": [
+                        {"id": 12, "name": "V600E", "feature": {"name": "BRAF"}},
+                        {"id": 99, "name": "V600K"},
+                    ]
+                },
+            }
+        }
+    }
     out = t._parse_civic(real, "V600E")
     assert out["total_gene_variants"] == 2
     assert out["matched"] == 1
@@ -58,11 +95,17 @@ def test_parse_civic_reads_nested_nodes_and_filters():
 
 def test_parse_civic_preserves_connection_completeness():
     t = _tool()
-    real = {"data": {"gene": {"variants": {
-        "totalCount": 8,
-        "nodes": [{"id": 1, "name": "A1"}, {"id": 2, "name": "A2"}],
-        "pageInfo": {"hasNextPage": True, "endCursor": "cursor-2"},
-    }}}}
+    real = {
+        "data": {
+            "gene": {
+                "variants": {
+                    "totalCount": 8,
+                    "nodes": [{"id": 1, "name": "A1"}, {"id": 2, "name": "A2"}],
+                    "pageInfo": {"hasNextPage": True, "endCursor": "cursor-2"},
+                }
+            }
+        }
+    }
     out = t._parse_civic(real, "V600E")
     assert out["total_gene_variants"] == 8
     assert out["gene_variants_examined"] == 2
@@ -82,8 +125,21 @@ def test_parse_civic_gene_only_query_reports_zero_matched_not_all():
     this right (matched=0, gene-level rows shown as unmatched context) --
     CIViC's must mirror that same shape."""
     t = _tool()
-    real = {"data": {"gene": {"id": 5, "name": "MSH2", "variants": {"nodes": [
-        {"id": 1, "name": "A1"}, {"id": 2, "name": "A2"}, {"id": 3, "name": "A3"}]}}}}
+    real = {
+        "data": {
+            "gene": {
+                "id": 5,
+                "name": "MSH2",
+                "variants": {
+                    "nodes": [
+                        {"id": 1, "name": "A1"},
+                        {"id": 2, "name": "A2"},
+                        {"id": 3, "name": "A3"},
+                    ]
+                },
+            }
+        }
+    }
 
     out = t._parse_civic(real, None)
 
@@ -96,9 +152,21 @@ def test_parse_civic_gene_only_query_reports_zero_matched_not_all():
 
 def test_parse_clinvar_falls_back_to_gene_context_when_no_exact_match():
     t = _tool()
-    real = {"data": {"total_count": 66, "variants": [
-        {"title": "NM_004333.6(BRAF):c.96C>G (p.Gly32=)", "clinical_significance": "Likely benign"},
-        {"title": "NM_004333.6(BRAF):c.1018A>G (p.Ile340Val)", "clinical_significance": "Benign"}]}}
+    real = {
+        "data": {
+            "total_count": 66,
+            "variants": [
+                {
+                    "title": "NM_004333.6(BRAF):c.96C>G (p.Gly32=)",
+                    "clinical_significance": "Likely benign",
+                },
+                {
+                    "title": "NM_004333.6(BRAF):c.1018A>G (p.Ile340Val)",
+                    "clinical_significance": "Benign",
+                },
+            ],
+        }
+    }
     out = t._parse_clinvar(real, "V600E")
     assert out["total_gene_variants"] == 66
     assert out["gene_variants_examined"] == 2
@@ -116,8 +184,17 @@ def test_parse_clinvar_rows_have_no_condition_key():
     not something it returns. The old code silently emitted "condition": ""
     for every row."""
     t = _tool()
-    real = {"data": {"total_count": 1, "variants": [
-        {"title": "NM_004004.6(GJB2):c.283G>C (p.Val95Leu)", "clinical_significance": "VUS"}]}}
+    real = {
+        "data": {
+            "total_count": 1,
+            "variants": [
+                {
+                    "title": "NM_004004.6(GJB2):c.283G>C (p.Val95Leu)",
+                    "clinical_significance": "VUS",
+                }
+            ],
+        }
+    }
     out = t._parse_clinvar(real)
     assert "condition" not in out["variants"][0]
 
@@ -202,8 +279,16 @@ def test_parse_uniprot_matches_case_insensitively():
         "status": "success",
         "data": {
             "results": [
-                {"accession": "WRONG", "protein_name": "unrelated", "gene_names": ["OTHER"]},
-                {"accession": "P51587", "protein_name": "BRCA2", "gene_names": ["BRCA2"]},
+                {
+                    "accession": "WRONG",
+                    "protein_name": "unrelated",
+                    "gene_names": ["OTHER"],
+                },
+                {
+                    "accession": "P51587",
+                    "protein_name": "BRCA2",
+                    "gene_names": ["BRCA2"],
+                },
             ],
         },
     }
@@ -221,7 +306,11 @@ def test_parse_uniprot_falls_back_to_top_hit_when_no_gene_matches():
         "status": "success",
         "data": {
             "results": [
-                {"accession": "P05091", "protein_name": "ALDH2", "gene_names": ["ALDH2"]},
+                {
+                    "accession": "P05091",
+                    "protein_name": "ALDH2",
+                    "gene_names": ["ALDH2"],
+                },
             ],
         },
     }
@@ -258,8 +347,10 @@ def test_summary_does_not_misattribute_unmatched_clinvar_context():
             "matched": 0,
             "exact_match": False,
             "variants": [
-                {"name": "NM_004333.6(BRAF):c.2209G>A (p.Gly737Ser)",
-                 "classification": "Uncertain significance"},
+                {
+                    "name": "NM_004333.6(BRAF):c.2209G>A (p.Gly737Ser)",
+                    "classification": "Uncertain significance",
+                },
             ],
         }
     }
@@ -276,8 +367,10 @@ def test_summary_reports_classification_for_exact_clinvar_match():
             "matched": 1,
             "exact_match": True,
             "variants": [
-                {"name": "NM_004333.6(BRAF):c.1799T>A (p.Val600Glu)",
-                 "classification": "Pathogenic"},
+                {
+                    "name": "NM_004333.6(BRAF):c.1799T>A (p.Val600Glu)",
+                    "classification": "Pathogenic",
+                },
             ],
         }
     }
@@ -299,10 +392,14 @@ def test_summary_surfaces_most_severe_classification_for_multiallelic_match():
             "matched": 2,
             "exact_match": True,
             "variants": [
-                {"name": "NM_000059.4(BRCA2):c.7558C>G (p.Arg2520Gly)",
-                 "classification": "Uncertain significance"},
-                {"name": "NM_000059.4(BRCA2):c.7558C>T (p.Arg2520Ter)",
-                 "classification": "Pathogenic"},
+                {
+                    "name": "NM_000059.4(BRCA2):c.7558C>G (p.Arg2520Gly)",
+                    "classification": "Uncertain significance",
+                },
+                {
+                    "name": "NM_000059.4(BRCA2):c.7558C>T (p.Arg2520Ter)",
+                    "classification": "Pathogenic",
+                },
             ],
         }
     }
@@ -338,20 +435,14 @@ def test_clinvar_severity_key_orders_pathogenic_above_vus_and_benign():
     assert _clinvar_severity_key("Pathogenic") < _clinvar_severity_key(
         "Uncertain significance"
     )
-    assert _clinvar_severity_key("Likely pathogenic") < _clinvar_severity_key(
-        "Benign"
-    )
+    assert _clinvar_severity_key("Likely pathogenic") < _clinvar_severity_key("Benign")
     # Case/whitespace-insensitive.
-    assert _clinvar_severity_key("  PATHOGENIC ") == _clinvar_severity_key(
-        "pathogenic"
-    )
+    assert _clinvar_severity_key("  PATHOGENIC ") == _clinvar_severity_key("pathogenic")
     # Unknown labels sort after pathogenic/risk but before benign.
     assert _clinvar_severity_key("Pathogenic") < _clinvar_severity_key(
         "some novel label"
     )
-    assert _clinvar_severity_key("some novel label") < _clinvar_severity_key(
-        "Benign"
-    )
+    assert _clinvar_severity_key("some novel label") < _clinvar_severity_key("Benign")
 
 
 def test_sub_call_error_detects_error_status_dict():
@@ -359,7 +450,21 @@ def test_sub_call_error_detects_error_status_dict():
     {"status": "error", ...}, not by raising."""
     t = _tool()
     assert t._sub_call_error({"status": "error", "error": "boom"}) == "boom"
-    assert t._sub_call_error({"status": "success", "data": {}}) is None
+    assert (
+        t._sub_call_error(
+            {
+                "status": "success",
+                "data": {
+                    "esearchresult": {
+                        "count": "1",
+                        "idlist": ["16870"],
+                        "querytranslation": "x[All Fields]",
+                    }
+                },
+            }
+        )
+        is None
+    )
     assert t._sub_call_error(None) is None
 
 
@@ -374,13 +479,19 @@ def test_run_records_sub_call_failures_instead_of_empty_success():
     t = _tool()
 
     def fake_run_one_function(call):
-        return {"status": "error", "error": "Could not find a suitable TLS CA certificate bundle"}
+        return {
+            "status": "error",
+            "error": "Could not find a suitable TLS CA certificate bundle",
+        }
 
-    with patch(
-        "tooluniverse.execute_function.ToolUniverse.run_one_function",
-        side_effect=fake_run_one_function,
-    ), patch(
-        "tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None
+    with (
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.run_one_function",
+            side_effect=fake_run_one_function,
+        ),
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None
+        ),
     ):
         result = t.run({"gene": "BRCA1", "rsid": "rs80357906"})
 
@@ -463,10 +574,15 @@ def test_clinvar_sub_call_uses_gene_param_not_query_alias():
             return {"status": "success", "data": {"total_count": 1943, "variants": []}}
         return {"status": "error", "error": "not used in this test"}
 
-    with patch(
-        "tooluniverse.execute_function.ToolUniverse.run_one_function",
-        side_effect=fake_run_one_function,
-    ), patch("tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None):
+    with (
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.run_one_function",
+            side_effect=fake_run_one_function,
+        ),
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None
+        ),
+    ):
         result = t.run({"gene": "HOXB13"})
 
     clinvar_call = next(c for c in calls if c["name"] == "ClinVar_search_variants")
@@ -492,13 +608,30 @@ def test_rsid_only_query_resolves_gene_via_dbsnp_before_other_sources():
                 "data": {"hgvs_notation": "...|GENE=ALDH2:217"},
             }
         if call["name"] == "gnomad_get_gene":
-            return {"status": "success", "data": {"gene": {"gene_id": "ENSG00000111275"}}}
-        return {"status": "success", "data": {}}
+            return {
+                "status": "success",
+                "data": {"gene": {"gene_id": "ENSG00000111275"}},
+            }
+        return {
+            "status": "success",
+            "data": {
+                "esearchresult": {
+                    "count": "1",
+                    "idlist": ["16870"],
+                    "querytranslation": "x[All Fields]",
+                }
+            },
+        }
 
-    with patch(
-        "tooluniverse.execute_function.ToolUniverse.run_one_function",
-        side_effect=fake_run_one_function,
-    ), patch("tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None):
+    with (
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.run_one_function",
+            side_effect=fake_run_one_function,
+        ),
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None
+        ),
+    ):
         result = t.run({"rsid": "rs671"})
 
     called_names = [c["name"] for c in calls]
@@ -532,10 +665,15 @@ def test_resolve_gene_from_rsid_records_failure_when_gene_not_found():
 
     class _FakeTU:
         def run_one_function(self, call):
-            return {"status": "success", "data": {"hgvs_notation": "no gene marker here"}}
+            return {
+                "status": "success",
+                "data": {"hgvs_notation": "no gene marker here"},
+            }
 
     sources_failed = []
-    gene, variant_tokens = t._resolve_gene_from_rsid(_FakeTU(), "rs9999999", sources_failed)
+    gene, variant_tokens = t._resolve_gene_from_rsid(
+        _FakeTU(), "rs9999999", sources_failed
+    )
     assert gene is None
     assert variant_tokens is None
     assert len(sources_failed) == 1
@@ -567,13 +705,17 @@ def test_resolve_gene_from_rsid_extracts_protein_change_tokens():
             }
 
     sources_failed = []
-    gene, variant_tokens = t._resolve_gene_from_rsid(_FakeTU(), "rs77931234", sources_failed)
+    gene, variant_tokens = t._resolve_gene_from_rsid(
+        _FakeTU(), "rs77931234", sources_failed
+    )
     assert gene == "ACADM"
     assert variant_tokens == ["Lys329Gln", "Lys329Glu"]
     # A multi-allelic site (this one has both A>C and A>G alternates) yields
     # multiple candidates; only the one matching the real record should hit.
     assert _title_matches("NM_000016.6(ACADM):c.985A>G (p.Lys329Glu)", variant_tokens)
-    assert not _title_matches("NM_000016.6(ACADM):c.1184A>T (p.Lys395Ile)", variant_tokens)
+    assert not _title_matches(
+        "NM_000016.6(ACADM):c.1184A>T (p.Lys395Ile)", variant_tokens
+    )
 
 
 def test_variant_match_forms_reverse_converts_3letter_to_short_form():
@@ -620,18 +762,35 @@ def test_rsid_only_query_derives_variant_token_for_exact_matching():
                     ],
                 },
             }
-        return {"status": "success", "data": {}}
+        return {
+            "status": "success",
+            "data": {
+                "esearchresult": {
+                    "count": "1",
+                    "idlist": ["16870"],
+                    "querytranslation": "x[All Fields]",
+                }
+            },
+        }
 
-    with patch(
-        "tooluniverse.execute_function.ToolUniverse.run_one_function",
-        side_effect=fake_run_one_function,
-    ), patch("tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None):
+    with (
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.run_one_function",
+            side_effect=fake_run_one_function,
+        ),
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None
+        ),
+    ):
         result = t.run({"rsid": "rs77931234"})
 
     clinvar = result["data"]["annotations"]["clinvar"]
     assert clinvar["exact_match"] is True
     assert clinvar["matched"] == 1
-    assert result["data"]["summary"]["clinvar_classification"] == "Pathogenic/Likely pathogenic"
+    assert (
+        result["data"]["summary"]["clinvar_classification"]
+        == "Pathogenic/Likely pathogenic"
+    )
 
 
 def test_offset_protein_tokens_adds_mature_protein_numbering_for_hbb():
@@ -699,9 +858,7 @@ def test_gene_and_rsid_given_together_still_resolves_variant_token():
             return {
                 "status": "success",
                 "data": {
-                    "hgvs_notation": (
-                        "HGVS=...|NP_000509.1:p.Glu7Val|GENE=HBB:3043"
-                    )
+                    "hgvs_notation": ("HGVS=...|NP_000509.1:p.Glu7Val|GENE=HBB:3043")
                 },
             }
         if call["name"] == "civic_get_variants_by_gene":
@@ -710,17 +867,33 @@ def test_gene_and_rsid_given_together_still_resolves_variant_token():
                 "data": {
                     "gene": {
                         "variants": {
-                            "nodes": [{"id": 4420, "name": "E6V", "feature": {"name": "HBB"}}]
+                            "nodes": [
+                                {"id": 4420, "name": "E6V", "feature": {"name": "HBB"}}
+                            ]
                         }
                     }
                 },
             }
-        return {"status": "success", "data": {}}
+        return {
+            "status": "success",
+            "data": {
+                "esearchresult": {
+                    "count": "1",
+                    "idlist": ["16870"],
+                    "querytranslation": "x[All Fields]",
+                }
+            },
+        }
 
-    with patch(
-        "tooluniverse.execute_function.ToolUniverse.run_one_function",
-        side_effect=fake_run_one_function,
-    ), patch("tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None):
+    with (
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.run_one_function",
+            side_effect=fake_run_one_function,
+        ),
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None
+        ),
+    ):
         result = t.run({"rsid": "rs334", "gene": "HBB"})
 
     called_names = [c["name"] for c in calls]
@@ -748,12 +921,26 @@ def test_explicit_gene_wins_over_rsid_resolved_gene_when_both_given():
                 "status": "success",
                 "data": {"hgvs_notation": "...|GENE=SOMEOTHERGENE:1"},
             }
-        return {"status": "success", "data": {}}
+        return {
+            "status": "success",
+            "data": {
+                "esearchresult": {
+                    "count": "1",
+                    "idlist": ["16870"],
+                    "querytranslation": "x[All Fields]",
+                }
+            },
+        }
 
-    with patch(
-        "tooluniverse.execute_function.ToolUniverse.run_one_function",
-        side_effect=fake_run_one_function,
-    ), patch("tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None):
+    with (
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.run_one_function",
+            side_effect=fake_run_one_function,
+        ),
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None
+        ),
+    ):
         t.run({"rsid": "rs334", "gene": "HBB"})
 
     gnomad_call = next(c for c in calls if c["name"] == "gnomad_get_gene")
@@ -798,12 +985,26 @@ def test_clinvar_uses_targeted_variant_name_search_when_it_finds_exact_match():
                 "bulk gene-level ClinVar fetch was called even though the "
                 "targeted variant_name search already found an exact match"
             )
-        return {"status": "success", "data": {}}
+        return {
+            "status": "success",
+            "data": {
+                "esearchresult": {
+                    "count": "1",
+                    "idlist": ["16870"],
+                    "querytranslation": "x[All Fields]",
+                }
+            },
+        }
 
-    with patch(
-        "tooluniverse.execute_function.ToolUniverse.run_one_function",
-        side_effect=fake_run_one_function,
-    ), patch("tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None):
+    with (
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.run_one_function",
+            side_effect=fake_run_one_function,
+        ),
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None
+        ),
+    ):
         result = t.run({"rsid": "rs334"})
 
     clinvar_calls = [c for c in calls if c["name"] == "ClinVar_search_variants"]
@@ -846,12 +1047,26 @@ def test_clinvar_falls_back_to_gene_level_browse_when_targeted_search_finds_noth
                     ],
                 },
             }
-        return {"status": "success", "data": {}}
+        return {
+            "status": "success",
+            "data": {
+                "esearchresult": {
+                    "count": "1",
+                    "idlist": ["16870"],
+                    "querytranslation": "x[All Fields]",
+                }
+            },
+        }
 
-    with patch(
-        "tooluniverse.execute_function.ToolUniverse.run_one_function",
-        side_effect=fake_run_one_function,
-    ), patch("tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None):
+    with (
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.run_one_function",
+            side_effect=fake_run_one_function,
+        ),
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None
+        ),
+    ):
         result = t.run({"rsid": "rs113488022"})
 
     clinvar_calls = [c for c in calls if c["name"] == "ClinVar_search_variants"]
@@ -875,10 +1090,15 @@ def test_clinvar_skips_targeted_search_when_no_variant_token_resolvable():
         calls.append(call)
         return {"status": "success", "data": {"total_count": 0, "variants": []}}
 
-    with patch(
-        "tooluniverse.execute_function.ToolUniverse.run_one_function",
-        side_effect=fake_run_one_function,
-    ), patch("tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None):
+    with (
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.run_one_function",
+            side_effect=fake_run_one_function,
+        ),
+        patch(
+            "tooluniverse.execute_function.ToolUniverse.load_tools", return_value=None
+        ),
+    ):
         t.run({"gene": "BRCA1"})
 
     clinvar_calls = [c for c in calls if c["name"] == "ClinVar_search_variants"]
