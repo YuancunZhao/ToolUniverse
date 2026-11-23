@@ -218,13 +218,21 @@ class gnomADGraphQLTool(BaseTool):
         )
         self.timeout = 30
 
-    def _post(self, payload):
+    def _post(self, payload, use_retry=False):
         return self.session.post(self.endpoint_url, json=payload, timeout=self.timeout)
 
-    def run(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    def run(
+        self,
+        arguments: Dict[str, Any],
+        query_schema=None,
+        use_retry=False,
+    ) -> Dict[str, Any]:
         """Execute GraphQL query with given arguments."""
         try:
-            response = self._post({"query": self.query_schema, "variables": arguments})
+            response = self._post(
+                {"query": query_schema or self.query_schema, "variables": arguments},
+                use_retry=use_retry,
+            )
             status_code = getattr(response, "status_code", None)
             response.raise_for_status()
             result = response.json()
@@ -417,8 +425,8 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
                 "exome { ac an populations { id ac an } } } }"
             )
 
-    def _post(self, payload):
-        if getattr(self, "_include_frequency_evidence", False):
+    def _post(self, payload, use_retry=False):
+        if use_retry:
             return request_with_retry(
                 self.session,
                 "POST",
@@ -442,6 +450,7 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
         observation = {
             "variant_id": variant.get("variant_id"),
             "dataset": dataset,
+            "dataset_release": {"gnomad_r4": "4.1"}.get(dataset),
             "reference_genome": variant.get("reference_genome")
             or resolve_dataset_assembly(dataset),
             "callset": callset,
@@ -504,11 +513,12 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
             return {"status": "error", "error": "variant_id is required", "data": None}
 
         dataset = arguments.get("dataset") or "gnomad_r4"
-        self._include_frequency_evidence = bool(
+        include_frequency_evidence = bool(
             arguments.get("include_frequency_evidence", False)
         )
-        if self._include_frequency_evidence:
-            self.query_schema = (
+        query_schema = self.query_schema
+        if include_frequency_evidence:
+            query_schema = (
                 "query($variantId: String!, $dataset: DatasetId!) { "
                 "variant(variantId: $variantId, dataset: $dataset) { "
                 "variant_id reference_genome chrom pos ref alt rsid "
@@ -522,7 +532,12 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
             )
         graphql_args = {"variantId": variant_id, "dataset": dataset}
 
-        result = super().run(graphql_args)
+        result = gnomADGraphQLTool.run(
+            self,
+            graphql_args,
+            query_schema=query_schema,
+            use_retry=include_frequency_evidence,
+        )
         if result.get("status") != "success":
             return result
 
@@ -550,7 +565,7 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
         # dataset id was always reported here; the assembly and the structural
         # null now come with it.
         data.update(describe_dataset(dataset, data))
-        if self._include_frequency_evidence:
+        if include_frequency_evidence:
             observations = [
                 self._frequency_observation(
                     variant, dataset, callset, result.get("url")

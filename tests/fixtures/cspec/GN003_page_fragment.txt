@@ -1,0 +1,34 @@
+ClinGen PTEN Expert Panel Specifications to the ACMG/AMP Variant Interpretation Guidelines for PTEN Version 3.2
+Version : 3.2 DOI : 10.5281/zenodo.21421451 Release Notes :
+Rules for PTEN
+Gene: PTEN (HGNC:9588) HGNC Name: phosphatase and tensin homolog Transcripts: NM_000314.8 Disease: PTEN hamartoma tumor syndrome (MONDO:0017623) Mode of Inheritance: Autosomal dominant inheritance
+PS4
+PTEN EP Commentary: This criterion is unlikely to be used in this manner for a condition as rare as PHTS. However, if sufficiently powered, a case-control study finding an odds ratio >2 for a PHTS component phenotype with p<0.05 and 95% confidence interval with lower limit >1.5, this criteria may be applied. However, this criterion may not be applied in combination with PP4.
+BS2
+PTEN EP Specifications: BS2: Variant must be observed in the homozygous state in a healthy or PHTS-unaffected individual. Two independent observations are required if the homozygous status is not confirmed via parental testing. If BS1 is also applied, this criteria will be applied at the supporting evidence level to avoid a variant reaching benign status solely based on homozygous occurrences due to high population frequency (BS1+BS2). BS2_Supporting: Two homozygous observations with no clinical data provided, or meets criteria for BS2 but BS1 is also applied.
+Rules for Combining Criteria
+Pathogenic
+1 Very Strong (PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong) AND ≥ 1 Strong (PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong)
+1 Very Strong (PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong) AND ≥ 2 Moderate (PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
+1 Very Strong (PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong) AND 1 Moderate (PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate) AND 1 Supporting (PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
+1 Very Strong (PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong) AND ≥ 2 Supporting (PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
+≥ 2 Strong (PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong)
+1 Strong (PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong) AND ≥ 3 Moderate (PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
+1 Strong (PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong) AND 2 Moderate (PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate) AND ≥ 2 Supporting (PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
+1 Strong (PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong) AND 1 Moderate (PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate) AND ≥ 4 Supporting (PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
+Likely Pathogenic
+1 Very Strong (PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong) AND 1 Moderate (PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
+1 Strong (PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong) AND 1 Moderate (PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
+1 Strong (PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong) AND ≥ 2 Supporting (PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
+≥ 3 Moderate (PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
+2 Moderate (PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate) AND ≥ 2 Supporting (PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
+1 Moderate (PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate) AND ≥ 4 Supporting (PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
+1 Strong (PVS1_Strong, PS1, PS2, PS3, PS4, PM6_Strong, PP1_Strong) AND 2 Moderate (PVS1_Moderate, PS3_Moderate, PS4_Moderate, PM1, PM4, PM5, PM6, PP1_Moderate)
+1 Very Strong (PVS1, PS2_Very Strong, PS4_Very Strong, PM6_Very Strong) AND 1 Supporting (PS3_Supporting, PS4_Supporting, PM2_Supporting, PP1, PP2, PP3)
+Benign
+≥ 2 Strong (BS1, BS2, BS3, BS4)
+1 Stand Alone (BA1)
+Likely Benign
+≥ 2 Supporting (BS1_Supporting, BS2_Supporting, BS3_Supporting, BS4_Supporting, BP2, BP4, BP5, BP7)
+1 Strong (BS1, BS2, BS3, BS4)
+Files & Images

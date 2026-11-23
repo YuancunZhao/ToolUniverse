@@ -1,5 +1,6 @@
 """Structured CSpec frequency rules and their gnomAD observation binding."""
 
+import hashlib
 import json
 import os
 import re
@@ -14,28 +15,52 @@ def _observation_dir() -> Path:
     return Path.home() / ".tooluniverse" / "frequency_observations"
 
 
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _content_id(observation: Dict[str, Any]) -> str:
+    content = {
+        key: value for key, value in observation.items() if key != "observation_id"
+    }
+    return "gnomad_" + hashlib.sha256(_canonical(content).encode("utf-8")).hexdigest()
+
+
 def store_frequency_observation(observation: Dict[str, Any]) -> str:
     """Persist one public gnomAD observation and return its content id."""
-    observation_id = observation.get("observation_id")
-    if not observation_id:
-        canonical = json.dumps(observation, sort_keys=True, separators=(",", ":"))
-        import hashlib
-
-        observation_id = "gnomad_" + hashlib.sha256(canonical.encode()).hexdigest()
-        observation = dict(observation, observation_id=observation_id)
+    observation_id = _content_id(observation)
+    if observation.get("observation_id") not in {None, observation_id}:
+        raise ValueError("frequency observation_id does not match its content")
+    observation = dict(observation, observation_id=observation_id)
     directory = _observation_dir()
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{observation_id}.json"
+    if path.is_symlink():
+        raise ValueError("frequency observation symlinks are not allowed")
     if not path.is_file():
         path.write_text(json.dumps(observation, sort_keys=True), encoding="utf-8")
     return observation_id
 
 
 def load_frequency_observation(observation_id: str) -> Dict[str, Any]:
+    if not isinstance(observation_id, str) or not re.fullmatch(
+        r"gnomad_[0-9a-f]{64}", observation_id
+    ):
+        raise ValueError(f"invalid frequency observation_id: {observation_id!r}")
     path = _observation_dir() / f"{observation_id}.json"
+    if path.is_symlink():
+        raise ValueError("frequency observation symlinks are not allowed")
     if not path.is_file():
         raise FileNotFoundError(f"unknown frequency observation_id: {observation_id}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    observation = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(observation, dict):
+        raise ValueError("frequency observation must be an object")
+    if (
+        observation.get("observation_id") != observation_id
+        or _content_id(observation) != observation_id
+    ):
+        raise ValueError("frequency observation_id does not match its content")
+    return observation
 
 
 def parse_frequency_rule(
@@ -62,13 +87,20 @@ def parse_frequency_rule(
         if threshold_match.group(3):
             threshold /= 100.0
 
+    explicit_faf = "filtering allele frequency" in lowered or bool(
+        re.search(r"\bfaf\b", lowered)
+    )
     if "faf95" in lowered:
         measure = "faf95"
     elif "faf99" in lowered:
         measure = "faf99"
-    else:
+    elif explicit_faf:
+        measure = None
+    elif "allele frequency" in lowered or re.search(r"\baf\b", lowered):
         measure = "af"
-    if "joint" in lowered or "grpmax" in lowered:
+    else:
+        measure = None
+    if "joint" in lowered:
         callset = "joint"
     elif "exome" in lowered:
         callset = "exome"
@@ -76,16 +108,28 @@ def parse_frequency_rule(
         callset = "genome"
     else:
         callset = None
+    metric_scope = "grpmax" if "grpmax" in lowered or "popmax" in lowered else "overall"
+    ancestry_match = re.search(r"\bancestry\s+([a-z0-9_-]+)", lowered)
+    ancestry = ancestry_match.group(1) if ancestry_match else None
 
     allowed_datasets: List[str] = []
-    if "gnomad v4" in lowered or "gnomad_r4" in lowered:
-        allowed_datasets = ["gnomad_r4"]
-    elif "gnomad v3" in lowered or "gnomad_r3" in lowered:
-        allowed_datasets = ["gnomad_r3"]
-    elif "gnomad v2.1" in lowered or "gnomad_r2_1" in lowered:
-        allowed_datasets = ["gnomad_r2_1"]
+    allowed_releases: List[str] = []
+    release_match = re.search(r"\bgnomad\s+v(\d+(?:\.\d+)*)", lowered)
+    if release_match:
+        release = release_match.group(1)
+        major = release.split(".", 1)[0]
+        dataset_by_major = {"2": "gnomad_r2_1", "3": "gnomad_r3", "4": "gnomad_r4"}
+        if major in dataset_by_major:
+            allowed_datasets = [dataset_by_major[major]]
+            allowed_releases = [release]
     elif "exac" in lowered:
         allowed_datasets = ["exac"]
+        allowed_releases = ["1.0"]
+    reference_genome = None
+    if allowed_datasets:
+        reference_genome = (
+            "GRCh37" if allowed_datasets[0] in {"gnomad_r2_1", "exac"} else "GRCh38"
+        )
 
     upper_threshold = None
     upper_comparator = None
@@ -111,15 +155,21 @@ def parse_frequency_rule(
         upper_threshold=upper_threshold,
         upper_comparator=upper_comparator,
         measure=measure,
+        metric_scope=metric_scope,
         callset=callset,
+        ancestry=ancestry,
         allowed_datasets=allowed_datasets,
+        allowed_releases=allowed_releases,
+        reference_genome=reference_genome,
         exception=exception,
     )
     complete = all(
         (
             threshold is not None,
             comparator is not None,
+            measure is not None,
             bool(allowed_datasets),
+            bool(allowed_releases),
             callset is not None,
         )
     )
@@ -133,13 +183,20 @@ def evaluate_frequency_rule(
     """Evaluate one observation without substituting another measure or callset."""
     if rule.get("resolution_status") != "resolved":
         return {"status": "unresolved", "rule": rule}
-    dataset = observation.get("dataset")
-    if not any(str(dataset).startswith(prefix) for prefix in rule["allowed_datasets"]):
+    if observation.get("dataset") not in rule["allowed_datasets"]:
         return {
             "status": "unresolved",
             "reason": "dataset_version_mismatch",
             "rule": rule,
         }
+    if observation.get("dataset_release") not in rule["allowed_releases"]:
+        return {
+            "status": "unresolved",
+            "reason": "dataset_release_mismatch",
+            "rule": rule,
+        }
+    if observation.get("reference_genome") != rule["reference_genome"]:
+        return {"status": "unresolved", "reason": "assembly_mismatch", "rule": rule}
     if observation.get("callset") != rule["callset"]:
         return {
             "status": "evidence_missing",
@@ -147,15 +204,31 @@ def evaluate_frequency_rule(
             "rule": rule,
         }
 
-    if rule.get("exception") and observation.get("founder") is True:
-        return {
-            "status": "met",
-            "exception": rule["exception"],
-            "rule": rule,
-        }
+    if rule.get("exception"):
+        if observation.get("founder") is True:
+            return {
+                "status": "not_met",
+                "reason": "founder_variant_excluded",
+                "exception": rule["exception"],
+                "rule": rule,
+            }
+        if observation.get("founder") is not False:
+            return {
+                "status": "unresolved",
+                "reason": "founder_status_unknown",
+                "exception": rule["exception"],
+                "rule": rule,
+            }
 
     if rule["measure"] in {"faf95", "faf99"}:
-        value = (observation.get(rule["measure"]) or {}).get("popmax")
+        faf = observation.get(rule["measure"]) or {}
+        value = faf.get("popmax")
+        if rule.get("ancestry") and faf.get("popmax_population") != rule["ancestry"]:
+            return {
+                "status": "evidence_missing",
+                "reason": "required_ancestry_missing",
+                "rule": rule,
+            }
     else:
         value = observation.get("af")
     if value is None:
@@ -182,6 +255,9 @@ def evaluate_frequency_rule(
         "threshold": threshold,
         "comparator": comparator,
         "measure": rule["measure"],
+        "metric_scope": rule["metric_scope"],
         "callset": rule["callset"],
+        "dataset_release": observation["dataset_release"],
+        "reference_genome": observation["reference_genome"],
         "rule": rule,
     }

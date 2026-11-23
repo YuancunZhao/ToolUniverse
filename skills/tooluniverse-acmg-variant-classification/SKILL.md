@@ -22,9 +22,13 @@ record.
 **1. Confirm the variant and scope.**
 Validate HGVS/transcript with `VariantValidator_validate_variant` /
 `VariantValidator_gene2transcripts` (MANE Select). Record gene, transcript,
-protein change, variant type, genomic coordinates. If identity is ambiguous
-(multiple plausible transcripts with different consequences, unresolvable
-representation), stop formal classification and carry it as a blocking issue.
+protein change, variant type, genomic coordinates. If population-frequency
+evidence will be used, also normalize the HGVS to the exact gnomAD
+`chrom-pos-ref-alt` ID under one verified assembly and retain that mapping as
+`genomic_id` plus `reference_genome`; never reuse the same coordinates from the
+other assembly. If identity or assembly is ambiguous (multiple plausible
+transcripts with different consequences, unresolvable representation), stop
+formal classification and carry it as a blocking issue.
 
 **2. Resolve the current rule scene.**
 Call `ClinGen_resolve_cspec(gene=..., mondo_id=..., inheritance_id=...)` for every
@@ -56,10 +60,12 @@ computational predictions, ClinVar/CIViC entries, functional data, domain
 architecture, segregation/phenotype from the requester and literature. Call
 `gnomad_get_variant_populations(include_frequency_evidence=true)` and retain the
 official joint/exome/genome FAF, ancestry AC/AN, homozygote count, filters,
-dataset and observation IDs. Never substitute AF, FAF99, a single callset or a
-hand calculation for a required joint Grpmax FAF95. Upstream null and a real
-zero are different. Facts you could not obtain are recorded as gaps, not as
-evidence.
+dataset/release and observation IDs. Each retained observation must have the
+same `variant_id` as the verified `genomic_id` and the same `reference_genome`
+as the verified mapping; do not infer assembly compatibility from a dataset
+prefix. Never substitute AF, FAF99, a single callset or a hand calculation for
+a required joint Grpmax FAF95. Upstream null and a real zero are different.
+Facts you could not obtain are recorded as gaps, not as evidence.
 
 **4. Evaluate all 28 criteria, one record each.**
 For every code (PVS1, PS1–PS4, PM1–PM6, PP1–PP5, BA1, BS1–BS4, BP1–BP7) record
@@ -108,7 +114,7 @@ rather than automatically requiring review.
 
 **6. Call the calculator once with summary output.**
 `ACMG_calculate_classification` with exactly four fields:
-- `variant_context`: `{variant, gene, disease, inheritance_mode}`
+- `variant_context`: `{variant, gene, disease, inheritance_mode}` for the legacy generic path; add `{genomic_id, reference_genome}` whenever any CSpec frequency record carries `frequency_observation_ids`. Both are then mandatory and must match every observation exactly.
 - `rule_context`: `{cspec_lookup_status, specification: {id, version, source_url, vcep} | null, applicable_rules_complete, combination_method, resolution_id, response_mode="summary"}`
 - `evidence`: the 28 records, with `frequency_observation_ids` on each met BA1/BS1/PM2 item when a resolution is present
 - `blocking_issues`: explicit list (empty `[]` only when nothing is blocking)
