@@ -4,26 +4,24 @@ ClinVar_search_variants
 Search ClinVar variants with explicit offset pagination. Returns the true total plus returned, tr...
 """
 
-from collections.abc import Callable
-from typing import Any, Optional
-
+from typing import Any, Optional, Callable
 from ._shared_client import get_shared_client
 
 
 def ClinVar_search_variants(
-    gene: str | None = None,
-    condition: str | None = None,
-    variant_id: str | None = None,
-    max_results: int | None = 20,
-    limit: int | None = None,
-    clinical_significance: str | None = None,
-    gene_symbol: str | None = None,
-    significance: str | None = None,
-    query: str | None = None,
-    variant_name: str | list[Any] | None = None,
-    offset: int | None = 0,
+    gene: Optional[str] = None,
+    condition: Optional[str] = None,
+    variant_id: Optional[str] = None,
+    max_results: Optional[int] = 20,
+    limit: Optional[int] = None,
+    clinical_significance: Optional[str] = None,
+    gene_symbol: Optional[str] = None,
+    significance: Optional[str] = None,
+    query: Optional[str] = None,
+    variant_name: Optional[str | list[Any]] = None,
+    offset: Optional[int] = 0,
     *,
-    stream_callback: Callable[[str], None] | None = None,
+    stream_callback: Optional[Callable[[str], None]] = None,
     use_cache: bool = False,
     validate: bool = True,
 ) -> dict[str, Any]:

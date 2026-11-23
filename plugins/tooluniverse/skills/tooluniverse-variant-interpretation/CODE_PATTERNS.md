@@ -164,22 +164,12 @@ def get_spliceai_prediction(tu, chrom, pos, ref, alt, genome="38"):
     )
 
     if result.get('data'):
-        max_score = result['data'].get('max_delta_score', 0)
-        interpretation = result['data'].get('interpretation', '')
-
-        if max_score >= 0.8:
-            acmg = 'PP3 (strong) - high splice impact'
-        elif max_score >= 0.5:
-            acmg = 'PP3 (supporting) - moderate splice impact'
-        elif max_score >= 0.2:
-            acmg = 'PP3 (weak) - possible splice impact'
-        else:
-            acmg = 'BP7 (if synonymous) - splice benign'
-
+        # Raw scores and the provider's own label only -- ACMG code and
+        # strength are decided in the unified ACMG skill (calibrated
+        # single-tool thresholds in its SVI_REFERENCE.md), never here.
         return {
-            'max_delta_score': max_score,
-            'interpretation': interpretation,
-            'acmg_support': acmg,
+            'max_delta_score': result['data'].get('max_delta_score', 0),
+            'interpretation': result['data'].get('interpretation', ''),
             'scores': result['data'].get('scores', [])
         }
     return None
@@ -204,28 +194,21 @@ def quick_splice_check(tu, variant, genome="38"):
 def assess_regulatory_impact(tu, variant_position, gene_symbol):
     """Assess regulatory impact of non-coding variant."""
 
-    # Returns the ChIP-Atlas enrichment submission URL/parameters, not results
     tf_binding = tu.tools.ChIPAtlas_enrichment_analysis(
-        gene_list=gene_symbol,
-        genome="hg38"
+        gene_list=[gene_symbol],
+        cell_type_class="Blood"
     )
 
-    # Peaks are per experiment: find experiment IDs first, then get a peak-file URL
-    datasets = tu.tools.ChIPAtlas_search_datasets(
-        operation="search_datasets",
-        antigen="CTCF",
-        genome="hg38"
-    )
-    experiment_id = datasets['data']['results'][0]['experiment_ids'][0]
+    # Peaks need a concrete experiment accession (SRX/DRX/ERX), e.g. from
+    # ChIPAtlas_search_datasets; a gene symbol alone is not a valid input.
     peaks = tu.tools.ChIPAtlas_get_peak_data(
-        experiment_id=experiment_id,
-        genome="hg38",
+        experiment_id="SRX080331",
         format="bed"
-    )  # Returns a BED download URL; fetch it to intersect with the variant position
+    )
 
     encode_data = tu.tools.ENCODE_search_experiments(
         assay_title="ATAC-seq",
-        organism="Homo sapiens"
+        target=gene_symbol
     )
 
     binding_disrupted = check_motif_disruption(variant_position, peaks)
@@ -257,11 +240,9 @@ def get_cadd_score(tu, chrom, pos, ref, alt):
     )
 
     if result.get('status') == 'success':
-        phred = result['data'].get('phred_score')
         return {
-            'score': phred,
-            'interpretation': result['data'].get('interpretation'),
-            'acmg_support': 'PP3' if phred >= 20 else ('BP4' if phred < 15 else 'neutral')
+            'score': result['data'].get('phred_score'),
+            'interpretation': result['data'].get('interpretation')
         }
     return None
 ```
@@ -283,20 +264,11 @@ def get_alphamissense_score(tu, uniprot_id, variant):
     )
 
     if result.get('status') == 'success' and result.get('data'):
-        score = result['data'].get('pathogenicity_score')
-        classification = result['data'].get('classification')
-
-        if classification == 'pathogenic':
-            acmg = 'PP3 (strong)'
-        elif classification == 'benign':
-            acmg = 'BP4 (strong)'
-        else:
-            acmg = 'neutral'
-
         return {
-            'score': score,
-            'classification': classification,
-            'acmg_support': acmg
+            'score': result['data'].get('pathogenicity_score'),
+            # The provider's own label, reported as-is -- it is raw material
+            # for the unified ACMG assessment, not an ACMG code assignment.
+            'classification': result['data'].get('classification')
         }
     return None
 ```
@@ -318,8 +290,7 @@ def get_eve_score(tu, chrom, pos, ref, alt):
             return {
                 'score': best_score.get('eve_score'),
                 'classification': best_score.get('classification'),
-                'gene': best_score.get('gene_symbol'),
-                'acmg_support': 'PP3' if best_score.get('eve_score', 0) > 0.5 else 'BP4'
+                'gene': best_score.get('gene_symbol')
             }
     return None
 ```
@@ -351,25 +322,12 @@ def comprehensive_pathogenicity_assessment(tu, variant_info):
     if eve:
         predictions['eve'] = eve
 
-    damaging_count = sum(1 for p in predictions.values()
-                         if 'PP3' in p.get('acmg_support', ''))
-    benign_count = sum(1 for p in predictions.values()
-                       if 'BP4' in p.get('acmg_support', ''))
-
-    if damaging_count >= 2 and benign_count == 0:
-        consensus = 'likely_damaging'
-        acmg = 'PP3 (multiple predictors concordant)'
-    elif benign_count >= 2 and damaging_count == 0:
-        consensus = 'likely_benign'
-        acmg = 'BP4 (multiple predictors concordant)'
-    else:
-        consensus = 'uncertain'
-        acmg = 'neutral (discordant predictions)'
-
+    # Aggregation only: returns the raw prediction results as gathered.
+    # No vote counting, no consensus label, no ACMG code -- strength comes
+    # from a pre-specified calibrated tool under the unified ACMG skill,
+    # never from the number of agreeing predictors.
     return {
-        'predictions': predictions,
-        'consensus': consensus,
-        'acmg_recommendation': acmg
+        'predictions': predictions
     }
 ```
 
@@ -378,23 +336,29 @@ def comprehensive_pathogenicity_assessment(tu, variant_info):
 ## Phase 4: Structural Analysis (AlphaFold2)
 
 ```python
-# 1. Get protein sequence
-protein_seq = tu.tools.UniProt_get_sequence_by_accession(accession=uniprot_id)
+def collect_structural_context(tu, uniprot_id):
+    """Collect raw experimental-structure context for one UniProt entry.
 
-# 2. Get/predict structure
-try:
-    pdb_hits = tu.tools.PDBeSIFTS_get_best_structures(uniprot_accession=uniprot_id, limit=5)
-    structure = tu.tools.RCSBData_get_entry(pdb_id=pdb_hits['data']['structures'][0]['pdb_id'])
-except:
-    structure = tu.tools.NvidiaNIM_alphafold2(
-        sequence=protein_seq['sequence'],
-        algorithm="mmseqs2"
+    This is COLLECTION ONLY: the full PDBeSIFTS receipt is preserved
+    verbatim -- status included -- so that downstream analysis (and the
+    report) can distinguish three real shapes: structures found, a
+    healthy empty list, and a request error. A failed or empty request
+    must never be reinterpreted as "no experimental structures exist";
+    prediction (e.g. AlphaFold DB or a modelling service) is a separate,
+    explicitly-decided step, never an automatic fallback buried here.
+    """
+    experimental_structures = tu.tools.PDBeSIFTS_get_best_structures(
+        uniprot_accession=uniprot_id
     )
+    return {
+        "uniprot_id": uniprot_id,
+        "experimental_structures": experimental_structures,
+    }
 
-# 3. Analyze variant position
-# - Extract pLDDT at residue position
-# - Calculate solvent accessibility
-# - Check for nearby functional sites
+# Downstream analysis of the receipt (manual or scripted) reads:
+# - PDB entries/chains, coverage and resolution when present
+# - Secondary structure (helix/sheet/coil) per structure when present
+# - Variant-position mapping via SIFTS when present
 ```
 
 **Structural Features to Report**:
@@ -409,27 +373,24 @@ except:
 ## Phase 4.5: Expression Context
 
 ```python
-def validate_expression_context(tu, gene_symbol, phenotype_tissues):
-    """Validate gene is expressed in phenotype-relevant tissues."""
+def collect_expression_context(tu, gene_symbol):
+    """Collect RAW single-cell and bulk-tissue expression receipts."""
 
-    sc_args = {"var_value_filter": f'feature_name == "{gene_symbol}"'}
-    if phenotype_tissues:
-        sc_args["obs_value_filter"] = f'tissue_general == "{phenotype_tissues[0]}"'
-    sc_expression = tu.tools.CELLxGENE_get_expression_data(**sc_args)
+    # operation/organism keep their tool defaults (get_anndata /
+    # Homo sapiens); var_value_filter is a Census expression STRING.
+    sc_expression = tu.tools.CELLxGENE_get_expression_data(
+        var_value_filter=f"feature_name == '{gene_symbol}'"
+    )
 
     gtex = tu.tools.GTEx_get_median_gene_expression(gene_symbol=gene_symbol)
 
-    # data is a list of {"tissueSiteDetailId": "Liver", "median": 6.87, ...}
-    median_by_tissue = {row["tissueSiteDetailId"]: row["median"] for row in gtex["data"]}
-    relevant_expression = {
-        tissue: median_by_tissue.get(tissue, 0)
-        for tissue in phenotype_tissues
-    }
-
+    # Raw receipts only: GTEx success data is a LIST of per-tissue
+    # records (median/unit fields), not a tissue->TPM dict, so any
+    # tissue-relevance judgment belongs where the records are actually
+    # read -- a request error here is NOT zero expression.
     return {
         'single_cell': sc_expression,
-        'gtex': relevant_expression,
-        'expressed_in_phenotype_tissue': any(v > 1 for v in relevant_expression.values())
+        'gtex': gtex
     }
 ```
 
@@ -438,32 +399,30 @@ def validate_expression_context(tu, gene_symbol, phenotype_tissues):
 ## Phase 5: Literature Search
 
 ```python
-def comprehensive_literature_search(tu, gene, variant, phenotype):
-    """Search across all literature sources."""
+def collect_literature_context(tu, gene, variant):
+    """Collect RAW literature receipts from PubMed and OpenAlex."""
 
     pubmed = tu.tools.PubMed_search_articles(
         query=f'"{gene}" AND ("{variant}" OR functional)',
         max_results=30
     )
 
-    # bioRxiv/medRxiv have no keyword-search tool; search their preprints via Europe PMC
-    preprints = tu.tools.EuropePMC_search_articles(
-        query=f"{gene} {phenotype} AND SRC:PPR",
-        limit=10
-    )
+    # bioRxiv/medRxiv preprints: their APIs list by DATE RANGE
+    # (BioRxiv_list_recent_preprints, start_date/end_date) or fetch by
+    # DOI (MedRxiv_get_preprint) -- neither keyword-searches. Find
+    # preprints through EuropePMC instead when needed.
 
-    key_papers = pubmed[:5]
-    for paper in key_papers:
-        citations = tu.tools.openalex_search_works(
-            query=paper['title'],
-            limit=1
-        )
-        paper['citation_count'] = citations[0].get('cited_by_count', 0) if citations else 0
+    # One combined OpenAlex query: results ride at data.results in the
+    # success envelope (never the top level). Kept raw -- no per-paper
+    # citation lookups, no ranking, no key-paper selection.
+    openalex = tu.tools.openalex_search_works(
+        query=f'{gene} {variant}',
+        limit=5
+    )
 
     return {
         'pubmed': pubmed,
-        'preprints': preprints,
-        'key_papers_with_citations': key_papers
+        'openalex': openalex
     }
 ```
 
