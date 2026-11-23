@@ -1,7 +1,7 @@
 """
 ToolUniverse Tools
 
-Type-safe Python interface to 2900 scientific tools.
+Type-safe Python interface to 2901 scientific tools.
 Each tool is in its own module for minimal import overhead.
 
 Usage:
@@ -331,6 +331,7 @@ from .ClinGen_get_dosage_sensitivity import ClinGen_get_dosage_sensitivity
 from .ClinGen_get_gene_validity import ClinGen_get_gene_validity
 from .ClinGen_get_variant_classifications import ClinGen_get_variant_classifications
 from .ClinGen_search_actionability import ClinGen_search_actionability
+from .ClinGen_search_cspec import ClinGen_search_cspec
 from .ClinGen_search_dosage_sensitivity import ClinGen_search_dosage_sensitivity
 from .ClinGen_search_gene_validity import ClinGen_search_gene_validity
 from .ClinVar_get_clinical_significance import ClinVar_get_clinical_significance
@@ -3761,6 +3762,7 @@ __all__ = [
     "ClinGen_get_gene_validity",
     "ClinGen_get_variant_classifications",
     "ClinGen_search_actionability",
+    "ClinGen_search_cspec",
     "ClinGen_search_dosage_sensitivity",
     "ClinGen_search_gene_validity",
     "ClinVar_get_clinical_significance",
