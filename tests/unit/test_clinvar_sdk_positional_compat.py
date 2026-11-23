@@ -1,15 +1,10 @@
-"""Regression guard for review fix F07 (2026-10-13 report): the generated
-SDK wrapper for ClinVar_search_variants inserted ``variant_name`` BEFORE
-``max_results``, shifting every subsequent positional parameter and
-breaking old callers -- ``ClinVar_search_variants("BRCA1", None, None, 10)``
-submitted ``variant_name=10, max_results=20`` and was rejected by the
-schema.
+"""Regression guard for the fixed-upstream ClinVar SDK positional contract.
 
-Contract pinned here: the OLD nine positional parameters keep their order
-``gene, condition, variant_id, max_results, limit, clinical_significance,
-gene_symbol, significance, query`` with ``variant_name`` appended after
-them; keyword calls (``variant_name=`` string or list) work unchanged.
-New code should still prefer keyword arguments.
+The generated wrapper keeps ``gene, condition, variant_id, variant_name,
+max_results, limit, offset, clinical_significance, gene_symbol, significance,
+query`` in that order. A seven-argument call therefore carries variant name,
+result count and offset without shifting them. New code should still prefer
+keyword arguments; array and JSON-array-string inputs remain supported.
 
 The shared client is mocked in memory; no test reaches NCBI, and the REAL
 generated wrapper file is imported (not a re-implementation).
@@ -37,32 +32,45 @@ class _CapturingClient:
         return {"status": "success", "data": {}}
 
 
-def test_old_nine_positional_parameters_keep_their_order():
+def test_upstream_positional_parameters_keep_their_order():
     parameters = list(inspect.signature(ClinVar_search_variants).parameters)
-    # keyword-only injected params come after *
-    assert parameters[:9] == [
+    assert parameters[:11] == [
         "gene",
         "condition",
         "variant_id",
+        "variant_name",
         "max_results",
         "limit",
+        "offset",
         "clinical_significance",
         "gene_symbol",
         "significance",
         "query",
     ]
-    # variant_name exists, but only AFTER the old nine.
-    assert "variant_name" in parameters
-    assert parameters.index("variant_name") >= 9
 
 
-def test_old_fourth_positional_still_means_max_results():
+def test_upstream_positional_call_preserves_variant_name_count_and_offset():
     client = _CapturingClient()
     with patch(
         "tooluniverse.tools.ClinVar_search_variants.get_shared_client",
         return_value=client,
     ):
-        ClinVar_search_variants("BRCA1", None, None, 10)
+        ClinVar_search_variants("HBB", None, None, "c.20A>T", 10, None, 5)
+
+    arguments = client.captured["arguments"]
+    assert arguments["gene"] == "HBB"
+    assert arguments["variant_name"] == "c.20A>T"
+    assert arguments["max_results"] == 10
+    assert arguments["offset"] == 5
+
+
+def test_max_results_keyword_passes_through():
+    client = _CapturingClient()
+    with patch(
+        "tooluniverse.tools.ClinVar_search_variants.get_shared_client",
+        return_value=client,
+    ):
+        ClinVar_search_variants("BRCA1", max_results=10)
 
     arguments = client.captured["arguments"]
     assert arguments["gene"] == "BRCA1"

@@ -18,6 +18,14 @@
           "type": "string",
           "description": "ClinVar variant ID (e.g., '12345') At least one of gene, condition, or variant_id must be provided."
         },
+        "variant_name": {
+          "type": [
+            "string",
+            "array",
+            "null"
+          ],
+          "description": "Protein change or HGVS notation to search for (e.g., 'Glu6Val', 'V600E', 'c.20A>T'), matched against ClinVar's own [Variant name] index -- combine with 'gene' for an exact-match lookup of a specific known variant instead of browsing all of a gene's ClinVar entries. Accepts a list to try multiple candidate names in one call, combined with OR; a JSON array string from MCP is also accepted."
+        },
         "max_results": {
           "type": "integer",
           "description": "Maximum number of results to return (default: 20). Alias: limit.",
@@ -30,6 +38,12 @@
           "description": "Alias for max_results: maximum number of results to return.",
           "minimum": 1,
           "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Zero-based result offset, mapped to NCBI ESearch retstart. Continue with data.next_offset."
         },
         "clinical_significance": {
           "type": "string",
@@ -55,20 +69,6 @@
             "null"
           ],
           "description": "Alias for condition. Free-text search mapped to condition/disease field."
-        },
-        "variant_name": {
-          "type": [
-            "string",
-            "array",
-            "null"
-          ],
-          "description": "Protein change or HGVS notation to search for (e.g., 'Glu6Val', 'V600E', 'c.20A>T'), matched against ClinVar's own [Variant name] index -- combine with 'gene' for an exact-match lookup of a specific known variant instead of browsing all of a gene's ClinVar entries. Accepts a list to try multiple candidate names in one call, combined with OR; a JSON array string from MCP is also accepted."
-        },
-        "offset": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 0,
-          "description": "Zero-based result offset, mapped to NCBI ESearch retstart. Continue with data.next_offset."
         }
       },
       "required": []
