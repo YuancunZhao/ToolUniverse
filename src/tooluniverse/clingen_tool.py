@@ -334,6 +334,7 @@ class ClinGenTool(BaseTool):
             "search_actionability": self._search_actionability,
             "get_variant_classifications": self._get_variant_classifications,
             "search_cspec": self._search_cspec,
+            "resolve_cspec": self._resolve_cspec,
         }
 
         handler = operation_map.get(operation)
@@ -1487,6 +1488,13 @@ class ClinGenTool(BaseTool):
                 )
         return criteria, errors
 
+    def _resolve_cspec(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        from .cspec_runtime import resolve_cspec
+
+        return resolve_cspec(
+            self, arguments, _MTDNA_ONLY_SCOPE, _MTDNA_REFERENCE_GENOME_GENES
+        )
+
     def _search_cspec(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Find current Released ClinGen CSpec specifications for a gene.
 
@@ -1835,6 +1843,13 @@ class ClinGenTool(BaseTool):
                 "unresolved_scope_specs": unresolved_candidates,
                 "provider": "ClinGen CSpec Registry",
                 "request_url": response.url,
+                "index_provenance": {
+                    "request_url": response.url,
+                    "etag": getattr(response, "headers", {}).get("ETag"),
+                    "last_modified": getattr(response, "headers", {}).get(
+                        "Last-Modified"
+                    ),
+                },
                 "note": (
                     "The API JSON is a structured summary, not the full "
                     "specification prose. Before classifying under a "

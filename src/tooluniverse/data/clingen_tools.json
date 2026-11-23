@@ -1137,5 +1137,74 @@
         "gene": "BRCA1"
       }
     ]
+  },
+  {
+    "name": "ClinGen_resolve_cspec",
+    "description": "Resolve a gene, MONDO disease and inheritance scene against the current Released ClinGen CSpec index. Returns resolved, no_applicable_spec, unresolved or lookup_failed with a content-addressed resolution_id and public-rule snapshot. Every new interpretation reconfirms the current index; only an explicit snapshot_id replays a historical offline snapshot. Includes verifiable API, same-version official-page and assertion-method provenance. Optional criterion expansion is off by default.",
+    "type": "ClinGenTool",
+    "parameter": {
+      "type": "object",
+      "properties": {
+        "gene": {
+          "type": "string",
+          "description": "HGNC gene symbol, exact match, case-insensitive."
+        },
+        "mondo_id": {
+          "type": ["string", "null"],
+          "description": "Optional MONDO id or URI selecting a disease scene."
+        },
+        "inheritance_id": {
+          "type": ["string", "null"],
+          "description": "Optional inheritance label, AD/AR, or HP id (HP:0000006/HP:0000007)."
+        },
+        "criterion": {
+          "type": ["string", "null"],
+          "description": "Optional criterion to expand, e.g. PM2. Omit for a short response."
+        },
+        "snapshot_id": {
+          "type": ["string", "null"],
+          "description": "Optional prior resolution_id for an explicitly historical, offline replay."
+        }
+      },
+      "required": ["gene"]
+    },
+    "fields": {
+      "operation": "resolve_cspec",
+      "timeout": 60
+    },
+    "return_schema": {
+      "type": "object",
+      "properties": {
+        "resolution_status": {
+          "type": "string",
+          "enum": ["resolved", "no_applicable_spec", "unresolved", "lookup_failed"]
+        },
+        "resolution_id": {"type": ["string", "null"]},
+        "historical": {"type": "boolean"},
+        "spec_id": {"type": ["string", "null"]},
+        "version": {"type": ["string", "null"]},
+        "rule_set_id": {"type": ["string", "null"]},
+        "scene": {"type": "object"},
+        "scope_basis": {"type": ["string", "null"]},
+        "criterion_count": {"type": "integer"},
+        "criteria": {"type": "array"},
+        "candidates": {"type": "array"},
+        "reason": {"type": ["string", "null"]},
+        "missing_materials": {"type": "array"},
+        "index_provenance": {"type": "object"},
+        "sources": {"type": "object"},
+        "material_sha256": {"type": ["string", "null"]},
+        "snapshot_reused": {"type": "boolean"}
+      },
+      "required": ["resolution_status"]
+    },
+    "test_examples": [
+      {
+        "gene": "MYOC",
+        "mondo_id": "MONDO:0005338",
+        "inheritance_id": "HP:0000006",
+        "criterion": "PM2"
+      }
+    ]
   }
 ]
