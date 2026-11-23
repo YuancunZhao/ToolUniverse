@@ -1,0 +1,53 @@
+{
+  "targeted": {
+    "clingen_cspec_and_existing_clingen": {"passed": 222, "failed": 0},
+    "calculator_and_mcp": {"passed": 211, "failed": 0},
+    "shared_evidence_and_wrapper_imports": {"passed": 439, "failed": 0},
+    "skills_generator_and_codex_plugin": {"passed": 394, "failed": 0},
+    "requested_offline_suite": {"passed": 306, "failed": 0},
+    "documentation_imports": {"files": 284, "python_blocks": 1367, "issues": 0}
+  },
+  "generation": {
+    "ruff_version": "0.14.6",
+    "second_full_generation_diff": false,
+    "evals_in_plugin_copies": false
+  },
+  "integration_full_suite": {
+    "command": ".venv/bin/python -m pytest tests/unit tests/integration -n auto -m 'not slow and not require_api_keys and not network and not require_gpu'",
+    "passed": 11864,
+    "failed": 13,
+    "skipped": 52,
+    "subtests_passed": 119,
+    "failures": [
+      "tests/unit/test_remote_data_path.py::RemoteDataPathTests::test_accepts_relative_and_absolute_files_inside_root",
+      "tests/unit/test_remote_data_path.py::ScrubletPathBoundaryTests::test_valid_file_uses_default_rate_and_returns_aligned_results",
+      "tests/unit/test_remote_resident.py::TestTheCliAndTheGateAgree::test_both_paths_read_the_same_holdings_function",
+      "tests/unit/test_remote_resident.py::TestTheCliAndTheGateAgree::test_they_produce_the_same_verdict_for_the_same_provider",
+      "tests/unit/test_remote_resident.py::TestARefusalEndsTheWorkerAndSaysSo::test_the_caller_is_told_what_refused_and_where_to_read_it",
+      "tests/unit/test_remote_resident.py::TestSupervisor::test_starts_on_first_request_and_reuses_the_process",
+      "tests/unit/test_remote_resident.py::TestARefusalEndsTheWorkerAndSaysSo::test_a_worker_that_cannot_answer_is_named_by_its_exit_code",
+      "tests/unit/test_remote_resident.py::TestSupervisor::test_a_failed_request_does_not_kill_the_worker",
+      "tests/unit/test_remote_resident.py::TestSupervisor::test_requests_are_serialized_over_the_device",
+      "tests/unit/test_remote_resident.py::TestSupervisor::test_stop_releases_the_socket_and_the_process",
+      "tests/unit/test_remote_resident.py::TestSupervisor::test_an_idle_worker_gives_the_card_back",
+      "tests/unit/test_remote_tool_boundaries.py::Macs3BoundaryTests::test_valid_synthetic_output_is_parsed_without_disclosing_paths",
+      "tests/unit/test_remote_tool_boundaries.py::ChrombpnetBoundaryTests::test_model_is_provider_selected_and_uses_safe_keras_loading"
+    ]
+  },
+  "upstream_baseline_full_suite": {
+    "commit": "df5ee941a89c6b5698c1cdd358a6c3069d004d31",
+    "passed": 10796,
+    "failed": 13,
+    "skipped": 50,
+    "subtests_passed": 51,
+    "common_failures_with_integration": 7,
+    "note": "All failures are in unrelated remote-tool path/process boundaries or the upstream plugin build. No ACMG/CSpec/ClinVar/SpliceAI failure occurred. Current-only failures were not modified by this integration and are recorded rather than fixed."
+  },
+  "ruff": {
+    "check": "passed",
+    "integration_format_would_reformat": 610,
+    "upstream_format_would_reformat": 615,
+    "new_files_only_in_format_failures": 0,
+    "note": "Remaining format findings are pre-existing upstream findings; no repository-wide reformat was performed."
+  }
+}

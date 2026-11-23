@@ -1,0 +1,17 @@
+{
+  "date": "2026-11-23T17:28:40+08:00",
+  "status": "blocked",
+  "cases": [1, 2, 3, 4, 5],
+  "attempted_case": 3,
+  "reason": "The temporary Codex CLI host could not start a model turn. The ChatGPT account rejected every attempted model with model_not_found, so the shared host precondition for evals 1-5 was unavailable.",
+  "attempted_models": [
+    "gpt-6.2-sol",
+    "gpt-5.2",
+    "gpt-5.1-codex",
+    "gpt-5.1"
+  ],
+  "error_code": "model_not_found",
+  "candidate_mcp": "/Users/zhaoyuancun/Documents/ToolUniverse-acmg-upstream-integration/.venv/bin/tooluniverse-smcp-stdio --compact-mode",
+  "existing_deployment_changed": false,
+  "receipt_log": "host-case3.jsonl"
+}

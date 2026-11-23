@@ -1,0 +1,15 @@
+{
+  "review_type": "self-review (no subagent tool authorized)",
+  "range": "df5ee941a89c6b5698c1cdd358a6c3069d004d31..305f622a2ddff51d1b07c19bb9ea9247977f4e9f",
+  "critical": 0,
+  "important": 0,
+  "deferred_minors": [
+    "src/tooluniverse/clinvar_submitted_tool.py retains the now-unused legacy _citation_ids helper beside _citations_from_assertion; removing it is cleanup, not an acceptance blocker."
+  ],
+  "strengths": [
+    "GN015 contradictory bindings fail before detail requests in all tested index orders.",
+    "The calculator preserves evidence and null classification on needs_review and retains fractional SVI precision.",
+    "Upstream ClinGen ERepo, ClinVar pagination and SpliceAI effect/transcript summaries are covered by regressions.",
+    "Canonical skills, generated copies, SDK wrappers and registry are idempotent under the upstream generation flow."
+  ]
+}

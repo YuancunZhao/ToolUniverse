@@ -1,0 +1,29 @@
+{
+  "sdk": {
+    "classification": "Likely Pathogenic",
+    "total_score": 9,
+    "registered": [
+      "ACMG_calculate_classification",
+      "ClinGen_search_cspec"
+    ]
+  },
+  "stdio": {
+    "tools": [
+      "ACMG_calculate_classification",
+      "ClinGen_search_cspec"
+    ],
+    "total_score": 9
+  },
+  "compact": {
+    "tools": [
+      "execute_tool",
+      "find_tools",
+      "get_tool_info",
+      "grep_tools",
+      "list_tools"
+    ],
+    "total_score": 9,
+    "needs_review_classification": null,
+    "precision_score": 5.99
+  }
+}
