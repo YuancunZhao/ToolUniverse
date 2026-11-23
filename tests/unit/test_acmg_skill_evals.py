@@ -43,8 +43,9 @@ def test_case_ids_unique_and_complete():
         15,
         16,
         17,
+        18,
     ]
-    assert len(set(ids)) == 17
+    assert len(set(ids)) == 18
 
 
 def test_attachments_exist():
