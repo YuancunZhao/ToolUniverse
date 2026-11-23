@@ -189,8 +189,8 @@ Always flag preprints as NOT peer-reviewed.
 For any germline small variant, classification runs in the
 `tooluniverse-acmg-variant-classification` skill -- one flow shared by every
 entry point: confirm variant and scope -> query and confirm the applicable
-ClinGen CSpec (`ClinGen_search_cspec`, then read the specification's official
-page with `get_webpage_text_from_url`) -> collect facts -> evaluate all 28
+ClinGen CSpec (`ClinGen_resolve_cspec`, including same-version official
+materials) -> collect and validate facts -> evaluate all 28
 criteria (per that skill's `SVI_REFERENCE.md`) -> check dependencies and
 double counting -> call `ACMG_calculate_classification` -> present its output
 verbatim. Do not compute classifications, point totals, or thresholds inline

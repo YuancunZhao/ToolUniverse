@@ -1,0 +1,79 @@
+"""Canonical skill contract for verified CSpec runtime classification."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[2]
+SPECIALIST = ROOT / "skills/tooluniverse-acmg-variant-classification"
+GENERAL = ROOT / "skills/tooluniverse-variant-interpretation"
+
+
+def test_specialist_runs_resolve_evidence_validate_then_summary():
+    text = (SPECIALIST / "SKILL.md").read_text()
+    for marker in (
+        "ClinGen_resolve_cspec",
+        "gnomad_get_variant_populations",
+        "include_frequency_evidence",
+        "resolution_id",
+        "frequency_observation_ids",
+        'response_mode="summary"',
+    ):
+        assert marker in text
+    assert text.index("**2. Resolve the current rule scene.**") < text.index(
+        "**6. Call the calculator once with summary output.**"
+    )
+
+
+def test_generic_path_requires_verified_empty_resolution():
+    text = (SPECIALIST / "SKILL.md").read_text()
+    assert "no_applicable_spec" in text
+    assert "resolution_id" in text
+    assert "self-declared" in text
+
+
+def test_historical_and_pm2_p_are_explicitly_source_bound():
+    text = (SPECIALIST / "SKILL.md").read_text() + (
+        SPECIALIST / "SVI_REFERENCE.md"
+    ).read_text()
+    assert "historical" in text
+    assert "PM2_P" in text
+    assert "official" in text
+
+
+def test_general_skill_keeps_collection_and_delegates_formal_runtime():
+    text = (GENERAL / "SKILL.md").read_text()
+    assert "tooluniverse-acmg-variant-classification" in text
+    assert "ClinGen_resolve_cspec" in text
+    assert "identity" in text.casefold()
+
+
+def test_versioned_rule_eval_is_registered():
+    evals = json.loads((SPECIALIST / "evals/evals.json").read_text())
+    case = next(item for item in evals["evals"] if item["id"] == 18)
+    assert "GN094" in case["prompt"]
+    assert "snapshot_id" in case["prompt"]
+    assert "historical" in case["expected_output"]
+
+
+def test_published_copies_match_canonical_runtime_skills():
+    for skill in (
+        "tooluniverse-acmg-variant-classification",
+        "tooluniverse-variant-interpretation",
+    ):
+        for name in ("SKILL.md", "SVI_REFERENCE.md"):
+            source = ROOT / "skills" / skill / name
+            if not source.exists():
+                continue
+            for destination in ("plugin/skills", "plugins/tooluniverse/skills"):
+                target = ROOT / destination / skill / name
+                assert target.exists(), target
+                expected = source.read_text()
+                actual = target.read_text()
+                if destination.startswith("plugins/") and name == "SKILL.md":
+                    expected = expected.split("---", 2)[2]
+                    actual = actual.split("---", 2)[2]
+                assert actual == expected, target

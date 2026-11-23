@@ -334,7 +334,12 @@ evaluated ≠ not applicable ≠ not met.
 
 ### PM2 — absent / extremely rare (Supporting by SVI decision)
 - **Facts:** gnomAD (and matching ancestry) frequency with callability —
-  coverage at the locus, quality; homozygote counts.
+  coverage at the locus, quality; homozygote counts. Use
+  `gnomad_get_variant_populations(include_frequency_evidence=true)` and bind
+  observation IDs to met frequency criteria. PM2_P or a panel-specific
+  frequency strength is used only when its official criterion text and
+  same-version location are available; do not normalize it from memory or a
+  generic summary.
 - **Apply at Supporting (PM2_Supporting) by SVI decision** (v1.0, approved
   2020-09-04): rarity alone does not meet the Moderate odds of
   pathogenicity (≈4.3:1) — 54% of high-quality ExAC variants are singletons.

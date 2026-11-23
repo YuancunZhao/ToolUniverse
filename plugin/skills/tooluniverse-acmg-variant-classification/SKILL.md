@@ -26,68 +26,40 @@ protein change, variant type, genomic coordinates. If identity is ambiguous
 (multiple plausible transcripts with different consequences, unresolvable
 representation), stop formal classification and carry it as a blocking issue.
 
-**2. Query and confirm the CSpec.**
-Call `ClinGen_search_cspec(gene="<HGNC symbol>")`.
+**2. Resolve the current rule scene.**
+Call `ClinGen_resolve_cspec(gene=..., mondo_id=..., inheritance_id=...)` for every
+new interpretation. It reconfirms the current Released index, so an old
+snapshot is never presented as current. Use `criterion` only when its expanded
+material is needed; the default response is short.
 
-On every successful lookup, inspect both `data` and `unresolved_scope_specs`.
-Verify the explicitly matched specifications FIRST, then handle the
-candidates that are genuinely unresolved. An explicit match does not resolve
-other candidates. Scope filtering the tool has already applied needs no
-re-derivation: the pre-verified mitochondrial-DNA-only rule set (GN015
-v1.0 / 135641398, limited by its official page to the 37 genes encoded by
-the human mitochondrial reference genome) is decided by exact local symbol
-matching with no registry request -- a query symbol on that 37-symbol list
-still surfaces GN015 as a candidate for official-material adjudication,
-while any other symbol (including nuclear-encoded mitochondrial-disease
-genes such as POLG) never sees GN015 in results, candidates or notes.
-For each candidate, read its `url` with `get_webpage_text_from_url` and
-decide from the official material whether it applies to this gene, disease,
-and inheritance mode: confirmed NOT applicable → exclude it and record the
-source (no need to read its unrelated evidence details); confirmed
-applicable → bring it into the normal CSpec reading and assessment flow;
-cannot decide → `cspec_lookup_status="unresolved"` and withhold the final
-classification. When the same specification appears in BOTH `data` and the
-candidates, verify its remaining scope via the candidate's `rule_set_ids` —
-never drop the candidate as a duplicate of the match.
-
-Then record:
-
-| Lookup result | Rule context to record |
+| resolution_status | Action |
 |---|---|
-| `success` with data (Released spec) | Read the specification's official page (`url` field) with `get_webpage_text_from_url`, including attachments and the assertion method it references. The API JSON alone is NOT the full specification. If any rule you need is incomplete after that, set `applicable_rules_complete=false`. Candidate adjudication (above) is still required. |
-| `success`, every candidate adjudicated and excluded, no applicable specification, `data` empty | `cspec_lookup_status="no_released_spec"` — classify under generic ACMG/AMP 2015 + ClinGen SVI rules. Reachable ONLY after all `unresolved_scope_specs` candidates were resolved. |
-| `success` with any candidate not confirmed applicable or excluded | `cspec_lookup_status="unresolved"` — do NOT record `no_released_spec`; withhold the final classification. (The API not listing genes says nothing about applicability — e.g., a mitochondrial-panel specification lists its genes on the official page only; a nuclear-gene query can exclude it on that basis, never on the missing `genes` alone. Mitochondrial variants themselves belong to the dedicated mitochondrial workflow.) |
-| `error` (including damaged-index errors), timeout | `cspec_lookup_status="failed"` — do NOT classify yet; retry or report the gap. An error never means "no CSpec exists". |
-| The specification you need has `partial_failures`, `detail_fetch_failed`, `detail_structure_failed`, or `missing_materials` you could not fill by reading the official page | `cspec_lookup_status="unresolved"` — the spec exists but was not fully read; do NOT classify under it yet. Structural damage inside a detail (`detail_structure_failed`, with element paths in `missing_materials`) keeps the valid parts visible but never counts as fully read until the official materials resolve the gap. |
+| `resolved` | Carry `resolution_id`, `spec_id`, `version`, `rule_set_id`, sources and any selected criteria into evidence assessment and `rule_context`. |
+| `no_applicable_spec` | The current index was read and every candidate was explicitly excluded. Carry this `resolution_id` into the generic ACMG/AMP + SVI point path. A self-declared `no_released_spec` without the receipt is not enough. |
+| `unresolved` | Stop formal classification and preserve the candidates and reason. Do not substitute generic rules. |
+| `lookup_failed` | Stop formal classification and report the failed current-index confirmation. It is not an empty result. |
 
-Tool-version note: if a `ClinGen_search_cspec` response lacks the
-`unresolved_scope_specs` field entirely — whatever `data` contains — you
-cannot assume the candidates were checked; update the tool or verify gene
-scope manually before concluding anything about applicability.
+For a versioned historical review, pass `snapshot_id` explicitly and mark the
+result **historical**. Replay is offline and never represents current Released
+status. Missing scenes, scope conflicts and incomplete materials remain
+unresolved; only a current successful lookup with every candidate excluded is
+`no_applicable_spec`.
 
-**Rule precedence** (maintained here; `SVI_REFERENCE.md` links back):
+**Rule precedence** (maintained here; `SVI_REFERENCE.md` links back): an
+applicable Released CSpec controls its conditions, thresholds, strengths and
+combination table. Generic ACMG/AMP + SVI requires the verified
+`no_applicable_spec` receipt. Never substitute a self-declared
+`tavtigian2020` method for an official CSpec combination.
 
-| Situation | Strategy |
-|---|---|
-| An applicable Released CSpec has its own provision | Use the CSpec's conditions, thresholds, strengths, and disqualifications |
-| The CSpec explicitly allows the generic provision, or complete materials confirm that part follows the base rules | Use generic ACMG/AMP + ClinGen SVI |
-| No applicable CSpec, confirmed | Use generic ACMG/AMP + ClinGen SVI |
-| API gaps, incomplete material, or unresolved applicability | Read the official materials further; never interpret absence as permission to use generic rules |
-| The CSpec marks a criterion not applicable | Record `not_applicable`; never re-enable it via generic rules |
-
-Evidence assessment and final combination stay separate: this skill
-interprets a CSpec's special evidence rules, but the calculator supports
-only the fixed `tavtigian2020` method. When the applicable specification
-defines special combinations, joint point caps, or thresholds beyond
-Tavtigian 2020, set `combination_method` to the specification's own method
-(not `"tavtigian2020"`): the calculator pauses with `needs_review` and
-keeps the evidence for expert review. **Never substitute a generic method
-or silently fall back to generic classification to bypass the pause.**
-
-**3. Collect raw facts.** Population frequency (gnomAD per ancestry),
+**3. Collect and validate raw facts.** Population frequency (gnomAD per ancestry),
 computational predictions, ClinVar/CIViC entries, functional data, domain
-architecture, segregation/phenotype from the requester and literature. Facts
-you could not obtain are recorded as gaps, not as evidence.
+architecture, segregation/phenotype from the requester and literature. Call
+`gnomad_get_variant_populations(include_frequency_evidence=true)` and retain the
+official joint/exome/genome FAF, ancestry AC/AN, homozygote count, filters,
+dataset and observation IDs. Never substitute AF, FAF99, a single callset or a
+hand calculation for a required joint Grpmax FAF95. Upstream null and a real
+zero are different. Facts you could not obtain are recorded as gaps, not as
+evidence.
 
 **4. Evaluate all 28 criteria, one record each.**
 For every code (PVS1, PS1–PS4, PM1–PM6, PP1–PP5, BA1, BS1–BS4, BP1–BP7) record
@@ -134,17 +106,22 @@ specific gap. For assays, insufficient validation is judged under the
 PS3/BS3 validation framework — it may leave no qualifying evidence at all
 rather than automatically requiring review.
 
-**6. Call the calculator.**
+**6. Call the calculator once with summary output.**
 `ACMG_calculate_classification` with exactly four fields:
 - `variant_context`: `{variant, gene, disease, inheritance_mode}`
-- `rule_context`: `{cspec_lookup_status, specification: {id, version, source_url, vcep} | null, applicable_rules_complete, combination_method}`
-- `evidence`: the 28 records
+- `rule_context`: `{cspec_lookup_status, specification: {id, version, source_url, vcep} | null, applicable_rules_complete, combination_method, resolution_id, response_mode="summary"}`
+- `evidence`: the 28 records, with `frequency_observation_ids` on each met BA1/BS1/PM2 item when a resolution is present
 - `blocking_issues`: explicit list (empty `[]` only when nothing is blocking)
 
-The calculator derives the combined score. The sole permitted point-valued
-input is the optional `svi_points` on a `met` PP1/PP4 record, as described in
-step 4. Caller-supplied totals, expected classifications, arbitrary point
-overrides, and thresholds are rejected.
+The calculator validates the resolution and observation bindings, then executes
+the official combination table or generic point path. A Released CSpec without
+a valid resolution, or a met frequency item without a matching observation,
+pauses with `needs_review`. The sole permitted point-valued input is the
+optional `svi_points` on a `met` PP1/PP4 record. Caller-supplied totals,
+expected classifications, arbitrary point overrides and thresholds are
+rejected. Use full output only when the complete 28-record audit payload is
+explicitly needed; summary leads with outcome, method, version and review
+reasons without the large evidence/citation payload.
 
 **7. Present the result.**
 Report strictly according to what actually happened, in one of three
@@ -166,7 +143,8 @@ situations:
 
 Attribute external conclusions separately in every situation: a ClinVar
 expert-panel classification or a VCEP assertion is someone else's answer —
-cite it as such; it is never your PP5/BP6 (both retired).
+cite it as such; it is never your PP5/BP6 (both retired). When the call used a
+`snapshot_id`, label the result historical and do not present it as current.
 
 If the user explicitly cancels the tool-based flow, say so: this workflow
 was not completed for this request. External ClinVar/VCEP conclusions may
@@ -178,8 +156,8 @@ not performing this workflow's classification.
 | Step | Tools |
 |---|---|
 | Validate | `VariantValidator_validate_variant`, `VariantValidator_gene2transcripts`, `Tark_get_mane_transcripts` |
-| CSpec | `ClinGen_search_cspec`, `get_webpage_text_from_url` (official spec page) |
-| Frequency | `gnomad_search_variants`, `gnomad_get_variant`, `gnomad_get_gene_constraints`, `MyVariant_query_variants` |
+| CSpec | `ClinGen_resolve_cspec` (current or explicitly historical snapshot), `get_webpage_text_from_url` (same-version official page/attachments) |
+| Frequency | `gnomad_get_variant_populations(include_frequency_evidence=true)`, `gnomad_search_variants`, `gnomad_get_variant`, `gnomad_get_gene_constraints`, `MyVariant_query_variants` |
 | Predictions | `MyVariant_query_variants` (REVEL/CADD/AlphaMissense/SpliceAI), `EnsemblVEP_annotate_hgvs` |
 | Clinical DBs | `ClinVar_search_variants`, `ClinVar_get_variant_details`, `civic_get_variants_by_gene`, `ClinGen_get_variant_classifications` (VCEP-classified variants) |
 | Domains/mechanism | `UniProt_get_function_by_accession`, `InterPro_get_entries_for_protein`, `alphafold_get_prediction` |
