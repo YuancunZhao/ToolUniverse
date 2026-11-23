@@ -16,6 +16,11 @@ from typing import Dict, Any, Callable, List, Optional
 from urllib.parse import urlparse
 
 from .base_tool import BaseTool
+from .cspec_calculator_runtime import (
+    execute_resolution_snapshot,
+    summarize_result,
+)
+from .cspec_runtime import load_cspec_snapshot
 from .tool_registry import register_tool
 
 
@@ -864,7 +869,7 @@ _ACMG_EVIDENCE_KEYS = (
 )
 # 2026-11-03: the one sanctioned optional evidence field -- the raw SVI
 # point-table value for a met PP1/PP4 record (see the scoring loop).
-_ACMG_EVIDENCE_OPTIONAL_KEYS = ("svi_points",)
+_ACMG_EVIDENCE_OPTIONAL_KEYS = ("svi_points", "frequency_observation_ids")
 _ACMG_CSPEC_STATUSES = frozenset(
     {"released_spec_found", "no_released_spec", "unresolved", "failed"}
 )
@@ -931,6 +936,12 @@ def _acmg_envelope(data: Dict[str, Any]) -> Dict[str, Any]:
         "data": data,
         "metadata": {"calculator_type": "variant_classification"},
     }
+
+
+def _acmg_finish(data: Dict[str, Any], response_mode: str) -> Dict[str, Any]:
+    if response_mode == "summary":
+        data = summarize_result(data)
+    return _acmg_envelope(data)
 
 
 def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
@@ -1010,8 +1021,10 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
         "specification",
         "applicable_rules_complete",
         "combination_method",
+        "resolution_id",
+        "response_mode",
     )
-    missing_rc = [k for k in _ACMG_RC_KEYS if k not in rule_context]
+    missing_rc = [k for k in _ACMG_RC_KEYS[:4] if k not in rule_context]
     if missing_rc:
         raise _acmg_error("rule_context is missing field(s): " + ", ".join(missing_rc))
     extra_rc = set(rule_context) - set(_ACMG_RC_KEYS)
@@ -1028,6 +1041,9 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
     combination_method = rule_context["combination_method"]
     if not isinstance(combination_method, str) or not combination_method.strip():
         raise _acmg_error("rule_context.combination_method is required")
+    response_mode = rule_context.get("response_mode", "full")
+    if response_mode not in ("full", "summary"):
+        raise _acmg_error("rule_context.response_mode must be 'full' or 'summary'")
     rules_complete = rule_context["applicable_rules_complete"]
     if not isinstance(rules_complete, bool):
         raise _acmg_error(
@@ -1168,6 +1184,15 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                     raise _acmg_error(
                         f"{criterion}: 'met' requires non-empty {ref_key}"
                     )
+        if "frequency_observation_ids" in item:
+            observation_ids = item["frequency_observation_ids"]
+            if not isinstance(observation_ids, list) or any(
+                not isinstance(observation_id, str) or not observation_id.strip()
+                for observation_id in observation_ids
+            ):
+                raise _acmg_error(
+                    f"{criterion}: frequency_observation_ids must be a list of non-blank strings"
+                )
         # 2026-11-03: met PP1/PP4 records may carry their raw SVI
         # point-table value (Biesecker et al., AJHG 2024;111:24-38,
         # Tables 2/3) in svi_points -- fractional values the strength
@@ -1203,6 +1228,79 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
         raise _acmg_error(f"missing evidence record(s): {', '.join(absent_codes)}")
 
     # ---- Everything below sees structurally valid input ------------------ #
+    resolution_id = rule_context.get("resolution_id")
+    if resolution_id:
+        try:
+            snapshot = load_cspec_snapshot(resolution_id)
+        except (FileNotFoundError, ValueError) as exc:
+            return _acmg_finish(
+                {
+                    "classification_status": "needs_review",
+                    "classification": None,
+                    "review_reasons": [
+                        {
+                            "reason": "cspec_resolution_unavailable",
+                            "detail": str(exc),
+                        }
+                    ],
+                    "variant_context": variant_context,
+                    "rule_context": rule_context,
+                    "evidence": evidence,
+                },
+                response_mode,
+            )
+        resolution_response = snapshot["response"]
+        if resolution_response["resolution_status"] == "no_applicable_spec":
+            if cspec_status != "no_released_spec":
+                return _acmg_finish(
+                    {
+                        "classification_status": "needs_review",
+                        "classification": None,
+                        "review_reasons": [
+                            {
+                                "reason": "cspec_resolution_binding_mismatch",
+                                "detail": "a no_applicable_spec receipt requires cspec_lookup_status=no_released_spec",
+                            }
+                        ],
+                        "variant_context": variant_context,
+                        "rule_context": rule_context,
+                        "evidence": evidence,
+                    },
+                    response_mode,
+                )
+        else:
+            if specification is not None:
+                if specification["id"] != resolution_response.get(
+                    "spec_id"
+                ) or specification["version"] != resolution_response.get("version"):
+                    return _acmg_finish(
+                        {
+                            "classification_status": "needs_review",
+                            "classification": None,
+                            "review_reasons": [
+                                {
+                                    "reason": "cspec_resolution_binding_mismatch",
+                                    "detail": "specification id/version does not match the resolution snapshot",
+                                }
+                            ],
+                            "variant_context": variant_context,
+                            "rule_context": rule_context,
+                            "evidence": evidence,
+                        },
+                        response_mode,
+                    )
+            runtime_result = execute_resolution_snapshot(
+                snapshot, evidence, combination_method
+            )
+            runtime_result.update(
+                {
+                    "variant_context": variant_context,
+                    "rule_context": rule_context,
+                    "evidence": evidence,
+                }
+            )
+            return _acmg_finish(runtime_result, response_mode)
+
     met_records = [seen[c] for c in _ACMG_CRITERIA if seen[c]["status"] == "met"]
     ba1 = next((m for m in met_records if m["criterion"] == "BA1"), None)
     scored = [
@@ -1552,7 +1650,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
             "Provisional point breakdown is retained for the reviewer but "
             "is not a classification."
         )
-        return _acmg_envelope(base)
+        return _acmg_finish(base, response_mode)
 
     if ba1 is not None:
         base.update(
@@ -1561,7 +1659,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
             total_score=None,
             ba1_standalone=True,
         )
-        return _acmg_envelope(base)
+        return _acmg_finish(base, response_mode)
 
     base.update(
         classification_status="computed",
@@ -1569,7 +1667,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
         total_score=_acmg_num(total),
         ba1_standalone=False,
     )
-    return _acmg_envelope(base)
+    return _acmg_finish(base, response_mode)
 
 
 _DISPATCH: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
