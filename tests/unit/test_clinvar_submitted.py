@@ -107,6 +107,19 @@ XML_EMPTY = b"""<?xml version="1.0" encoding="UTF-8" ?>
 """
 
 
+def _versioned_xml(version="18", accession="VCV000995609"):
+    version_attr = f' Version="{version}"' if version is not None else ""
+    return (
+        '<?xml version="1.0" encoding="UTF-8" ?>'
+        "<ClinVarResult-Set><VariationArchive "
+        f'VariationID="995609" Accession="{accession}"{version_attr}>'
+        "<ClassifiedRecord><Classifications><GermlineClassification>"
+        "<Description>Pathogenic</Description>"
+        "</GermlineClassification></Classifications>"
+        "</ClassifiedRecord></VariationArchive></ClinVarResult-Set>"
+    ).encode()
+
+
 class _FakeResponse:
     def __init__(self, content, status_code=200):
         self.content = content
@@ -129,6 +142,9 @@ def _make_tool():
         ("vcv13961", "VCV000013961"),
         ("VCV13961", "VCV000013961"),
         ("  13961  ", "VCV000013961"),
+        ("VCV000995609.18", "VCV000995609.18"),
+        ("vcv995609.18", "VCV000995609.18"),
+        ("VCV13961.2", "VCV000013961.2"),
     ],
 )
 def test_normalize_variant_id_valid(raw, expected):
@@ -198,6 +214,84 @@ def test_run_normalizes_bare_numeric_id():
     # Verify the normalized id was passed in the request params.
     _, kwargs = mock_get.call_args
     assert kwargs["params"]["id"] == "VCV000013961"
+
+
+def test_run_versioned_vcv_preserves_request_and_checks_response():
+    tool = _make_tool()
+    with patch(
+        "tooluniverse.clinvar_submitted_tool.requests.get",
+        return_value=_FakeResponse(_versioned_xml()),
+    ) as mock_get:
+        result = tool.run({"variant_id": "VCV000995609.18"})
+
+    assert result["status"] == "success"
+    assert mock_get.call_args.kwargs["params"]["id"] == "VCV000995609.18"
+    assert result["metadata"]["queried_id"] == "VCV000995609.18"
+    assert result["data"]["vcv_accession"] == "VCV000995609"
+
+
+def test_run_unversioned_vcv_continues_latest_record_path():
+    tool = _make_tool()
+    with patch(
+        "tooluniverse.clinvar_submitted_tool.requests.get",
+        return_value=_FakeResponse(_versioned_xml()),
+    ) as mock_get:
+        result = tool.run({"variant_id": "VCV000995609"})
+
+    assert result["status"] == "success"
+    assert mock_get.call_args.kwargs["params"]["id"] == "VCV000995609"
+
+
+def test_run_versioned_vcv_rejects_version_mismatch_without_fallback():
+    tool = _make_tool()
+    with patch(
+        "tooluniverse.clinvar_submitted_tool.requests.get",
+        return_value=_FakeResponse(_versioned_xml(version="17")),
+    ) as mock_get:
+        result = tool.run({"variant_id": "VCV000995609.18"})
+
+    assert result["status"] == "error"
+    assert "18" in result["error"] and "17" in result["error"]
+    assert mock_get.call_count == 1
+
+
+def test_run_versioned_vcv_rejects_missing_response_version():
+    tool = _make_tool()
+    with patch(
+        "tooluniverse.clinvar_submitted_tool.requests.get",
+        return_value=_FakeResponse(_versioned_xml(version=None)),
+    ) as mock_get:
+        result = tool.run({"variant_id": "VCV000995609.18"})
+
+    assert result["status"] == "error"
+    assert "Version" in result["error"] or "version" in result["error"]
+    assert mock_get.call_count == 1
+
+
+def test_run_versioned_vcv_rejects_accession_mismatch_without_fallback():
+    tool = _make_tool()
+    with patch(
+        "tooluniverse.clinvar_submitted_tool.requests.get",
+        return_value=_FakeResponse(_versioned_xml(accession="VCV000000001")),
+    ) as mock_get:
+        result = tool.run({"variant_id": "VCV000995609.18"})
+
+    assert result["status"] == "error"
+    assert "VCV000995609" in result["error"]
+    assert mock_get.call_count == 1
+
+
+def test_run_empty_xml_is_an_explicit_error_without_fallback():
+    tool = _make_tool()
+    with patch(
+        "tooluniverse.clinvar_submitted_tool.requests.get",
+        return_value=_FakeResponse(b""),
+    ) as mock_get:
+        result = tool.run({"variant_id": "VCV000995609.18"})
+
+    assert result["status"] == "error"
+    assert "empty" in result["error"].lower()
+    assert mock_get.call_count == 1
 
 
 def test_run_handles_no_assertions():

@@ -21,7 +21,7 @@ def ClinVar_get_submitted_records(
     Parameters
     ----------
     variant_id : str
-        ClinVar variant identifier. Accepts a VCV accession (e.g. 'VCV000013961') OR ...
+        ClinVar variant identifier. Accepts a VCV accession (e.g. 'VCV000013961'), a ...
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False
