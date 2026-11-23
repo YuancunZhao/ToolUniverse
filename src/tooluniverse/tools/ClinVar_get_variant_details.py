@@ -4,16 +4,14 @@ ClinVar_get_variant_details
 Get variant summary information from ClinVar by variant ID. Returns accession, title, genes, clin...
 """
 
-from collections.abc import Callable
-from typing import Any, Optional
-
+from typing import Any, Optional, Callable
 from ._shared_client import get_shared_client
 
 
 def ClinVar_get_variant_details(
     variant_id: str,
     *,
-    stream_callback: Callable[[str], None] | None = None,
+    stream_callback: Optional[Callable[[str], None]] = None,
     use_cache: bool = False,
     validate: bool = True,
 ) -> dict[str, Any]:

@@ -4,17 +4,15 @@ SpliceAI_get_max_delta
 Get simplified maximum SpliceAI delta score and pathogenicity interpretation for a variant. Retur...
 """
 
-from collections.abc import Callable
-from typing import Any, Optional
-
+from typing import Any, Optional, Callable
 from ._shared_client import get_shared_client
 
 
 def SpliceAI_get_max_delta(
     variant: str,
-    genome: str | None = "38",
+    genome: Optional[str] = "38",
     *,
-    stream_callback: Callable[[str], None] | None = None,
+    stream_callback: Optional[Callable[[str], None]] = None,
     use_cache: bool = False,
     validate: bool = True,
 ) -> dict[str, Any]:

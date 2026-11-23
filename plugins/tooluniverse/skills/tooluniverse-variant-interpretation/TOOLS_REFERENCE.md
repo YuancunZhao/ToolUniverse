@@ -6,17 +6,15 @@
 
 | Tool | Purpose | Key Parameters |
 |------|---------|----------------|
-| `MyVariant_query_variants` | Query variant annotations | `query`, `fields`, `size`, `assembly` |
+| `MyVariant_query_variants` | Query variant annotations | `query`, `fields` |
 
 **Example - Query variant**:
 ```python
 result = tu.tools.MyVariant_query_variants(
-    query="rs113488022",  # rsID; coordinates default to hg19, pass assembly="hg38" for GRCh38
-    fields="clinvar,gnomad_genome,cadd,dbnsfp"
+    query="chr17:g.7674220C>T",
+    fields="clinvar,gnomad,cadd,dbnsfp"
 )
-# Returns: matching records in data.hits, each with whichever of these annotation fields exist for it
-# Note: HGVS strings (chr7:g.140453136A>G) currently return no hits via this search
-# endpoint even though the variant exists upstream - search by rsID instead
+# Returns: ClinVar, gnomAD, CADD, dbNSFP predictions
 ```
 
 **Key Fields**:
@@ -33,26 +31,27 @@ result = tu.tools.MyVariant_query_variants(
 
 | Tool | Purpose | Key Parameters |
 |------|---------|----------------|
-| `ClinVar_search_variants` | Search by gene, condition, variant ID, or variant name (HGVS/protein change; pair with `gene`) | `gene`, `variant_name`, `variant_id`, `condition` |
-| `ClinVar_get_variant_details` | Get by VCV ID | `variation_id` |
+| `ClinVar_search_variants` | Search by variant | `variant_name`, `gene` |
+| `ClinVar_get_variant_details` | Get by numeric Variation ID (digits only, e.g. `'13961'`; VCV-prefixed strings are rejected) | `variant_id` |
 
 **Example - Search ClinVar**:
 ```python
 result = tu.tools.ClinVar_search_variants(
-    gene="BRCA1",
-    variant_name="c.5266dupC"
+    variant_name="NM_007294.4:c.5266dupC"
 )
-# Returns: matching variant IDs and titles (data.variants[]), e.g. 17677 for NM_007294.4(BRCA1):c.5266dup
+# Returns: variant IDs, title, genes, classification, review status
 ```
 
-**Classification Interpretation**:
+**Classification Interpretation** (per NCBI's official review-status
+definitions — <https://www.ncbi.nlm.nih.gov/clinvar/docs/review_status/>):
 | ClinVar Status | Stars | Meaning |
 |----------------|-------|---------|
-| Expert panel | ★★★★ | Highest confidence |
 | Practice guideline | ★★★★ | Clinical standard |
-| Multiple submitters, criteria | ★★★ | Well-supported |
-| Single submitter, criteria | ★★ | Limited evidence |
-| Single submitter, no criteria | ★ | Minimal support |
+| Reviewed by expert panel | ★★★ | Expert-panel reviewed |
+| Multiple submitters, criteria provided, no conflicts | ★★ | Well-supported |
+| Single submitter, criteria provided | ★ | Limited evidence |
+| Conflicting classifications, criteria provided | ★ | Conflicting |
+| No assertion criteria provided | No stars (0) | Assertion without provided criteria |
 
 ---
 
@@ -93,23 +92,19 @@ result = tu.tools.VariantValidator_validate_variant(
 
 | Tool | Purpose | Key Parameters |
 |------|---------|----------------|
-| `gnomad_search_variants` | Find variant IDs by rsID or free text (IDs only, no frequencies) | `query`, `dataset` |
-| `gnomad_get_variant` | Get allele frequencies for one variant ID | `variant_id`, `dataset` |
+| `gnomad_search_variants` | Get allele frequencies | `query`, `dataset` |
 
 **Example - Query gnomAD**:
 ```python
-ids = tu.tools.gnomad_search_variants(query="rs28934578", dataset="gnomad_r4")
-# Returns: data.variant_search[] of {"variant_id": "17-7675088-C-T", ...} only
-result = tu.tools.gnomad_get_variant(variant_id="17-7674220-C-T", dataset="gnomad_r4")
-# Returns: data.variant with allele frequencies and counts
+result = tu.tools.gnomad_search_variants(
+    query="17-7674220-C-T"
+)
+# Returns: AF, ancestry-specific AFs, AC, AN, homozygotes
 ```
 
-**ACMG Frequency Thresholds**:
-| Frequency | Code | Application |
-|-----------|------|-------------|
-| >5% | BA1 | Benign (stand-alone) |
-| >1% | BS1 | Strong benign |
-| Absent | PM2 | Supporting pathogenic |
+**Frequency reading** (raw facts only): record overall and
+ancestry-specific AF, coverage, and homozygote counts. BA1/BS1/PM2
+assignment uses disease-aware thresholds in the unified ACMG skill.
 
 **Ancestry-Specific Populations**:
 | Code | Population |
@@ -142,13 +137,13 @@ result = tu.tools.ClinGen_search_gene_validity(gene="BRCA1")
 ```
 
 **Validity Classification Interpretation**:
-| Classification | ACMG Impact | Usage |
-|----------------|-------------|-------|
-| **Definitive** | Supports PS4, PP4 | Strong gene-disease evidence |
-| **Strong** | Supports PP4 | Good evidence for classification |
-| **Moderate** | Supports PP4 (weak) | Use with caution |
-| **Limited** | Do not apply PP4 | Insufficient evidence |
-| **Disputed/Refuted** | Contra-evidence | Gene likely NOT causative |
+| Classification | Meaning |
+|----------------|---------|
+| **Definitive** | Strong gene-disease evidence |
+| **Strong** | Good evidence |
+| **Moderate** | Use with caution |
+| **Limited** | Insufficient evidence |
+| **Disputed/Refuted** | Contra-evidence; gene likely NOT causative |
 
 ### Dosage Sensitivity
 
@@ -166,7 +161,7 @@ result = tu.tools.ClinGen_search_dosage_sensitivity(gene="MECP2")
 **Dosage Score Interpretation** (for CNVs):
 | Score | Meaning | Usage |
 |-------|---------|-------|
-| **3** | Sufficient evidence | HI/TS established - PVS1 for LOF CNVs |
+| **3** | Sufficient evidence | HI/TS established |
 | **2** | Emerging evidence | Some support |
 | **1** | Little evidence | Minimal support |
 | **0/40** | No evidence / Dosage unlikely | Unknown or unlikely dosage effect |
@@ -180,9 +175,9 @@ result = tu.tools.ClinGen_search_dosage_sensitivity(gene="MECP2")
 | `ClinGen_get_actionability_pediatric` | Pediatric actionability | `gene` (optional) |
 
 **Why ClinGen is Critical**:
-- Required for **PP4** (phenotype specificity)
+- Phenotype context collected for the unified assessment
 - Establishes gene-disease validity before classification
-- Dosage scores critical for **PVS1** in CNV interpretation
+- Dosage scores are LoF-mechanism context (CNV interpretation has its own workflow)
 - Actionability informs return of incidental findings
 
 ---
@@ -223,13 +218,17 @@ quick = tu.tools.SpliceAI_get_max_delta(
 | DS_DG | Donor Gain (creates new donor) |
 | DS_DL | Donor Loss (disrupts existing) |
 
-**Score Interpretation for ACMG**:
-| Max Delta Score | Interpretation | ACMG Support |
-|-----------------|----------------|--------------|
-| ≥0.8 | High splice impact | PP3 (strong) |
-| 0.5-0.8 | Moderate impact | PP3 (supporting) |
-| 0.2-0.5 | Low impact | PP3 (weak) |
-| <0.2 | Likely no impact | BP7 (if synonymous) |
+**Raw Score Interpretation**:
+| Max Delta Score | Interpretation |
+|-----------------|----------------|
+| ≥0.8 | High splice impact |
+| 0.5-0.8 | Moderate impact |
+| 0.2-0.5 | Low impact |
+| <0.2 | Likely no impact |
+
+(Code assignment follows the calibrated splicing rules in the unified
+ACMG skill's `SVI_REFERENCE.md` -- this section deliberately does not
+restate the thresholds.)
 
 **When to Use**:
 - Intronic variants within ±50bp of splice sites
@@ -261,13 +260,16 @@ result = tu.tools.CADD_get_variant_score(
 # Returns: phred_score, raw_score, interpretation
 ```
 
-**CADD PHRED Score Interpretation**:
-| Score | Meaning | ACMG Support |
-|-------|---------|--------------|
-| ≥30 | Top 0.1% deleterious | PP3 (strong) |
-| ≥20 | Top 1% deleterious | PP3 (supporting) |
-| 15-20 | Uncertain | Neutral |
-| <15 | Likely benign | BP4 (supporting) |
+**CADD PHRED Score Interpretation** (raw score context):
+| Score | Meaning |
+|-------|---------|
+| ≥30 | Top 0.1% deleterious |
+| ≥20 | Top 1% deleterious |
+| 15-20 | Uncertain |
+| <15 | Likely benign |
+
+(PP3/BP4 assignment uses the calibrated CADD intervals in the unified ACMG
+skill's SVI_REFERENCE.md, not these descriptive bands.)
 
 ---
 
@@ -289,12 +291,13 @@ result = tu.tools.AlphaMissense_get_variant_score(
 # Returns: pathogenicity_score, classification
 ```
 
-**AlphaMissense Thresholds** (from Cheng et al., Science 2023):
-| Score | Classification | ACMG Support |
-|-------|----------------|--------------|
-| >0.564 | Pathogenic | PP3 (strong) |
-| 0.34-0.564 | Ambiguous | Neutral |
-| <0.34 | Benign | BP4 (strong) |
+**AlphaMissense Thresholds** (from Cheng et al., Science 2023; the
+Classification column is the provider's own label, reported as-is):
+| Score | Classification |
+|-------|----------------|
+| >0.564 | Pathogenic |
+| 0.34-0.564 | Ambiguous |
+| <0.34 | Benign |
 
 **Why Use AlphaMissense**:
 - ~90% accuracy on ClinVar pathogenic variants
@@ -337,16 +340,16 @@ result = tu.tools.ESM_score_variant_sae_batch(
 # Forge cost: 20 calls (1 ref + 19 mut), not 38 (2 per variant)
 ```
 
-**Mapping SAE categories → ACMG support**:
-| SAE category lost | Mechanistic claim | ACMG line |
-|---|---|---|
-| `catalytic` | Active-site disruption | PS3 (functional) candidate; supports PP3 |
-| `ligand-binding` | Substrate/cofactor binding loss | Supports PP3 |
-| `ptm` | Post-translational modification site | Supports PP3 |
-| `domain` / `motif` | Domain integrity loss | Supports PP3 |
-| `structural-stability` | Disulfide / coiled-coil disruption | Supports PP3 |
-| `transmembrane` / `signal-peptide` | Targeting / membrane integration | Supports PP3 |
-| (no interpretable change) | No mechanistic signal | Do not strengthen PP3 above the predictor score alone |
+**SAE categories → predicted mechanistic change** (raw material):
+| SAE category lost | Predicted mechanistic change |
+|---|---|
+| `catalytic` | Active-site disruption |
+| `ligand-binding` | Substrate/cofactor binding loss |
+| `ptm` | Post-translational modification site |
+| `domain` / `motif` | Domain integrity loss |
+| `structural-stability` | Disulfide / coiled-coil disruption |
+| `transmembrane` / `signal-peptide` | Targeting / membrane integration |
+| (no interpretable change) | Recorded as an observation; no mechanistic signal |
 
 **Requires**: `ESM_API_KEY` (free non-commercial token at https://forge.evolutionaryscale.ai) and `pip install 'esm @ git+https://github.com/evolutionaryscale/esm@ee891c52'` (PyPI esm 3.2.x lacks SAEConfig). Outputs governed by EvolutionaryScale Cambrian Inference License — non-commercial use only.
 
@@ -378,11 +381,11 @@ result = tu.tools.EVE_get_variant_score(
 # Returns: eve_score, classification, gene, polyphen/sift from VEP
 ```
 
-**EVE Score Interpretation**:
-| Score | Classification | ACMG Support |
-|-------|----------------|--------------|
-| >0.5 | Likely pathogenic | PP3 |
-| ≤0.5 | Likely benign | BP4 |
+**EVE Score Interpretation** (provider labels, raw context):
+| Score | Classification |
+|-------|----------------|
+| >0.5 | Likely pathogenic |
+| ≤0.5 | Likely benign |
 
 **Note**: EVE covers ~3,000 disease-related genes. Use `EVE_get_gene_info` to check coverage.
 
@@ -390,72 +393,12 @@ result = tu.tools.EVE_get_variant_score(
 
 ### Integrating Prediction Tools
 
-**Best Practice for VUS Classification**:
-
-```python
-def get_multi_predictor_evidence(tu, variant_info):
-    """
-    Combine multiple predictors for robust PP3/BP4 assignment.
-    """
-    evidence = []
-    
-    # 1. CADD (all variants)
-    cadd = tu.tools.CADD_get_variant_score(
-        chrom=variant_info['chrom'],
-        pos=variant_info['pos'],
-        ref=variant_info['ref'],
-        alt=variant_info['alt']
-    )
-    if cadd.get('status') == 'success':
-        score = cadd['data']['phred_score']
-        evidence.append({
-            'tool': 'CADD',
-            'score': score,
-            'damaging': score >= 20
-        })
-    
-    # 2. AlphaMissense (missense only)
-    if variant_info.get('uniprot_id') and variant_info.get('aa_change'):
-        am = tu.tools.AlphaMissense_get_variant_score(
-            uniprot_id=variant_info['uniprot_id'],
-            variant=variant_info['aa_change']
-        )
-        if am.get('status') == 'success' and am.get('data'):
-            evidence.append({
-                'tool': 'AlphaMissense',
-                'score': am['data'].get('pathogenicity_score'),
-                'classification': am['data'].get('classification'),
-                'damaging': am['data'].get('classification') == 'pathogenic'
-            })
-    
-    # 3. EVE (via VEP)
-    eve = tu.tools.EVE_get_variant_score(
-        chrom=variant_info['chrom'],
-        pos=variant_info['pos'],
-        ref=variant_info['ref'],
-        alt=variant_info['alt']
-    )
-    if eve.get('status') == 'success':
-        eve_scores = eve['data'].get('eve_scores', [])
-        if eve_scores:
-            evidence.append({
-                'tool': 'EVE',
-                'score': eve_scores[0].get('eve_score'),
-                'damaging': eve_scores[0].get('eve_score', 0) > 0.5
-            })
-    
-    # Consensus
-    damaging = sum(1 for e in evidence if e.get('damaging'))
-    benign = sum(1 for e in evidence if not e.get('damaging'))
-    
-    return {
-        'predictions': evidence,
-        'damaging_count': damaging,
-        'benign_count': benign,
-        'acmg_pp3': damaging >= 2 and benign == 0,
-        'acmg_bp4': benign >= 2 and damaging == 0
-    }
-```
+PP3/BP4 are NOT assigned here. Collect raw predictions with the examples in
+`CODE_PATTERNS.md` (Phase 3: Computational Predictions) and assign
+codes/strengths in the unified ACMG skill
+(`tooluniverse-acmg-variant-classification`), whose `SVI_REFERENCE.md`
+holds the calibrated single-tool thresholds. Predictor agreement is
+context, never code assignment.
 
 ---
 
@@ -487,12 +430,11 @@ gene_muts = tu.tools.COSMIC_get_mutations_by_gene(
 # Returns: All mutations with cancer type distribution
 ```
 
-**COSMIC Evidence for ACMG**:
-| Finding | ACMG Code | Application |
-|---------|-----------|-------------|
-| Recurrent somatic hotspot | PS3 | Functional evidence |
-| Frequent in COSMIC (>100) | PM1 | Hotspot/functional domain |
-| Rare in COSMIC | - | Consider other evidence |
+**COSMIC raw observations**: record recurrence counts, mutation
+distribution across cancer types, and hotspot status exactly as returned.
+Somatic-recurrence material (hotspot status, counts) is context the
+unified ACMG skill evaluates -- no ACMG code mapping is applied at
+collection time.
 
 ### OMIM - Mendelian Disease Context
 
@@ -572,12 +514,10 @@ vda = tu.tools.DisGeNET_get_vda(
 )
 ```
 
-**DisGeNET Score for ACMG**:
-| Score | Strength | ACMG Code |
-|-------|----------|-----------|
-| >0.7 | Strong gene-disease | PP4 (phenotype specific) |
-| 0.4-0.7 | Moderate evidence | Supporting |
-| <0.4 | Weak/Literature only | Insufficient |
+**DisGeNET association score**: the returned score is a gene-disease
+association strength from DisGeNET's sources, reported as-is with its
+source attribution. Phenotype-specificity assessment (PP4) happens in the
+unified ACMG skill; no strength mapping is applied here.
 
 ---
 
@@ -587,23 +527,24 @@ vda = tu.tools.DisGeNET_get_vda(
 
 | Tool | Purpose | Key Parameters |
 |------|---------|----------------|
-| `ChIPAtlas_enrichment_analysis` | TF binding enrichment (returns the ChIP-Atlas submission URL/parameters, not results) | `gene_list`, `genome`, `antigen_class`, `cell_type_class` |
-| `ChIPAtlas_get_peak_data` | ChIP-seq peak file URL for one experiment | `experiment_id`, `genome`, `format`, `threshold` |
-| `ChIPAtlas_search_datasets` | Find experiments | `antigen`, `cell_type`, `genome` |
+| `ChIPAtlas_enrichment_analysis` | TF binding enrichment | `genome`, `antigen`, `cell_type_class`, `gene_list` |
+| `ChIPAtlas_get_peak_data` | ChIP-seq peaks | `experiment_id` (SRX/DRX/ERX), `format` |
+| `ChIPAtlas_search_datasets` | Find experiments | `antigen`, `cell_type` |
 
 **Example - Check TF binding at variant**:
 ```python
-# Set up TF-binding enrichment near a gene (returns the ChIP-Atlas submission URL/parameters)
+# Get TF binding enrichment for a gene set
 tf_binding = tu.tools.ChIPAtlas_enrichment_analysis(
-    gene_list="BRCA1",
-    genome="hg38"
+    gene_list=["BRCA1"],
+    cell_type_class="Blood"
 )
+# Returns: TFs with binding peaks near the genes
 
-# Get peaks: find experiment IDs first, then get a peak-file download URL
-datasets = tu.tools.ChIPAtlas_search_datasets(operation="search_datasets", antigen="CTCF", genome="hg38")
-experiment_id = datasets['data']['results'][0]['experiment_ids'][0]
-peaks = tu.tools.ChIPAtlas_get_peak_data(experiment_id=experiment_id, genome="hg38", format="bed")
-# Returns: URL of the BED file for that experiment
+# Get peaks for a specific ChIP experiment (SRX accession)
+peaks = tu.tools.ChIPAtlas_get_peak_data(
+    experiment_id="SRX080331",
+    format="bed"
+)
 ```
 
 **Use for**: Non-coding variants that may disrupt TF binding sites
@@ -612,13 +553,21 @@ peaks = tu.tools.ChIPAtlas_get_peak_data(experiment_id=experiment_id, genome="hg
 
 | Tool | Purpose | Key Parameters |
 |------|---------|----------------|
-| `ENCODE_search_experiments` | Find regulatory data | `assay_title`, `target`, `organism`, `limit` (no tissue/biosample filter) |
+| `ENCODE_search_experiments` | Find regulatory data | `assay_title`, `target`, `organism` |
 | `ENCODE_get_experiment` | Experiment details | `accession` |
 | `ENCODE_get_biosample` | Sample annotations | `accession` |
 
 ### Sequence Deep-Learning Variant-Effect Predictors
 
-Predict the functional impact of a non-coding (and, for Evo 2, any) variant directly from sequence — the mechanistic evidence (PS3_supporting / PP3) that SIFT/PolyPhen/AlphaMissense cannot give for non-coding loci. Outputs are Δ (alt − ref) effect sizes, not calibrated probabilities, except AlphaGenome Atlas's AVI_SCORE (see below).
+Predict the functional impact of a non-coding (and, for Evo 2, any)
+variant directly from sequence -- what amino-acid predictors cannot give
+for non-coding loci. Outputs are Δ (alt − ref) effect sizes, not
+calibrated probabilities; AlphaGenome Atlas's AVI_SCORE differs in form
+(a precomputed unified impact score rather than a per-track Δ, see the
+table below) but is likewise not a clinically calibrated pathogenicity
+probability. These are prediction magnitudes only and cannot decide an
+evidence code at collection time; whether they support or oppose
+pathogenicity is assessed in the unified ACMG skill.
 
 | Tool | Predicts | Access |
 |------|----------|--------|
@@ -636,11 +585,9 @@ Predict the functional impact of a non-coding (and, for Evo 2, any) variant dire
 # Search for regulatory data near variant
 experiments = tu.tools.ENCODE_search_experiments(
     assay_title="ATAC-seq",
-    organism="Homo sapiens",
-    limit=20
+    target="FBN1"
 )
-# Returns: Open chromatin experiments (there is no tissue filter: pick heart etc. from the
-# returned biosample fields, or find biosamples first with ENCODE_search_biosamples)
+# Returns: Open chromatin experiments
 ```
 
 **Key ENCODE Assays**:
@@ -659,17 +606,16 @@ experiments = tu.tools.ENCODE_search_experiments(
 
 | Tool | Purpose | Key Parameters |
 |------|---------|----------------|
-| `CELLxGENE_get_expression_data` | Cell-type expression (AnnData; needs the cellxgene_census package) | `var_value_filter`, `obs_value_filter` |
-| `CELLxGENE_get_cell_metadata` | Cell annotations | `obs_value_filter` (required), `column_names` |
+| `CELLxGENE_get_expression_data` | Cell-type expression | `var_value_filter` (expression string) |
+| `CELLxGENE_get_cell_metadata` | Cell annotations | `gene` |
 
 **Example - Validate tissue expression**:
 ```python
 # Get expression in disease-relevant tissue
 expression = tu.tools.CELLxGENE_get_expression_data(
-    var_value_filter='feature_name == "FBN1"',
-    obs_value_filter='tissue_general == "heart"'
+    var_value_filter="feature_name == 'FBN1'"
 )
-# Returns: expression data with per-cell metadata (cell type, tissue, disease, ...)
+# Returns: Expression per cell type (cardiomyocytes, fibroblasts, etc.)
 ```
 
 **Why use it**: Confirms gene is expressed in phenotype-relevant cells
@@ -682,17 +628,16 @@ expression = tu.tools.CELLxGENE_get_expression_data(
 
 | Tool | Purpose | Key Parameters |
 |------|---------|----------------|
-| `EuropePMC_search_articles` | Search preprints (bioRxiv/medRxiv) by adding `AND SRC:PPR` to the query | `query`, `limit` |
+| `EuropePMC_search_articles` | Search articles and preprints | `query`, `limit` |
 | `BioRxiv_get_preprint` | Get preprint by DOI | `doi` |
 
 **Example - Search preprints** (bioRxiv/medRxiv don't have search APIs, use EuropePMC):
 ```python
 # Search for recent findings
 preprints = tu.tools.EuropePMC_search_articles(
-    query="BRCA1 variant functional AND SRC:PPR",  # SRC:PPR = preprints only
+    query="BRCA1 variant functional",
     limit=10
 )
-# Note: a separate source="PPR" argument is silently ignored and returns peer-reviewed PubMed records
 ```
 
 **⚠️ Important**: Always flag preprints as NOT peer-reviewed
@@ -788,15 +733,17 @@ result = tu.tools.OMIM_search(query="BRCA1")
 
 | Tool | Purpose | Key Parameters |
 |------|---------|----------------|
-| `PDBeSIFTS_get_best_structures` | Find structures for a UniProt accession (best coverage/resolution first) | `uniprot_accession`, `limit` |
-| `RCSBData_get_entry` | PDB entry metadata (method, resolution, dates) | `pdb_id` |
+| `PDBeSIFTS_get_best_structures` | List structures for a UniProt | `uniprot_accession` |
+| `RCSBData_get_entry` | Entry metadata | `pdb_id` |
 
 **Example - Get structure**:
 ```python
-# Find PDB structures for TP53
-hits = tu.tools.PDBeSIFTS_get_best_structures(uniprot_accession="P04637", limit=5)
-if hits['data']['structures']:
-    structure = tu.tools.RCSBData_get_entry(pdb_id=hits['data']['structures'][0]['pdb_id'])
+# List experimental structures for TP53 (ranked by coverage/resolution)
+hits = tu.tools.PDBeSIFTS_get_best_structures(
+    uniprot_accession="P04637"
+)
+# Returns: PDB ids + chains + resolution; RCSBData_get_entry(pdb_id=...)
+# retrieves entry-level metadata when needed
 ```
 
 ### AlphaFold - Predicted Structures
@@ -882,20 +829,20 @@ result = tu.tools.PubMed_search_articles(
 ### Example 1: Complete Variant Annotation
 
 ```python
-def annotate_variant(tu, variant_hgvs, gene, rsid, gnomad_variant_id):
+def annotate_variant(tu, variant_hgvs, gene):
     """Complete variant annotation workflow."""
     
     # Phase 1: Get aggregated annotations
     annotations = tu.tools.MyVariant_query_variants(
-        query=rsid,  # rsID works; HGVS strings return no hits via this search endpoint
-        fields="clinvar,gnomad_genome,cadd,dbnsfp"
+        query=variant_hgvs,
+        fields="clinvar,gnomad,cadd,dbnsfp"
     )
     
     # Phase 2: ClinVar detail
-    clinvar = tu.tools.ClinVar_search_variants(gene=gene, variant_name=variant_hgvs)
+    clinvar = tu.tools.ClinVar_search_variants(variant_name=variant_hgvs)
     
-    # Phase 3: Population frequency (gnomad_variant_id like "17-7674220-C-T")
-    gnomad = tu.tools.gnomad_get_variant(variant_id=gnomad_variant_id, dataset="gnomad_r4")
+    # Phase 3: Population frequency
+    gnomad = tu.tools.gnomad_search_variants(query=variant_hgvs)
     
     # Phase 4: Gene context
     omim = tu.tools.OMIM_search(query=gene)
@@ -915,108 +862,42 @@ def annotate_variant(tu, variant_hgvs, gene, rsid, gnomad_variant_id):
     }
 ```
 
-### Example 2: Structural Analysis for VUS
+### Example 2: Structural Context for VUS
 
 ```python
-def structural_analysis_for_vus(tu, gene, uniprot_id, residue_position):
-    """Structural analysis for VUS missense variants."""
-    
-    # Try PDB first
-    pdb_structures = tu.tools.PDBeSIFTS_get_best_structures(uniprot_accession=uniprot_id, limit=50)['data']['structures']
-    
-    if pdb_structures:
-        # Use best resolution experimental structure
-        best_pdb = sorted(pdb_structures, key=lambda x: x.get('resolution') or 10)[0]
-        structure = tu.tools.RCSBData_get_entry(pdb_id=best_pdb['pdb_id'])
-        structure_source = f"PDB {best_pdb['pdb_id']}"
-    else:
-        # Fallback to AlphaFold
-        structure = tu.tools.alphafold_get_prediction(accession=uniprot_id)
-        structure_source = "AlphaFold DB"
-    
-    # Get domain information
+def structural_context_for_vus(tu, uniprot_id):
+    """Collect structural context for a VUS missense variant.
+
+    Raw material collection only -- the unified ACMG skill decides how the
+    material feeds PP3/BP4 and other criteria.
+    """
+    # Experimental structures covering the protein (ranked, with resolution)
+    structures = tu.tools.PDBeSIFTS_get_best_structures(
+        uniprot_accession=uniprot_id
+    )
+
+    # AlphaFold DB prediction (per-residue pLDDT for position confidence)
+    prediction = tu.tools.alphafold_get_prediction(accession=uniprot_id)
+
+    # Domain architecture and annotated functional sites
     domains = tu.tools.InterPro_get_protein_domains(protein_id=uniprot_id)
-    
-    # Get functional sites
-    functions = tu.tools.UniProt_get_function_by_accession(accession=uniprot_id)
-    
-    # Analyze residue context
-    analysis = {
-        'structure_source': structure_source,
-        'domains': identify_domain(domains, residue_position),
-        'functional_sites': find_nearby_sites(functions, residue_position),
-        'pm1_applicable': assess_pm1(domains, functions, residue_position)
+    function = tu.tools.UniProt_get_function_by_accession(accession=uniprot_id)
+
+    return {
+        'structures': structures,
+        'alphafold': prediction,
+        'domains': domains,
+        'function': function,
     }
-    
-    return analysis
 ```
 
 ### Example 3: ACMG Classification
 
-```python
-def calculate_acmg_classification(evidence_codes):
-    """Calculate ACMG classification from evidence codes."""
-    
-    # Count evidence
-    pathogenic = {
-        'very_strong': [],
-        'strong': [],
-        'moderate': [],
-        'supporting': []
-    }
-    benign = {
-        'stand_alone': [],
-        'strong': [],
-        'supporting': []
-    }
-    
-    for code, strength in evidence_codes:
-        if code.startswith(('PVS', 'PS', 'PM', 'PP')):
-            # Pathogenic evidence
-            if strength == 'very_strong':
-                pathogenic['very_strong'].append(code)
-            elif strength == 'strong':
-                pathogenic['strong'].append(code)
-            elif strength == 'moderate':
-                pathogenic['moderate'].append(code)
-            else:
-                pathogenic['supporting'].append(code)
-        else:
-            # Benign evidence
-            if code == 'BA1':
-                benign['stand_alone'].append(code)
-            elif strength == 'strong':
-                benign['strong'].append(code)
-            else:
-                benign['supporting'].append(code)
-    
-    # Apply ACMG rules
-    if benign['stand_alone']:
-        return 'Benign'
-    
-    if len(benign['strong']) >= 2:
-        return 'Benign'
-    
-    vs = len(pathogenic['very_strong'])
-    s = len(pathogenic['strong'])
-    m = len(pathogenic['moderate'])
-    p = len(pathogenic['supporting'])
-    
-    if (vs >= 1 and (s >= 1 or m >= 1 or m >= 2 or p >= 2)) or \
-       (s >= 2) or \
-       (s >= 1 and m >= 3):
-        return 'Pathogenic'
-    
-    if (vs >= 1 and m >= 1) or \
-       (s >= 1 and m >= 1 or m >= 2) or \
-       (s >= 1 and p >= 2):
-        return 'Likely Pathogenic'
-    
-    if len(benign['strong']) >= 1 and len(benign['supporting']) >= 1:
-        return 'Likely Benign'
-    
-    return 'VUS'
-```
+Removed: this example reimplemented the 2015 combining table and returned a
+final classification. Classification is performed ONLY by the
+`ACMG_calculate_classification` calculator through the unified ACMG skill
+(`tooluniverse-acmg-variant-classification`); evidence evaluation guidance
+lives in its `SVI_REFERENCE.md`.
 
 ---
 
@@ -1048,81 +929,28 @@ def calculate_acmg_classification(evidence_codes):
 
 | Tool | Wrong | Correct |
 |------|-------|---------|
-| `MyVariant_query_variants` | `variant_id="rs123"` / `id="rs123"` | `query="rs123"` |
-| `ClinVar_search_variants` | `gene="BRCA1:c.123"` / `variant="..."` | `gene="BRCA1", variant_name="c.123A>G"` |
-| `gnomad_search_variants` | `variant="17-41245466-A-G"` | `query="rs123"` (IDs only); for frequencies use `gnomad_get_variant(variant_id="17-41245466-A-G")` |
-| `InterPro_get_protein_domains` | `accession="P04637"` | `protein_id="P04637"` |
-| `EuropePMC_search_articles` | `pageSize=10` | `limit=10` |
+| `MyVariant_query_variants` | `variant_id="rs123"` | `query="rs123"` |
+| `ClinVar_search_variants` | `variant="NM_007294.4:c.123A>G"` | `variant_name="NM_007294.4:c.123A>G"` |
+| `gnomad_search_variants` | `variant="c.123A>G"` | `query="17-41245466-A-G"` |
 | `alphafold_get_prediction` | `uniprot="P04637"` | `accession="P04637"` |
 
 ---
 
-## ACMG Code Quick Reference
+## ACMG Codes
 
-### Pathogenic Codes
-| Code | Strength | Trigger |
-|------|----------|---------|
-| PVS1 | Very Strong | Null in LOF gene |
-| PS1 | Strong | Same AA as pathogenic |
-| PS2 | Strong | De novo (confirmed) |
-| PS3 | Strong | Functional studies |
-| PS4 | Strong | Prevalence in affected |
-| PM1 | Moderate | Functional domain |
-| PM2 | Moderate | Absent from controls |
-| PM3 | Moderate | Trans with pathogenic |
-| PM4 | Moderate | Protein length change |
-| PM5 | Moderate | Novel at known position |
-| PM6 | Moderate | De novo (unconfirmed) |
-| PP1 | Supporting | Segregation |
-| PP2 | Supporting | Low missense rate gene |
-| PP3 | Supporting | Computational predictions |
-| PP4 | Supporting | Phenotype specific |
-| PP5 | Supporting | Reputable source |
-
-### Benign Codes
-| Code | Strength | Trigger |
-|------|----------|---------|
-| BA1 | Stand-alone | MAF >5% |
-| BS1 | Strong | High frequency |
-| BS2 | Strong | Homozygotes healthy |
-| BS3 | Strong | No functional effect |
-| BS4 | Strong | No segregation |
-| BP1 | Supporting | Missense in LOF gene |
-| BP2 | Supporting | Observed trans |
-| BP3 | Supporting | In-frame, no function |
-| BP4 | Supporting | Benign predictions |
-| BP5 | Supporting | Alternate explanation |
-| BP6 | Supporting | Reputable source |
-| BP7 | Supporting | Synonymous |
-
----
+The 28 ACMG/AMP codes, their applicability conditions, strengths, and
+disqualifications are maintained ONCE in the unified ACMG skill's
+`SVI_REFERENCE.md`. This file intentionally keeps no per-code trigger
+table.
 
 ## Quality Thresholds
 
-### Computational Predictions (Updated)
-| Predictor | Damaging | Uncertain | Benign |
-|-----------|----------|-----------|--------|
-| **AlphaMissense** | >0.564 | 0.34-0.564 | <0.34 |
-| **CADD PHRED** | ≥20 | 15-20 | <15 |
-| **EVE** | >0.5 | - | ≤0.5 |
-| SIFT | <0.05 | 0.05-0.15 | >0.15 |
-| PolyPhen-2 | >0.85 | 0.15-0.85 | <0.15 |
-| REVEL | >0.75 | 0.5-0.75 | <0.5 |
+### Computational Predictions
 
-**Recommended Order of Use**:
-1. AlphaMissense (highest accuracy for missense, ~90%)
-2. CADD (works for all variant types)
-3. EVE (unsupervised, complements AlphaMissense)
-4. SIFT/PolyPhen (legacy, for comparison)
-
-### Concordance for PP3/BP4
-| Predictors Agreeing | ACMG Application |
-|---------------------|------------------|
-| All damaging (≥3) | PP3 (supporting pathogenic) |
-| All benign (≥3) | BP4 (supporting benign) |
-| Mixed | Neither |
-
----
+Per-tool raw-score interpretation stays in each tool's section above; the
+calibrated PP3/BP4 thresholds are maintained once in the unified ACMG
+skill's `SVI_REFERENCE.md`. No concordance/vote table is maintained here:
+predictor agreement is context, never code assignment.
 
 ## Rate Limits
 
