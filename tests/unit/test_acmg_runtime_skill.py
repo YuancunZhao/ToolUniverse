@@ -28,6 +28,15 @@ def test_specialist_runs_resolve_evidence_validate_then_summary():
     )
 
 
+def test_resolver_method_and_scene_are_copied_not_guessed():
+    text = (SPECIALIST / "SKILL.md").read_text()
+    assert "combination_method` verbatim" in text
+    assert "do not guess inheritance or method values" in text
+    assert "gn019_point_v1" in text
+    assert "PS4\nwithout PM2" in text
+    assert "BA1/BS1/PM2 or variant exemptions" in text
+
+
 def test_frequency_skill_requires_explicit_genomic_id_and_assembly_binding():
     text = (SPECIALIST / "SKILL.md").read_text()
     assert "genomic_id" in text

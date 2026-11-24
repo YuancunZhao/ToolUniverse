@@ -4,6 +4,7 @@ import hashlib
 from typing import Any, Dict, List, Optional
 
 from .cspec_combination import COMBINATION_SOURCES, execute_combination_rules
+from .cspec_points import GN019_METHOD, execute_gn019_points
 from .cspec_runtime import _inheritance, _mondo, load_cspec_snapshot
 from .frequency_evidence import (
     evaluate_frequency_rule,
@@ -28,6 +29,7 @@ def _resolution_block(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     resolution = {
         "resolution_id": response["resolution_id"],
         "resolution_status": response["resolution_status"],
+        "combination_method": response.get("combination_method"),
         "spec_id": response.get("spec_id"),
         "version": response.get("version"),
         "rule_set_id": response.get("rule_set_id"),
@@ -157,8 +159,19 @@ def execute_resolution_snapshot(
         return _review(
             "cspec_applicability_unresolved", response["resolution_status"], spec_id
         )
-    if combination_method != "cspec_combination_v1":
+    verified_method = response.get("combination_method") or (
+        snapshot.get("public_material", {}).get("combination", {}).get("method")
+    )
+    if combination_method != verified_method:
         return _review("unsupported_combination_method", combination_method, spec_id)
+    if verified_method == GN019_METHOD and any(
+        "svi_points" in record for record in evidence
+    ):
+        return _review(
+            "svi_points_not_supported",
+            "GN019 official point values cannot be overridden by generic SVI points",
+            spec_id,
+        )
     scene_error = validate_resolution_scene(snapshot, variant_context)
     if scene_error:
         return _review("cspec_scene_binding_mismatch", scene_error, spec_id)
@@ -166,9 +179,15 @@ def execute_resolution_snapshot(
     if "classification_status" in frequency:
         return frequency
     by_criterion = {record["criterion"]: record for record in evidence}
-    result = execute_combination_rules(by_criterion, snapshot)
+    if verified_method == GN019_METHOD:
+        result = execute_gn019_points(by_criterion, snapshot)
+    elif verified_method == "cspec_combination_v1":
+        result = execute_combination_rules(by_criterion, snapshot)
+    else:
+        return _review("unsupported_combination_method", verified_method, spec_id)
     result.update(frequency)
-    result["method"] = {"name": "cspec_combination_v1"}
+    if "method" not in result:
+        result["method"] = {"name": verified_method}
     result["resolution"] = _resolution_block(snapshot)
     return result
 
