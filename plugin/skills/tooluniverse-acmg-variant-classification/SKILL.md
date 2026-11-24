@@ -173,6 +173,10 @@ explicitly needed; summary leads with outcome, method, version and review
 reasons without the large evidence/citation payload.
 
 **7. Present the result.**
+When the calculator is absent or the call returns no receipt, use only the
+**Calculator unavailable report** below. Keep the result paragraph separate
+from external classifications and evidence.
+
 Lead the first heading and first paragraph with the calculator outcome and
 classification. Include `total_score` there only when the tool returns it.
 On `needs_review`, say `classification: null` and state that no total score
@@ -295,6 +299,32 @@ as applicable.
 For the criteria table, give the criterion, strength, rationale, sources, rule
 references, and fact IDs. Include the specification and resolution binding when
 verified, and provisional points only when the calculator returns them.
+
+### Calculator unavailable report
+
+For an unavailable result, copy the heading and opening sentence below
+exactly in a Chinese report. In other languages, translate only the opening
+sentence and the evidence section heading. After the opening, write the
+sections in this order. Put all external classifications and scores in
+the source-attributed section. Use the evidence section for variant identity,
+raw observations, individual criteria, limitations and the missing calculator.
+Omit any opening or closing verdict, provisional classification, evidence
+direction, combined score or clinical recommendation. An external authority's
+label can appear only in its cited sentence under the external section.
+
+```markdown
+# Calculator outcome: no calculator result this run
+
+本次未取得计算器结果，因此没有本次评估的分类或总分。
+
+## 外部专家组结论（引用）
+
+[Only source-subject sentences with direct citations, or state that no external classification was verified.]
+
+## 已核实的证据与缺口
+
+[Give the variant, verified facts and the missing inputs or tool. End with the blocker rather than an assessment of pathogenicity.]
+```
 
 ## Deeper Guidance
 
