@@ -1,0 +1,15 @@
+{
+  "data": {
+    "entContent": {
+      "namespace": "GN019",
+      "title": "ClinGen Glaucoma Expert Panel Specifications to the ACMG/AMP Variant Interpretation Guidelines for MYOC Version 2.1",
+      "type": "Tavtigian et.al., 2020 - Bayesian adaptation of Richards et.al., 2015",
+      "version": "2.1",
+      "versioned": true
+    },
+    "entId": "GN019",
+    "entType": "SequenceVariantInterpretation"
+  },
+  "metadata": {},
+  "status": 200
+}

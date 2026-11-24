@@ -63,6 +63,15 @@ def _ev(criterion, status="not_assessed", strength=None, **extra):
 
 
 def _variant_context(spec_id=None):
+    if spec_id == "GN019":
+        return {
+            "variant": "NM_000261.2:c.1000C>T",
+            "genomic_id": "1-100-A-G",
+            "reference_genome": "GRCh38",
+            "gene": "MYOC",
+            "disease": "MONDO:0005338",
+            "inheritance_mode": "Autosomal dominant inheritance",
+        }
     if spec_id == "GN094":
         return {
             "variant": "NM_006767.4:c.1000C>T",
@@ -106,7 +115,9 @@ def _arguments(
         else "no_released_spec",
         "specification": {
             "id": spec_id,
-            "version": {"GN094": "1.3", "GN003": "3.2"}.get(spec_id, "1.0"),
+            "version": {"GN019": "2.1", "GN094": "1.3", "GN003": "3.2"}.get(
+                spec_id, "1.0"
+            ),
             "source_url": f"https://cspec.example/{spec_id}",
             "vcep": "Synthetic public VCEP",
         }
@@ -114,7 +125,13 @@ def _arguments(
         else None,
         "applicable_rules_complete": applicable_rules_complete,
         "combination_method": combination_method
-        or ("cspec_combination_v1" if resolved else "tavtigian2020"),
+        or (
+            "gn019_point_v1"
+            if spec_id == "GN019"
+            else "cspec_combination_v1"
+            if resolved
+            else "tavtigian2020"
+        ),
         "response_mode": response_mode,
     }
     if resolution_id:
@@ -137,7 +154,7 @@ def _tool():
 
 
 def _snapshot(tmp_path, spec_id, status="resolved", rule_set_id=None, raw_html=False):
-    version = {"GN094": "1.3", "GN003": "3.2"}.get(spec_id, "1.0")
+    version = {"GN019": "2.1", "GN094": "1.3", "GN003": "3.2"}.get(spec_id, "1.0")
     rule_set_id = rule_set_id or {
         "GN094": "1532496151",
         "GN003": "135640513",
@@ -908,3 +925,296 @@ def test_frequency_path_requires_explicit_genomic_identity_contract(
         reason["reason"] == "frequency_variant_binding_missing"
         for reason in result["data"]["review_reasons"]
     )
+
+
+def _real_gn019_current(monkeypatch, tmp_path):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    fixture_dir = Path(__file__).resolve().parents[1] / "fixtures" / "cspec"
+    page = (fixture_dir / "GN019-2.1.html").read_text()
+    assertion = (fixture_dir / "GN019-assertion.json").read_text()
+    index_url = "https://cspec.genome.network/cspec/api/svis"
+    detail_url = (
+        "https://cspec.genome.network/cspec/api/SequenceVariantInterpretation/id/GN019"
+    )
+    page_url = "https://cspec.genome.network/cspec/ui/svi/doc/GN019?version=2.1"
+    assertion_url = (
+        "https://cspec.genome.network/cspec/SequenceVariantInterpretation/id/635003679"
+    )
+    record = {
+        "@id": detail_url,
+        "affiliation": {"label": "Glaucoma VCEP"},
+        "ruleSets": [
+            {
+                "@id": "https://cspec.genome.network/cspec/api/RuleSet/id/635003681",
+                "genes": [
+                    {
+                        "@type": "Gene",
+                        "label": "MYOC",
+                        "diseases": [
+                            {
+                                "label": "MONDO:0005338",
+                                "modeOfInheritance": [
+                                    {"@label": "Autosomal dominant inheritance"}
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "status": "Released",
+        "url": page_url.split("?")[0],
+        "version": "2.1",
+    }
+    detail = {
+        "@id": detail_url,
+        "version": "2.1",
+        "cspecStatus": "Released",
+        "ruleSets": [
+            {
+                "@id": "https://cspec.genome.network/cspec/api/RuleSet/id/635003681",
+                "genes": [{"@type": "Gene", "label": "MYOC"}],
+                "criteriaCodes": [
+                    {
+                        "@id": "https://cspec.example/criterion/PM2",
+                        "label": "PM2",
+                        "evidenceStrengths": [
+                            {"label": "Supporting", "applicability": "Applicable"}
+                        ],
+                    }
+                ],
+            }
+        ],
+        "assertionMethod": {"url": assertion_url},
+    }
+
+    class Response:
+        def __init__(self, url, payload=None, text=""):
+            self.url = url
+            self.payload = payload
+            self.text = text
+            self.headers = {"ETag": '"current"'}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    def get(url, **_kwargs):
+        if url == index_url:
+            return Response(url, {"data": [record]})
+        if url == detail_url:
+            return Response(url, detail)
+        return Response(url, text={page_url: page, assertion_url: assertion}[url])
+
+    monkeypatch.setattr("tooluniverse.clingen_tool.requests.get", get)
+    resolver = ClinGenTool(
+        {"name": "ClinGen_resolve_cspec", "fields": {"operation": "resolve_cspec"}}
+    )
+    scene = {
+        "gene": "MYOC",
+        "mondo_id": "MONDO:0005338",
+        "inheritance_id": "AD",
+    }
+    current = resolver.run(scene)["data"]
+    assert current["resolution_status"] == "resolved"
+    assert current["combination_method"] == "gn019_point_v1"
+
+    def no_network(_url, **_kwargs):
+        raise AssertionError("GN019 replay and calculation must be offline")
+
+    monkeypatch.setattr("tooluniverse.clingen_tool.requests.get", no_network)
+    return resolver, scene, current
+
+
+def _gn019_evidence(*met):
+    evidence = [_ev(code) for code in CRITERIA]
+    for criterion, strength in met:
+        evidence[CRITERIA.index(criterion)] = _ev(criterion, "met", strength)
+    return evidence
+
+
+def _calculate_gn019(current, evidence, **kwargs):
+    return _tool().run(
+        _arguments(
+            spec_id="GN019",
+            resolution_id=current["resolution_id"],
+            evidence=evidence,
+            **kwargs,
+        )
+    )["data"]
+
+
+@pytest.mark.parametrize(
+    "met,expected_classification,expected_score",
+    [
+        (("BP7:Supporting",), "VUS", -1),
+        (("BS3:Moderate",), "Likely Benign", -2),
+        (("PM4:Moderate",), "VUS", 2),
+        (("PS3:Strong", "PM4:Supporting"), "VUS", 5),
+        (("PS1:Strong", "PM4:Moderate"), "Likely Pathogenic", 6),
+        (("PS3:Strong", "PP1:Strong", "PM4:Supporting"), "Likely Pathogenic", 9),
+        (("PS3:Strong", "PP1:Strong", "PM4:Moderate"), "Pathogenic", 10),
+        (
+            ("PS1:Strong", "PM4:Moderate", "PS3:Moderate", "PS2:Strong"),
+            "Pathogenic",
+            12,
+        ),
+        (("BP4:Strong", "BP7:Supporting"), "Likely Benign", -5),
+        (("BP4:Strong", "BS3:Moderate", "BP7:Supporting"), "Benign", -7),
+    ],
+)
+def test_gn019_official_points_and_classification_boundaries(
+    tmp_path, monkeypatch, met, expected_classification, expected_score
+):
+    _, _, current = _real_gn019_current(monkeypatch, tmp_path)
+    evidence = _gn019_evidence(
+        *((item.split(":")[0], item.split(":")[1]) for item in met)
+    )
+    data = _calculate_gn019(current, evidence)
+
+    assert data["classification_status"] == "computed"
+    assert data["classification"] == expected_classification
+    assert data["total_score"] == expected_score
+    assert data["method"]["name"] == "gn019_point_v1"
+    assert data["method"]["point_ranges"]["Pathogenic"]["minimum"] == 10
+    assert data["method"]["point_ranges"]["Benign"]["maximum"] == -7
+
+
+@pytest.mark.parametrize(
+    "criterion,strength",
+    [
+        ("PS3", "VeryStrong"),
+        ("PS4", "VeryStrong"),
+        ("PM4", "Strong"),
+        ("PVS1", "VeryStrong"),
+    ],
+)
+def test_gn019_hidden_strength_point_values_are_not_scored(
+    tmp_path, monkeypatch, criterion, strength
+):
+    _, _, current = _real_gn019_current(monkeypatch, tmp_path)
+
+    data = _calculate_gn019(current, _gn019_evidence((criterion, strength)))
+
+    assert data["classification_status"] == "needs_review"
+    assert data["classification"] is None
+    assert any(
+        reason["reason"] == "unsupported_criterion_strength"
+        for reason in data["review_reasons"]
+    )
+
+
+@pytest.mark.parametrize(
+    "met,reason",
+    [
+        (("PS1:Strong", "PP3:Strong"), "pp3_ps1_cap_exceeded"),
+        (("PM5:Strong", "PP3:Strong"), "pp3_pm5_cap_exceeded"),
+        (("PM5:Supporting",), "pm5_pp3_prerequisite_not_met"),
+        (("PS4:Strong",), "ps4_pm2_prerequisite_not_met"),
+        (("PS2:Supporting", "PM6:Supporting"), "ps2_pm6_combined"),
+    ],
+)
+def test_gn019_official_constraints_pause_instead_of_inventing_rules(
+    tmp_path, monkeypatch, met, reason
+):
+    _, _, current = _real_gn019_current(monkeypatch, tmp_path)
+    evidence = _gn019_evidence(
+        *((item.split(":")[0], item.split(":")[1]) for item in met)
+    )
+
+    data = _calculate_gn019(current, evidence)
+
+    assert data["classification_status"] == "needs_review"
+    assert data["classification"] is None
+    assert any(item["reason"] == reason for item in data["review_reasons"]), data
+
+
+def test_gn019_ba1_or_unverified_frequency_pauses(tmp_path, monkeypatch):
+    _, _, current = _real_gn019_current(monkeypatch, tmp_path)
+
+    data = _calculate_gn019(current, _gn019_evidence(("BA1", "StandAlone")))
+
+    assert data["classification_status"] == "needs_review"
+    assert data["classification"] is None
+
+
+@pytest.mark.parametrize(
+    "met,reason,source_criterion",
+    [
+        (("PS3:Strong", "BS3:Moderate"), "ps3_bs3_validation_conflict", "BS3"),
+        (("PP3:Strong", "BP4:Strong"), "pp3_bp4_predictor_conflict", "PP3"),
+    ],
+)
+def test_gn019_unresolved_functional_or_predictor_conflict_pauses(
+    tmp_path, monkeypatch, met, reason, source_criterion
+):
+    _, _, current = _real_gn019_current(monkeypatch, tmp_path)
+    evidence = _gn019_evidence(
+        *((item.split(":")[0], item.split(":")[1]) for item in met)
+    )
+
+    data = _calculate_gn019(current, evidence)
+
+    assert data["classification_status"] == "needs_review"
+    matched = next(item for item in data["review_reasons"] if item["reason"] == reason)
+    assert matched["source_location"].endswith(f"ruleSet-635003681-{source_criterion}")
+
+
+def test_gn019_generic_svi_points_cannot_override_official_values(
+    tmp_path, monkeypatch
+):
+    _, _, current = _real_gn019_current(monkeypatch, tmp_path)
+    evidence = _gn019_evidence(("PP1", "Strong"))
+    evidence[CRITERIA.index("PP1")]["svi_points"] = 8
+
+    data = _calculate_gn019(current, evidence)
+
+    assert data["classification_status"] == "needs_review"
+    assert any(
+        item["reason"] == "svi_points_not_supported" for item in data["review_reasons"]
+    )
+
+
+def test_gn019_duplicate_facts_wrong_scene_and_method_pause(tmp_path, monkeypatch):
+    _, _, current = _real_gn019_current(monkeypatch, tmp_path)
+    evidence = _gn019_evidence(("PS1", "Strong"), ("PM4", "Moderate"))
+    for criterion in ("PS1", "PM4"):
+        evidence[CRITERIA.index(criterion)]["evidence_ids"] = ["shared-fact"]
+
+    duplicate = _calculate_gn019(current, evidence)
+    assert duplicate["classification_status"] == "needs_review"
+
+    wrong_scene = _calculate_gn019(
+        current,
+        _gn019_evidence(("PS1", "Strong"), ("PM4", "Moderate")),
+        variant_context=dict(_variant_context("GN019"), gene="LZTR1"),
+    )
+    assert wrong_scene["classification_status"] == "needs_review"
+
+    wrong_method = _calculate_gn019(
+        current,
+        _gn019_evidence(("PS1", "Strong"), ("PM4", "Moderate")),
+        combination_method="tavtigian2020",
+    )
+    assert wrong_method["classification_status"] == "needs_review"
+    assert any(
+        item["reason"] == "unsupported_combination_method"
+        for item in wrong_method["review_reasons"]
+    )
+
+
+def test_gn019_historical_replay_preserves_method_and_labels(tmp_path, monkeypatch):
+    resolver, scene, current = _real_gn019_current(monkeypatch, tmp_path)
+    historical = resolver.run(dict(scene, snapshot_id=current["resolution_id"]))["data"]
+    evidence = _gn019_evidence(("PS1", "Strong"), ("PM4", "Moderate"))
+
+    data = _calculate_gn019(historical, evidence)
+
+    assert data["classification"] == "Likely Pathogenic"
+    assert data["total_score"] == 6
+    assert data["method"]["name"] == "gn019_point_v1"
+    assert data["resolution"]["historical"] is True
+    assert data["resolution"]["current_index_reconfirmed"] is False
+    assert data["resolution"]["replayed_from"] == current["resolution_id"]

@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional, Tuple
 import requests
 
 from .cspec_combination import build_combination_material, page_visible_text
+from .cspec_points import build_gn019_point_material
 
 
 def _canonical(value: Any) -> str:
@@ -133,6 +134,15 @@ def load_cspec_snapshot(
     ):
         raise ValueError(
             "no_applicable_spec snapshot must have a null specification identity"
+        )
+    expected_method = (
+        (material.get("combination") or {}).get("method")
+        if resolution_status == "resolved"
+        else "tavtigian2020"
+    )
+    if response.get("combination_method", expected_method) != expected_method:
+        raise ValueError(
+            "CSpec snapshot combination_method does not match its material"
         )
     replay = material.get("historical_replay")
     if replay is not None:
@@ -349,9 +359,14 @@ def _official_material(
                     None,
                     "official page does not verify the candidate gene-disease-inheritance scope",
                 )
-        combination, error = build_combination_material(
-            spec_id, version, rule_set_id, page_url, page_text
-        )
+        if spec_id == "GN019":
+            combination, error = build_gn019_point_material(
+                spec_id, version, rule_set_id, page_url, page_text
+            )
+        else:
+            combination, error = build_combination_material(
+                spec_id, version, rule_set_id, page_url, page_text
+            )
         if error:
             return None, error
         attachments = []
@@ -451,6 +466,11 @@ def _freeze(
     data: Dict[str, Any] = {
         "resolution_status": resolution_status,
         "resolution_id": resolution_id,
+        "combination_method": (
+            (verified_material or {}).get("combination", {}).get("method")
+            if resolution_status == "resolved"
+            else "tavtigian2020"
+        ),
         "historical": False,
         "current_index_reconfirmed": True,
         "spec_id": spec_id,

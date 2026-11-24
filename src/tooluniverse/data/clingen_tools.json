@@ -1140,7 +1140,7 @@
   },
   {
     "name": "ClinGen_resolve_cspec",
-    "description": "Resolve a gene, MONDO disease and inheritance scene against the current Released ClinGen CSpec index. Returns resolved, no_applicable_spec, unresolved or lookup_failed with a content-addressed resolution_id and public-rule snapshot. Every new interpretation reconfirms the current index; only an explicit snapshot_id replays a historical offline snapshot. Replay returns a distinct content-addressed historical resolution_id with replayed_from bound to the original material, leaves the current snapshot unchanged, and never claims current reconfirmation; pass the returned historical ID to ACMG_calculate_classification. Includes verifiable API, same-version official-page and assertion-method provenance. Optional criterion expansion is off by default.",
+    "description": "Resolve a gene, MONDO disease and inheritance scene against the current Released ClinGen CSpec index. Returns resolved, no_applicable_spec, unresolved or lookup_failed with a content-addressed resolution_id and public-rule snapshot. Every new interpretation reconfirms the current index; only an explicit snapshot_id replays a historical offline snapshot. Replay returns a distinct content-addressed historical resolution_id with replayed_from bound to the original material, leaves the current snapshot unchanged, and never claims current reconfirmation; pass the returned historical ID to ACMG_calculate_classification. The short response returns combination_method to copy directly into the calculator: cspec_combination_v1 for GN094/GN003, gn019_point_v1 for GN019 2.1 rule set 635003681, or tavtigian2020 for no_applicable_spec. Includes verifiable API, same-version official-page and assertion-method provenance. Optional criterion expansion is off by default.",
     "type": "ClinGenTool",
     "parameter": {
       "type": "object",
@@ -1178,6 +1178,10 @@
         "resolution_status": {
           "type": "string",
           "enum": ["resolved", "no_applicable_spec", "unresolved", "lookup_failed"]
+        },
+        "combination_method": {
+          "type": ["string", "null"],
+          "description": "Verified calculator method to copy verbatim into rule_context.combination_method: cspec_combination_v1, gn019_point_v1, or tavtigian2020 for no_applicable_spec."
         },
         "resolution_id": {"type": ["string", "null"]},
         "historical": {"type": "boolean"},

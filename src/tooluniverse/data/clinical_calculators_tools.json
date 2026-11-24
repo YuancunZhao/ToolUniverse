@@ -1125,7 +1125,7 @@
             "combination_method": {
               "type": "string",
               "minLength": 1,
-              "description": "'tavtigian2020' for the generic point path or 'cspec_combination_v1' for a verified official CSpec table; unsupported methods pause classification"
+              "description": "Copy the verified resolver combination_method verbatim: 'tavtigian2020' for the generic point path, 'cspec_combination_v1' for GN094/GN003 official tables, or 'gn019_point_v1' for GN019 2.1 rule set 635003681 official points. Any mismatch or unsupported method pauses classification."
             },
             "resolution_id": {
               "type": ["string", "null"],

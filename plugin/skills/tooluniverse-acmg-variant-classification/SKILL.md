@@ -38,7 +38,7 @@ material is needed; the default response is short.
 
 | resolution_status | Action |
 |---|---|
-| `resolved` | Carry `resolution_id`, `spec_id`, `version`, `rule_set_id`, sources and any selected criteria into evidence assessment and `rule_context`. |
+| `resolved` | Copy `resolution_id`, `spec_id`, `version`, `rule_set_id`, the returned scene's `mondo_id` and `inheritance_id`, and especially the resolver's `combination_method` verbatim into `rule_context`; do not guess inheritance or method values. Carry sources and selected criteria into evidence assessment. |
 | `no_applicable_spec` | The current index was read and every candidate was explicitly excluded. Carry this `resolution_id` into the generic ACMG/AMP + SVI point path. A self-declared `no_released_spec` without the receipt is not enough. |
 | `unresolved` | Stop formal classification and preserve the candidates and reason. Do not substitute generic rules. |
 | `lookup_failed` | Stop formal classification and report the failed current-index confirmation. It is not an empty result. |
@@ -62,7 +62,14 @@ receipt remains supported.
 applicable Released CSpec controls its conditions, thresholds, strengths and
 combination table. Generic ACMG/AMP + SVI requires the verified
 `no_applicable_spec` receipt. Never substitute a self-declared
-`tavtigian2020` method for an official CSpec combination.
+`tavtigian2020` method for an official CSpec combination. For GN019 2.1 / rule
+set 635003681, use the resolver's `gn019_point_v1` method: official visible
+strength points and ranges are executed, never generic fallback scoring. PS4
+without PM2, PM5 without PP3, PP3/PS1 above 6, PP3/PM5 above 5, PS2+PM6,
+PP3+BP4 or PS3+BS3 conflicts, hidden strengths, generic `svi_points`, and
+BA1/BS1/PM2 or variant exemptions that cannot be independently verified all
+pause with `needs_review`; the calculator does not invent an exemption or
+resolve assay/predictor conflicts.
 
 **3. Collect and validate raw facts.** Population frequency (gnomAD per ancestry),
 computational predictions, ClinVar/CIViC entries, functional data, domain
