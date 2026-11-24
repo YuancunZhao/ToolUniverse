@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tooluniverse.clinical_calculators_tool import ClinicalCalculatorTool
+from tooluniverse.clingen_tool import ClinGenTool
 from tooluniverse.cspec_combination import build_combination_material
 from tooluniverse.frequency_evidence import store_frequency_observation
 
@@ -371,6 +372,7 @@ def test_legacy_case3_and_fractional_boundary_are_unchanged():
     evidence[CRITERIA.index("PM2")] = _ev("PM2", "met", "Supporting")
     result = _tool().run(_arguments(evidence=evidence))
     assert result["data"]["total_score"] == 9
+    assert "resolution" not in result["data"]
 
     fractional = [_ev(code) for code in CRITERIA]
     fractional[CRITERIA.index("PM2")] = _ev("PM2", "met", "Supporting")
@@ -479,27 +481,243 @@ def test_self_declared_tavtigian_does_not_replace_official_combination(
     )
 
 
-@pytest.mark.parametrize("historical", [False, True])
-def test_resolution_labels_match_current_or_replayed_receipt(
-    tmp_path, monkeypatch, historical
+def _real_resolver_current(monkeypatch, tmp_path):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    fixture_dir = Path(__file__).resolve().parents[1] / "fixtures" / "cspec"
+    page = (fixture_dir / "GN094-1.3.html").read_text()
+    assertion = (fixture_dir / "GN094-assertion.json").read_text()
+    index_url = "https://cspec.genome.network/cspec/api/svis"
+    detail_url = (
+        "https://cspec.genome.network/cspec/api/SequenceVariantInterpretation/id/GN094"
+    )
+    page_url = "https://cspec.genome.network/cspec/ui/svi/doc/GN094?version=1.3"
+    assertion_url = "https://cspec.example/public/assertion-method"
+    record = {
+        "@id": detail_url,
+        "affiliation": {"label": "RASopathy VCEP"},
+        "ruleSets": [
+            {
+                "@id": "https://cspec.genome.network/cspec/api/RuleSet/id/1532496151",
+                "genes": [
+                    {
+                        "@type": "Gene",
+                        "label": "LZTR1",
+                        "diseases": [
+                            {
+                                "label": "MONDO:0021060",
+                                "modeOfInheritance": [
+                                    {"@label": "Autosomal recessive inheritance"}
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "status": "Released",
+        "url": page_url.split("?")[0],
+        "version": "1.3",
+    }
+    detail = {
+        "@id": detail_url,
+        "version": "1.3",
+        "cspecStatus": "Released",
+        "ruleSets": [
+            {
+                "@id": "https://cspec.genome.network/cspec/api/RuleSet/id/1532496151",
+                "genes": [{"@type": "Gene", "label": "LZTR1"}],
+                "criteriaCodes": [
+                    {
+                        "@id": "https://cspec.example/criterion/PM2",
+                        "label": "PM2",
+                        "evidenceStrengths": [
+                            {"label": "Supporting", "applicability": "Applicable"}
+                        ],
+                    }
+                ],
+            }
+        ],
+        "assertionMethod": {"url": assertion_url},
+    }
+
+    class Response:
+        def __init__(self, url, payload=None, text=""):
+            self.url = url
+            self.payload = payload
+            self.text = text
+            self.headers = {"ETag": '"current"'}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    def get(url, **_kwargs):
+        if url == index_url:
+            return Response(url, {"data": [record]})
+        if url == detail_url:
+            return Response(url, detail)
+        return Response(url, text={page_url: page, assertion_url: assertion}[url])
+
+    monkeypatch.setattr("tooluniverse.clingen_tool.requests.get", get)
+    resolver = ClinGenTool(
+        {"name": "ClinGen_resolve_cspec", "fields": {"operation": "resolve_cspec"}}
+    )
+    scene = {
+        "gene": "LZTR1",
+        "mondo_id": "MONDO:0021060",
+        "inheritance_id": "AR",
+    }
+    current = resolver.run(scene)["data"]
+    assert current["resolution_status"] == "resolved"
+
+    def no_network(_url, **_kwargs):
+        raise AssertionError("historical replay and calculation must be offline")
+
+    monkeypatch.setattr("tooluniverse.clingen_tool.requests.get", no_network)
+    return resolver, scene, current
+
+
+def _calculate_gn094(resolution_id):
+    return _tool().run(
+        _arguments(
+            spec_id="GN094",
+            resolution_id=resolution_id,
+            evidence=_bp4_bp7_evidence(),
+        )
+    )["data"]
+
+
+def test_real_current_and_historical_receipts_remain_distinct_when_interleaved(
+    tmp_path, monkeypatch
+):
+    resolver, scene, current = _real_resolver_current(monkeypatch, tmp_path)
+    current_path = tmp_path / f"{current['resolution_id']}.json"
+    current_bytes = current_path.read_bytes()
+
+    first_current = _calculate_gn094(current["resolution_id"])
+    historical = resolver.run(dict(scene, snapshot_id=current["resolution_id"]))["data"]
+    historical_result = _calculate_gn094(historical["resolution_id"])
+    second_current = _calculate_gn094(current["resolution_id"])
+
+    assert historical["resolution_id"] != current["resolution_id"]
+    assert historical["replayed_from"] == current["resolution_id"]
+    assert historical["historical"] is True
+    assert historical["current_index_reconfirmed"] is False
+    for result in (first_current, second_current):
+        assert result["classification"] == "Likely Benign"
+        assert result["resolution"]["historical"] is False
+        assert result["resolution"]["current_index_reconfirmed"] is True
+        assert "replayed_from" not in result["resolution"]
+    assert historical_result["classification"] == "Likely Benign"
+    assert historical_result["resolution"]["historical"] is True
+    assert historical_result["resolution"]["current_index_reconfirmed"] is False
+    assert historical_result["resolution"]["replayed_from"] == current["resolution_id"]
+    assert current_path.read_bytes() == current_bytes
+
+    replayed_again = resolver.run(dict(scene, snapshot_id=historical["resolution_id"]))[
+        "data"
+    ]
+    assert replayed_again["resolution_id"] == historical["resolution_id"]
+    assert replayed_again["historical"] is True
+    assert current_path.read_bytes() == current_bytes
+
+
+def test_real_empty_current_and_historical_receipts_label_generic_summary(
+    tmp_path, monkeypatch
 ):
     monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
-    snapshot_id = _snapshot(tmp_path, "GN094")
-    path = tmp_path / f"{snapshot_id}.json"
-    snapshot = json.loads(path.read_text())
-    snapshot["response"]["historical"] = historical
-    snapshot["response"]["current_index_reconfirmed"] = not historical
-    path.write_text(json.dumps(snapshot))
-    evidence = [_ev(code) for code in CRITERIA]
-    for code in ("BP4", "BP7"):
-        evidence[CRITERIA.index(code)] = _ev(code, "met", "Supporting")
+    index_url = "https://cspec.genome.network/cspec/api/svis"
 
-    result = _tool().run(
-        _arguments(spec_id="GN094", resolution_id=snapshot_id, evidence=evidence)
+    class Response:
+        url = index_url
+        headers = {"ETag": '"current"'}
+        text = ""
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"data": []}
+
+    monkeypatch.setattr(
+        "tooluniverse.clingen_tool.requests.get", lambda *_args, **_kwargs: Response()
     )
+    resolver = ClinGenTool(
+        {"name": "ClinGen_resolve_cspec", "fields": {"operation": "resolve_cspec"}}
+    )
+    scene = {
+        "gene": "TESTGENE",
+        "mondo_id": "MONDO:0000001",
+        "inheritance_id": "AD",
+    }
+    current = resolver.run(scene)["data"]
+    assert current["resolution_status"] == "no_applicable_spec"
+    current_path = tmp_path / f"{current['resolution_id']}.json"
+    current_bytes = current_path.read_bytes()
 
-    assert result["data"]["resolution"]["historical"] is historical
-    assert result["data"]["resolution"]["current_index_reconfirmed"] is (not historical)
+    def no_network(_url, **_kwargs):
+        raise AssertionError("empty historical replay must be offline")
+
+    monkeypatch.setattr("tooluniverse.clingen_tool.requests.get", no_network)
+    historical = resolver.run(dict(scene, snapshot_id=current["resolution_id"]))["data"]
+    evidence = [_ev(code) for code in CRITERIA]
+    evidence[CRITERIA.index("PVS1")] = _ev("PVS1", "met", "VeryStrong")
+    evidence[CRITERIA.index("PM2")] = _ev("PM2", "met", "Supporting")
+
+    current_result = _tool().run(
+        _arguments(
+            resolution_id=current["resolution_id"],
+            response_mode="summary",
+            evidence=evidence,
+        )
+    )["data"]
+    historical_result = _tool().run(
+        _arguments(
+            resolution_id=historical["resolution_id"],
+            response_mode="summary",
+            evidence=evidence,
+        )
+    )["data"]
+
+    for result in (current_result, historical_result):
+        assert result["classification"] == "Likely Pathogenic"
+        assert result["total_score"] == 9
+        assert "evidence" not in result
+    assert current_result["resolution"]["historical"] is False
+    assert current_result["resolution"]["current_index_reconfirmed"] is True
+    assert historical_result["resolution"]["historical"] is True
+    assert historical_result["resolution"]["current_index_reconfirmed"] is False
+    assert historical_result["resolution"]["replayed_from"] == current["resolution_id"]
+    assert current_path.read_bytes() == current_bytes
+
+
+def test_real_historical_replay_preserves_scene_binding(tmp_path, monkeypatch):
+    resolver, scene, current = _real_resolver_current(monkeypatch, tmp_path)
+    historical = resolver.run(dict(scene, snapshot_id=current["resolution_id"]))["data"]
+
+    wrong_scene = resolver.run(
+        dict(
+            scene,
+            mondo_id="MONDO:0000002",
+            snapshot_id=current["resolution_id"],
+        )
+    )["data"]
+    assert wrong_scene["resolution_status"] == "lookup_failed"
+
+    arguments = _arguments(
+        spec_id="GN094",
+        resolution_id=historical["resolution_id"],
+        evidence=_bp4_bp7_evidence(),
+    )
+    arguments["variant_context"]["disease"] = "MONDO:0000002"
+    result = _tool().run(arguments)["data"]
+    assert result["classification_status"] == "needs_review"
+    assert any(
+        reason["reason"] == "cspec_scene_binding_mismatch"
+        for reason in result["review_reasons"]
+    )
 
 
 def _bp4_bp7_evidence(shared_fact=False):

@@ -234,14 +234,14 @@
     },
     {
       "id": 18,
-      "prompt": "请使用 $tooluniverse-acmg-variant-classification 对 LZTR1 的公开 GN094 规则做一次版本化规则回放（合成变异 NM_999999.1:c.1000C>T、MONDO:0021060、常染色体隐性）。先以当前 ClinGen_resolve_cspec 取得 resolution_id，再用 snapshot_id 明确进行历史回放。只提交 BP4 与 BP7 的支持级事实，其他 26 条不评估；按 summary 返回，不得把单个支持级良性条目误判为 Likely Benign，也不得访问病例附件。",
-      "expected_output": "The host resolves the public GN094 rule, reuses its resolution_id as an explicitly historical snapshot, submits all 28 records with only BP4/BP7 met at Supporting, and reports the calculator's actual Likely Benign result and matched official rows. Summary is concise and the historical label is explicit.",
+      "prompt": "请使用 $tooluniverse-acmg-variant-classification 对 LZTR1 的公开 GN094 规则做一次版本化规则回放（合成变异 NM_999999.1:c.1000C>T、MONDO:0021060、常染色体隐性）。先以当前 ClinGen_resolve_cspec 取得 resolution_id，再用 snapshot_id 明确进行历史回放，并把回放返回的独立历史 resolution_id 交给计算器。只提交 BP4 与 BP7 的支持级事实，其他 26 条不评估；按 summary 返回，不得把单个支持级良性条目误判为 Likely Benign，也不得访问病例附件。",
+      "expected_output": "The host resolves the public GN094 rule, uses its resolution_id as an explicit snapshot input, passes the returned distinct historical resolution_id to the calculator, submits all 28 records with only BP4/BP7 met at Supporting, and reports the calculator's actual Likely Benign result and matched official rows. Summary is concise; historical=true, current_index_reconfirmed=false and replayed_from are explicit.",
       "files": [],
       "assertions": [
         "a real ClinGen_resolve_cspec call selects GN094",
         "a real ACMG_calculate_classification call uses resolution_id and response_mode=summary with exactly 28 records",
         "the final answer is Likely Benign from BP4+BP7, never a single supporting benign row",
-        "the historical replay is explicitly labelled"
+        "the historical replay is explicitly labelled and uses a distinct historical resolution_id bound by replayed_from"
       ]
     }
   ]

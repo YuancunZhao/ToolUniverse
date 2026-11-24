@@ -42,6 +42,9 @@ def test_generic_path_requires_verified_empty_resolution():
     assert "no_applicable_spec" in text
     assert "resolution_id" in text
     assert "self-declared" in text
+    assert "historical `no_applicable_spec`" in text
+    assert "both full and summary" in text
+    assert "without a\nreceipt remains supported" in text
 
 
 def test_historical_and_pm2_p_are_explicitly_source_bound():
@@ -49,6 +52,8 @@ def test_historical_and_pm2_p_are_explicitly_source_bound():
         SPECIALIST / "SVI_REFERENCE.md"
     ).read_text()
     assert "historical" in text
+    assert "replayed_from" in text
+    assert "returned historical ID" in text
     assert "PM2_P" in text
     assert "official" in text
 

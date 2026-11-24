@@ -1140,7 +1140,7 @@
   },
   {
     "name": "ClinGen_resolve_cspec",
-    "description": "Resolve a gene, MONDO disease and inheritance scene against the current Released ClinGen CSpec index. Returns resolved, no_applicable_spec, unresolved or lookup_failed with a content-addressed resolution_id and public-rule snapshot. Every new interpretation reconfirms the current index; only an explicit snapshot_id replays a historical offline snapshot. Includes verifiable API, same-version official-page and assertion-method provenance. Optional criterion expansion is off by default.",
+    "description": "Resolve a gene, MONDO disease and inheritance scene against the current Released ClinGen CSpec index. Returns resolved, no_applicable_spec, unresolved or lookup_failed with a content-addressed resolution_id and public-rule snapshot. Every new interpretation reconfirms the current index; only an explicit snapshot_id replays a historical offline snapshot. Replay returns a distinct content-addressed historical resolution_id with replayed_from bound to the original material, leaves the current snapshot unchanged, and never claims current reconfirmation; pass the returned historical ID to ACMG_calculate_classification. Includes verifiable API, same-version official-page and assertion-method provenance. Optional criterion expansion is off by default.",
     "type": "ClinGenTool",
     "parameter": {
       "type": "object",
@@ -1163,7 +1163,7 @@
         },
         "snapshot_id": {
           "type": ["string", "null"],
-          "description": "Optional prior resolution_id for an explicitly historical, offline replay."
+          "description": "Optional prior resolution_id for an explicitly historical, offline replay. The response carries a distinct historical resolution_id; use that returned ID for downstream calculator calls."
         }
       },
       "required": ["gene"]
@@ -1194,6 +1194,10 @@
         "index_provenance": {"type": "object"},
         "sources": {"type": "object"},
         "material_sha256": {"type": ["string", "null"]},
+        "replayed_from": {
+          "type": ["string", "null"],
+          "description": "Original current resolution_id; present only on an independently verifiable historical replay receipt."
+        },
         "snapshot_reused": {"type": "boolean"}
       },
       "required": ["resolution_status"]

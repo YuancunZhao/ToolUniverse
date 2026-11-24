@@ -1129,7 +1129,7 @@
             },
             "resolution_id": {
               "type": ["string", "null"],
-              "description": "Optional ClinGen_resolve_cspec receipt binding this calculation to a frozen public rule snapshot. A released CSpec without a valid receipt pauses."
+              "description": "Optional ClinGen_resolve_cspec receipt binding this calculation to a frozen public rule snapshot. A released CSpec without a valid receipt pauses. Generic calculations with a no_applicable_spec receipt return its verified resolution block in full and summary; historical replay receipts stay historical with current_index_reconfirmed=false and replayed_from, and never confirm current rule absence. Legacy generic calls without a receipt remain valid."
             },
             "response_mode": {
               "type": "string",
@@ -1319,6 +1319,10 @@
             },
             "method": {
               "type": "object"
+            },
+            "resolution": {
+              "type": "object",
+              "description": "Verified current or historical CSpec receipt. Historical receipts include replayed_from and current_index_reconfirmed=false; generic no_applicable_spec receipts are included in full and summary."
             },
             "evidence": {
               "type": "array"

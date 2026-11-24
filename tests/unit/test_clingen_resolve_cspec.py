@@ -303,12 +303,17 @@ def test_explicit_snapshot_id_replays_historical_offline(monkeypatch, tmp_path):
         raise AssertionError("historical replay must not fetch")
 
     monkeypatch.setattr("tooluniverse.clingen_tool.requests.get", no_network)
+    current_path = tmp_path / f"{current['resolution_id']}.json"
+    current_bytes = current_path.read_bytes()
     replay = _tool().run(_scene_args(snapshot_id=current["resolution_id"]))
 
     assert replay["data"]["historical"] is True
     assert replay["data"]["current_index_reconfirmed"] is False
     assert replay["data"]["resolution_status"] == "resolved"
-    assert replay["data"]["resolution_id"] == current["resolution_id"]
+    assert replay["data"]["resolution_id"] != current["resolution_id"]
+    assert replay["data"]["replayed_from"] == current["resolution_id"]
+    assert current_path.read_bytes() == current_bytes
+    assert (tmp_path / f"{replay['data']['resolution_id']}.json").is_file()
 
 
 def test_unbound_released_generic_rule_set_does_not_resolve_by_uniqueness(

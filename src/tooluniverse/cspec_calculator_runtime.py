@@ -25,7 +25,7 @@ def _review(reason: str, detail: Any, spec_id: str = None) -> Dict[str, Any]:
 
 def _resolution_block(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     response = snapshot["response"]
-    return {
+    resolution = {
         "resolution_id": response["resolution_id"],
         "resolution_status": response["resolution_status"],
         "spec_id": response.get("spec_id"),
@@ -37,6 +37,9 @@ def _resolution_block(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         ),
         "sources": response.get("sources", {}),
     }
+    if "replayed_from" in response:
+        resolution["replayed_from"] = response["replayed_from"]
+    return resolution
 
 
 def validate_resolution_scene(

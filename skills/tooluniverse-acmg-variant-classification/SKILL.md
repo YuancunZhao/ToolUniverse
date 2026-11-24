@@ -45,9 +45,18 @@ material is needed; the default response is short.
 
 For a versioned historical review, pass `snapshot_id` explicitly and mark the
 result **historical**. Replay is offline and never represents current Released
-status. Missing scenes, scope conflicts and incomplete materials remain
-unresolved; only a current successful lookup with every candidate excluded is
-`no_applicable_spec`.
+status. It returns a distinct historical `resolution_id` whose `replayed_from`
+binds the original material without overwriting the current snapshot. Pass that
+returned historical ID—not the original current ID—to the calculator; the
+calculator verifies the binding and preserves `historical=true` and
+`current_index_reconfirmed=false`. Missing scenes, scope conflicts and
+incomplete materials remain unresolved; only a current successful lookup with
+every candidate excluded is `no_applicable_spec`. A historical `no_applicable_spec`
+receipt may produce only an explicitly historical generic result; it is never
+confirmation that no current rule applies. Generic calculations carrying either
+kind of receipt include its verified `resolution` block (and `replayed_from`
+when historical) in both full and summary output. Legacy generic input without a
+receipt remains supported.
 
 **Rule precedence** (maintained here; `SVI_REFERENCE.md` links back): an
 applicable Released CSpec controls its conditions, thresholds, strengths and

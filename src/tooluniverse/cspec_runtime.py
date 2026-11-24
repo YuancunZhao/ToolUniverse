@@ -134,6 +134,33 @@ def load_cspec_snapshot(
         raise ValueError(
             "no_applicable_spec snapshot must have a null specification identity"
         )
+    replay = material.get("historical_replay")
+    if replay is not None:
+        if not isinstance(replay, dict):
+            raise ValueError("CSpec historical replay metadata must be an object")
+        original_material = dict(material)
+        del original_material["historical_replay"]
+        original_sha = hashlib.sha256(
+            _canonical(original_material).encode("utf-8")
+        ).hexdigest()
+        original_id = f"cspec_{original_sha}"
+        if replay != {
+            "resolution_id": original_id,
+            "material_sha256": original_sha,
+        }:
+            raise ValueError(
+                "CSpec historical replay is not bound to the original material"
+            )
+        if (
+            response.get("historical") is not True
+            or response.get("current_index_reconfirmed") is not False
+            or response.get("replayed_from") != original_id
+        ):
+            raise ValueError(
+                "CSpec historical replay labels do not match their material"
+            )
+    elif response.get("historical") is True or "replayed_from" in response:
+        raise ValueError("current CSpec snapshot cannot claim historical replay")
     return snapshot
 
 
@@ -480,6 +507,44 @@ def _request_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _historical_replay(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    material = snapshot["public_material"]
+    if "historical_replay" in material:
+        return snapshot
+    original_id = snapshot["resolution_id"]
+    replay_material = dict(material)
+    replay_material["historical_replay"] = {
+        "resolution_id": original_id,
+        "material_sha256": snapshot["material_sha256"],
+    }
+    material_sha = hashlib.sha256(
+        _canonical(replay_material).encode("utf-8")
+    ).hexdigest()
+    resolution_id = f"cspec_{material_sha}"
+    response = dict(snapshot["response"])
+    response.update(
+        resolution_id=resolution_id,
+        historical=True,
+        current_index_reconfirmed=False,
+        snapshot_reused=True,
+        material_sha256=material_sha,
+        replayed_from=original_id,
+    )
+    replay = {
+        "resolution_id": resolution_id,
+        "material_sha256": material_sha,
+        "scene": snapshot["scene"],
+        "response": response,
+        "public_material": replay_material,
+    }
+    directory = _cache_dir()
+    path = directory / f"{resolution_id}.json"
+    if path.exists() or path.is_symlink():
+        return load_cspec_snapshot(resolution_id)
+    path.write_text(_canonical(replay) + "\n", encoding="utf-8")
+    return replay
+
+
 def resolve_cspec(
     tool,
     arguments: Dict[str, Any],
@@ -499,11 +564,11 @@ def resolve_cspec(
             return _failed(str(exc))
         if snapshot["scene"] != scene:
             return _failed("requested scene does not match the historical snapshot")
-        data = dict(snapshot["response"])
-        data["historical"] = True
-        data["current_index_reconfirmed"] = False
-        data["snapshot_reused"] = True
-        return _envelope(data)
+        try:
+            replay = _historical_replay(snapshot)
+        except (OSError, ValueError) as exc:
+            return _failed(str(exc))
+        return _envelope(dict(replay["response"]))
 
     search = tool._search_cspec({"gene": gene})
     if search.get("status") != "success":
