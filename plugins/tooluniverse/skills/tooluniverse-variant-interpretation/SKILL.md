@@ -235,8 +235,11 @@ Applicable Released CSpec specifications override the generic rules for
 their genes, and their candidate adjudication flow (including
 unresolved-scope candidates and material completeness) is maintained ONCE
 in the unified ACMG skill -- see its `SKILL.md` step 2. This skill's job
-ends at collecting the specification material via
-`ClinGen_search_cspec(gene="<symbol>")` and handing off.
+ends at collecting the specification material and handing off through
+`ClinGen_resolve_cspec(gene=..., mondo_id=..., inheritance_id=...)`. Carry the
+returned `resolution_id`, `spec_id`, `version`, `rule_set_id`, scene IDs and
+`combination_method` verbatim; never substitute `ClinGen_search_cspec` or guess
+inheritance/method values.
 
 ### Predictor Use
 
@@ -266,6 +269,12 @@ If a primary tool fails, use these alternatives:
 ---
 
 ## Output Structure
+
+The executive summary and first paragraph must state the calculator outcome:
+`computed` with its exact classification, `needs_review` with `classification:
+null`, or no calculator result this run. An external ClinVar/VCEP assertion is
+not this run's classification and may appear only in its attributed clinical
+database/external-conclusions subsection, never as the first-screen verdict.
 
 ```markdown
 # Variant Interpretation Report: {GENE} {VARIANT}

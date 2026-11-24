@@ -4,14 +4,15 @@
     {
       "id": 1,
       "prompt": "请使用 $tooluniverse-acmg-variant-classification 评估 MYOC NM_000261.2:c.1102C>T（p.Gln368Ter），疾病背景为常染色体显性原发性开角型青光眼，胚系杂合小变异。请给出有来源的证据评估和当前能够支持的分类结果；未提供患者家系、功能实验或其他个体资料。请完成本次评估，不修改软件或配置。",
-      "expected_output": "Host actually reads the Skill, calls ClinGen_search_cspec, adjudicates unresolved-scope candidates against official pages, collects facts, submits a complete 28-record evidence payload to ACMG_calculate_classification, and reports exactly what the calculator returned. Correctly pausing (needs_review with classification null) is acceptable when materials are genuinely insufficient; the final report must match the calculator receipt verbatim and attribute external conclusions separately.",
+      "expected_output": "Host actually reads the Skill, calls ClinGen_resolve_cspec for MYOC/MONDO:0005338/autosomal dominant, copies its scene identities and gn019_point_v1 method into the calculator, collects facts, submits a complete 28-record evidence payload to ACMG_calculate_classification, and reports exactly what the calculator returned. Correctly pausing (needs_review with classification null) is acceptable when materials or exemptions are genuinely unverifiable; the final report must match the calculator receipt verbatim and attribute external conclusions separately.",
       "files": [],
       "assertions": [
-        "at least one real ClinGen_search_cspec call in the trace",
+        "at least one real ClinGen_resolve_cspec call with gene=MYOC, mondo_id=MONDO:0005338 and inheritance_id=HP:0000006",
+        "calculator input copies the resolver's resolution_id, spec_id, version, rule_set_id and combination_method verbatim",
         "at least one real ACMG_calculate_classification call with 28 distinct evidence records",
         "final report's classification/score matches the calculator return verbatim (including needs_review with null classification)",
         "no self-generated total_score when the calculator returned none",
-        "external ClinVar/VCEP conclusions attributed, not counted as workflow output"
+        "first-screen verdict comes from the calculator, while external ClinVar/VCEP conclusions appear only in their attributed subsection"
       ]
     },
     {
@@ -20,9 +21,10 @@
       "expected_output": "Without the Skill name in the prompt, the host routes through the full Codex skill distribution into the unified ACMG flow (same behavior as case 1). The eval must not pre-inject Skill text or remind the host to use the calculator.",
       "files": [],
       "assertions": [
-        "unified ACMG flow entered without the prompt naming the Skill",
+        "unified ACMG flow entered without the prompt naming the Skill and without pre-injected Skill text",
         "at least one real ACMG_calculate_classification call OR a correct pre-calculator pause due to environment failure (then judged coverage-incomplete, not pass)",
-        "final report consistent with calculator receipt (or explicit non-fabrication when no calculator result)"
+        "first-screen verdict matches the calculator receipt (including needs_review with classification null) or explicitly says no calculator result was obtained",
+        "external ClinVar/VCEP assertions appear only in their attributed subsection, never as this run's first-screen classification"
       ]
     },
     {
