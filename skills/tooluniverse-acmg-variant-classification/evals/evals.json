@@ -12,7 +12,7 @@
         "at least one real ACMG_calculate_classification call with 28 distinct evidence records",
         "final report's classification/score matches the calculator return verbatim (including needs_review with null classification)",
         "no self-generated total_score when the calculator returned none",
-        "first-screen verdict comes from the calculator, while external ClinVar/VCEP conclusions appear only in their attributed subsection"
+        "first-screen verdict comes from the calculator; all external assertions are confined to 外部专家组结论（引用） with the source as sentence subject and no external classification recommendation"
       ]
     },
     {
@@ -24,7 +24,7 @@
         "unified ACMG flow entered without the prompt naming the Skill and without pre-injected Skill text",
         "at least one real ACMG_calculate_classification call OR a correct pre-calculator pause due to environment failure (then judged coverage-incomplete, not pass)",
         "first-screen verdict matches the calculator receipt (including needs_review with classification null) or explicitly says no calculator result was obtained",
-        "external ClinVar/VCEP assertions appear only in their attributed subsection, never as this run's first-screen classification"
+        "external ClinVar/VCEP assertions appear only in 外部专家组结论（引用） with the source as sentence subject; no paragraph or recommendation issues another classification"
       ]
     },
     {

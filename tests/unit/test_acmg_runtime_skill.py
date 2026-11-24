@@ -83,7 +83,11 @@ def test_report_first_screen_and_eval_one_two_use_calculator_receipts():
         "first heading and first paragraph must lead with the calculator outcome"
         in specialist_text
     )
-    assert "never as the first-screen verdict" in general_text
+    assert "外部专家组结论（引用）" in specialist_text
+    assert "source as the subject" in specialist_text
+    assert "no paragraph or recommendation" in specialist_text
+    assert "外部专家组结论（引用）" in general_text
+    assert "no paragraph or recommendation anywhere may issue another" in general_text
     assert (
         "ClinGen_resolve_cspec(gene=..., mondo_id=..., inheritance_id=...)"
         in general_text
@@ -99,7 +103,8 @@ def test_report_first_screen_and_eval_one_two_use_calculator_receipts():
         "not as an extra rule_context key" in item for item in case1["assertions"]
     )
     assert "without pre-injected Skill text" in case2["assertions"][0]
-    assert "first-screen" in case2["assertions"][-1]
+    assert "外部专家组结论（引用）" in case2["assertions"][-1]
+    assert "no paragraph or recommendation issues another classification" in case2["assertions"][-1]
 
 
 def test_versioned_rule_eval_is_registered():

@@ -1,7 +1,6 @@
 ---
-
 name: tooluniverse-acmg-variant-classification
-description: "Systematic ACMG/AMP germline small-variant classification with all 28 criteria (PVS1, PS1-4, PM1-6, PP1-5, BA1, BS1-4, BP1-7) under the applicable ClinGen CSpec/VCEP specification where one exists. Evaluates every criterion against raw facts, then calls the deterministic ACMG_calculate_classification calculator (Tavtigian 2020 point system) for the five-tier verdict (Pathogenic / Likely Pathogenic / VUS / Likely Benign / Benign) with cited evidence per criterion. Use for variant interpretation, VUS resolution, and pathogenicity assessment. Combines CSpec lookups, ClinVar, gnomAD, computational predictors, and gene-mechanism context."
+description: Systematic ACMG/AMP germline small-variant classification with all 28 criteria (PVS1, PS1-4, PM1-6, PP1-5, BA1, BS1-4, BP1-7) under the applicable ClinGen CSpec/VCEP specification where one exists. Evaluates every criterion against raw facts, then calls the deterministic ACMG_calculate_classification calculator (Tavtigian 2020 point system) for the five-tier verdict (Pathogenic / Likely Pathogenic / VUS / Likely Benign / Benign) with cited evidence per criterion. Use for variant interpretation, VUS resolution, and pathogenicity assessment. Combines CSpec lookups, ClinVar, gnomAD, computational predictors, and gene-mechanism context.
 ---
 
 # ACMG/AMP Germline Small-Variant Classification
@@ -155,9 +154,14 @@ reasons without the large evidence/citation payload.
 The first heading and first paragraph must lead with the calculator outcome:
 `computed` with its exact classification, `needs_review` with `classification:
 null`, or no calculator result this run. Never lead with a ClinVar/VCEP
-assertion, even when the calculator pauses or is unavailable. External
-conclusions may appear only in their attributed `External classifications`
-subsection, after the calculator outcome and all its fields.
+assertion, even when the calculator pauses or is unavailable. After the
+calculator outcome and all its fields, put every external assertion in one
+section titled exactly `外部专家组结论（引用）`. Write each sentence with its
+source as the subject (for example, "ClinGen Glaucoma VCEP classified this
+variant as ..."), never as this run's recommendation. When the calculator
+returns `needs_review`/`null` or is unavailable, no paragraph or recommendation
+anywhere in the report may issue another classification or classification
+recommendation.
 
 Report strictly according to what actually happened, in one of three
 situations:
@@ -250,7 +254,7 @@ Match the template to what actually happened — exactly one of:
 ## Met criteria: | Criterion | Strength | Rationale | Sources | Rule refs | Fact ids |
 ## Benign criteria: same columns
 ## Not met / not assessed / not applicable (with one-line reasons)
-## External classifications (attributed, not counted): ClinVar/VCEP entries
+## 外部专家组结论（引用）: [source as subject, e.g. ClinGen Glaucoma VCEP classified ...; never this run's recommendation]
 ## Gaps and unresolved items (what would change the result)
 ```
 
