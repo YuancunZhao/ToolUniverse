@@ -74,6 +74,23 @@ def test_general_skill_keeps_collection_and_delegates_formal_runtime():
     assert "identity" in text.casefold()
 
 
+def test_report_first_screen_and_eval_one_two_use_calculator_receipts():
+    specialist_text = (SPECIALIST / "SKILL.md").read_text()
+    general_text = (GENERAL / "SKILL.md").read_text()
+    assert "first heading and first paragraph must lead with the calculator outcome" in specialist_text
+    assert "never as the first-screen verdict" in general_text
+    assert "ClinGen_resolve_cspec(gene=..., mondo_id=..., inheritance_id=...)" in general_text
+
+    evals = json.loads((SPECIALIST / "evals/evals.json").read_text())["evals"]
+    case1 = next(item for item in evals if item["id"] == 1)
+    case2 = next(item for item in evals if item["id"] == 2)
+    assert "ClinGen_resolve_cspec" in case1["expected_output"]
+    assert "ClinGen_search_cspec" not in case1["expected_output"]
+    assert any("28 distinct evidence records" in item for item in case1["assertions"])
+    assert "without pre-injected Skill text" in case2["assertions"][0]
+    assert "first-screen" in case2["assertions"][-1]
+
+
 def test_versioned_rule_eval_is_registered():
     evals = json.loads((SPECIALIST / "evals/evals.json").read_text())
     case = next(item for item in evals["evals"] if item["id"] == 18)

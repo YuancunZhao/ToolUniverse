@@ -146,6 +146,13 @@ explicitly needed; summary leads with outcome, method, version and review
 reasons without the large evidence/citation payload.
 
 **7. Present the result.**
+The first heading and first paragraph must lead with the calculator outcome:
+`computed` with its exact classification, `needs_review` with `classification:
+null`, or no calculator result this run. Never lead with a ClinVar/VCEP
+assertion, even when the calculator pauses or is unavailable. External
+conclusions may appear only in their attributed `External classifications`
+subsection, after the calculator outcome and all its fields.
+
 Report strictly according to what actually happened, in one of three
 situations:
 
