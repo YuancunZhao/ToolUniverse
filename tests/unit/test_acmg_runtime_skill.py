@@ -101,6 +101,9 @@ def test_report_template_leads_with_receipt_and_has_exact_external_heading(skill
     assert "no total score was returned" in first_paragraph
     assert sections.splitlines().count("## 外部专家组结论（引用）") == 1
     assert "source as the subject" in " ".join(text.split())
+    assert "临床报告可采用" in text
+    assert "最终建议分类" in text
+    assert "including the external section" in " ".join(text.split())
     if skill == GENERAL:
         assert "Class-based recommendations require a `computed` receipt" in text
         assert "override the output examples in `EXAMPLES.md`" in text
@@ -127,6 +130,7 @@ def test_automatic_and_explicit_evals_require_the_same_tool_receipts():
             "specification.vcep",
             "28 distinct evidence records",
             "no self-generated total_score",
+            "anywhere in the final report, including the external section",
             "外部专家组结论（引用）",
         ):
             assert marker in assertions, (case["id"], marker)

@@ -184,6 +184,19 @@ or an unavailable calculator, use the gaps section for evidence or materials
 needed to proceed. Class-based recommendations require a `computed` receipt
 and must follow its classification.
 
+For a paused or unavailable result, use the following opening in Chinese
+reports. For other languages, translate the prose and keep the status fields.
+
+- `needs_review`: `本次评估暂缓分类（needs_review），classification: null，计算器未返回总分。`
+- No result: `本次未取得计算器结果，因此没有本次评估的分类或总分。`
+
+Continue with review reasons and evidence gaps. If citing an external result,
+use only source-attributed sentences under `外部专家组结论（引用）`. An
+external classification cannot supply a clinical recommendation on these
+paths. Before sending, remove any adoption or recommendation anywhere in
+the report, including the external section. Phrases such as `临床报告可采用`
+or `最终建议分类` adopt a classification, even with an attributed source.
+
 Report strictly according to what actually happened, in one of three
 situations:
 
