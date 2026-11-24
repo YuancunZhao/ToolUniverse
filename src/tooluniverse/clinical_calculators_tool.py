@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 from .base_tool import BaseTool
 from .cspec_calculator_runtime import (
+    _resolution_block,
     execute_resolution_snapshot,
     summarize_result,
     validate_resolution_scene,
@@ -1324,6 +1325,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
 
     # ---- Everything below sees structurally valid input ------------------ #
     resolution_id = rule_context.get("resolution_id")
+    generic_resolution = None
     common_reasons = _acmg_common_review_reasons(
         incomplete_context,
         cspec_status,
@@ -1403,6 +1405,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                     },
                     response_mode,
                 )
+            generic_resolution = _resolution_block(snapshot)
         else:
             if specification is not None:
                 if specification["id"] != resolution_response.get(
@@ -1571,6 +1574,8 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
         "benign_points": _acmg_num(benign_points),
         "uncounted_records": uncounted,
     }
+    if generic_resolution is not None:
+        base["resolution"] = generic_resolution
     # Conditional additions only: receipts without svi_points keep their
     # exact pre-existing shape.
     if uses_svi_points:

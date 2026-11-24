@@ -33,7 +33,7 @@ def ClinGen_resolve_cspec(
     criterion : str
         Optional criterion to expand, e.g. PM2. Omit for a short response.
     snapshot_id : str
-        Optional prior resolution_id for an explicitly historical, offline replay.
+        Optional prior resolution_id for an explicitly historical, offline replay. Th...
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False
