@@ -8,7 +8,7 @@
       "files": [],
       "assertions": [
         "at least one real ClinGen_resolve_cspec call with gene=MYOC, mondo_id=MONDO:0005338 and inheritance_id=HP:0000006",
-        "calculator input copies the resolver's resolution_id, spec_id, version, rule_set_id and combination_method verbatim",
+        "calculator input uses resolver resolution_id and combination_method in rule_context, spec_id/version as specification.id/version, and scene MONDO/HP as variant_context.disease/inheritance_mode; rule_set_id is checked only in the returned resolution binding, not as an extra rule_context key",
         "at least one real ACMG_calculate_classification call with 28 distinct evidence records",
         "final report's classification/score matches the calculator return verbatim (including needs_review with null classification)",
         "no self-generated total_score when the calculator returned none",

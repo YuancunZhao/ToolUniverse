@@ -38,7 +38,7 @@ material is needed; the default response is short.
 
 | resolution_status | Action |
 |---|---|
-| `resolved` | Copy `resolution_id`, `spec_id`, `version`, `rule_set_id`, the returned scene's `mondo_id` and `inheritance_id`, and especially the resolver's `combination_method` verbatim into `rule_context`; do not guess inheritance or method values. Carry sources and selected criteria into evidence assessment. |
+| `resolved` | Use `resolution_id` and `combination_method` verbatim in `rule_context`; map `spec_id`/`version` to `specification.id`/`version` and the scene's `mondo_id`/`inheritance_id` to `variant_context.disease`/`inheritance_mode`. `rule_set_id` is only checked against the output resolution binding, not inserted into `rule_context`. Carry sources and selected criteria into evidence assessment; do not guess inheritance or method values. |
 | `no_applicable_spec` | The current index was read and every candidate was explicitly excluded. Carry this `resolution_id` into the generic ACMG/AMP + SVI point path. A self-declared `no_released_spec` without the receipt is not enough. |
 | `unresolved` | Stop formal classification and preserve the candidates and reason. Do not substitute generic rules. |
 | `lookup_failed` | Stop formal classification and report the failed current-index confirmation. It is not an empty result. |
@@ -134,6 +134,12 @@ rather than automatically requiring review.
 - `rule_context`: `{cspec_lookup_status, specification: {id, version, source_url, vcep} | null, applicable_rules_complete, combination_method, resolution_id, response_mode="summary"}`
 - `evidence`: the 28 records, with `frequency_observation_ids` on each met BA1/BS1/PM2 item when a resolution is present
 - `blocking_issues`: explicit list (empty `[]` only when nothing is blocking)
+
+Do not add `spec_id`, `version`, `rule_set_id`, `mondo_id` or `inheritance_id`
+as extra `rule_context` keys. Only `resolution_id`, the four specification
+fields shown above, `applicable_rules_complete`, `combination_method` and
+`response_mode` are accepted. `rule_set_id` is verified from the returned
+`resolution` block instead.
 
 The calculator validates the resolution and observation bindings, then executes
 the official combination table or generic point path. A Released CSpec without

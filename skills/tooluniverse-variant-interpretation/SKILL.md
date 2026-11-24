@@ -236,9 +236,12 @@ their genes, and their candidate adjudication flow (including
 unresolved-scope candidates and material completeness) is maintained ONCE
 in the unified ACMG skill -- see its `SKILL.md` step 2. This skill's job
 ends at collecting the specification material and handing off through
-`ClinGen_resolve_cspec(gene=..., mondo_id=..., inheritance_id=...)`. Carry the
-returned `resolution_id`, `spec_id`, `version`, `rule_set_id`, scene IDs and
-`combination_method` verbatim; never substitute `ClinGen_search_cspec` or guess
+`ClinGen_resolve_cspec(gene=..., mondo_id=..., inheritance_id=...)`. Carry
+`resolution_id` and `combination_method` verbatim into `rule_context`; map
+`spec_id`/`version` to `specification.id`/`version` and the scene's
+`mondo_id`/`inheritance_id` to `variant_context.disease`/`inheritance_mode`.
+Check `rule_set_id` only against the output resolution binding, never as an
+extra `rule_context` key. Never substitute `ClinGen_search_cspec` or guess
 inheritance/method values.
 
 ### Predictor Use
