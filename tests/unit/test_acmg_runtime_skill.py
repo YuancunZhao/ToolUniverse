@@ -30,7 +30,9 @@ def test_specialist_runs_resolve_evidence_validate_then_summary():
 
 def test_resolver_method_and_scene_are_copied_not_guessed():
     text = (SPECIALIST / "SKILL.md").read_text()
-    assert "combination_method` verbatim" in text
+    assert "combination_method` verbatim in `rule_context`" in text
+    assert "variant_context.disease`/`inheritance_mode`" in text
+    assert "not inserted into `rule_context`" in text
     assert "do not guess inheritance or method values" in text
     assert "gn019_point_v1" in text
     assert "PS4\nwithout PM2" in text
@@ -87,6 +89,7 @@ def test_report_first_screen_and_eval_one_two_use_calculator_receipts():
     assert "ClinGen_resolve_cspec" in case1["expected_output"]
     assert "ClinGen_search_cspec" not in case1["expected_output"]
     assert any("28 distinct evidence records" in item for item in case1["assertions"])
+    assert any("not as an extra rule_context key" in item for item in case1["assertions"])
     assert "without pre-injected Skill text" in case2["assertions"][0]
     assert "first-screen" in case2["assertions"][-1]
 
