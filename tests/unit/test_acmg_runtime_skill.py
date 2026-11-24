@@ -111,6 +111,28 @@ def test_report_template_leads_with_receipt_and_has_exact_external_heading(skill
         assert "only when the tool returns them" in text
 
 
+def test_unavailable_calculator_uses_a_dedicated_report_without_a_verdict():
+    """Keep the unavailability paragraph and external verdict in separate blocks."""
+    specialist = (SPECIALIST / "SKILL.md").read_text()
+    general = (GENERAL / "SKILL.md").read_text()
+    _, unavailable = specialist.split("### Calculator unavailable report", 1)
+    report = unavailable.split("```markdown\n", 1)[1].split("\n```", 1)[0]
+    heading, paragraph, sections = report.split("\n\n", 2)
+    assert heading == "# Calculator outcome: no calculator result this run"
+    assert paragraph == "本次未取得计算器结果，因此没有本次评估的分类或总分。"
+    assert [line for line in sections.splitlines() if line.startswith("## ")] == [
+        "## 外部专家组结论（引用）",
+        "## 已核实的证据与缺口",
+    ]
+    assert "Calculator unavailable report" in general
+    evals = json.loads((SPECIALIST / "evals/evals.json").read_text())["evals"]
+    case5 = next(item for item in evals if item["id"] == 5)
+    assert any(
+        "directional or provisional workflow verdict" in item
+        for item in case5["assertions"]
+    )
+
+
 def test_automatic_and_explicit_evals_require_the_same_tool_receipts():
     evals = json.loads((SPECIALIST / "evals/evals.json").read_text())["evals"]
     case1 = next(item for item in evals if item["id"] == 1)

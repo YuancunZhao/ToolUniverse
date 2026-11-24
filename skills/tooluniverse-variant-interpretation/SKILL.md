@@ -322,8 +322,9 @@ Class-based recommendations require a `computed` receipt and must follow its
 classification. On `needs_review` or without a calculator result, use
 Limitations & Uncertainties to explain the evidence needed to proceed.
 
-For a paused or unavailable result, use the opening for that status from the
-specialist's “Present the result” step. Follow with evidence gaps. Cite any
+If no calculator receipt is obtained, use the specialist’s complete
+“Calculator unavailable report” layout. For a paused result, use the opening
+for that status from the specialist’s “Present the result” step. Cite any
 external class in source-attributed sentences under
 `外部专家组结论（引用）`. Before sending, remove clinical adoption
 language anywhere in the report, including the external section. This
