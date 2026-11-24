@@ -322,6 +322,13 @@ Class-based recommendations require a `computed` receipt and must follow its
 classification. On `needs_review` or without a calculator result, use
 Limitations & Uncertainties to explain the evidence needed to proceed.
 
+For a paused or unavailable result, use the opening for that status from the
+specialist's “Present the result” step. Follow with evidence gaps. Cite any
+external class in source-attributed sentences under
+`外部专家组结论（引用）`. Before sending, remove clinical adoption
+language anywhere in the report, including the external section. This
+includes `临床报告可采用` and `最终建议分类` even when a source is cited.
+
 **Pathogenic/Likely Pathogenic**: Enhanced screening, risk-reducing options, drug dosing adjustment, reproductive counseling, family cascade screening.
 
 **VUS**: Do not use for medical decisions. Reinterpret in 1-2 years. Pursue functional studies and segregation data.

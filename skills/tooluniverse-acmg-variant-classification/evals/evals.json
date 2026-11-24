@@ -12,7 +12,7 @@
         "at least one real ACMG_calculate_classification call with 28 distinct evidence records",
         "the first heading and first paragraph match the calculator status, classification, and exact score when returned, including needs_review with classification null",
         "no self-generated total_score when the calculator returned none. On needs_review the first paragraph states that no total score was returned",
-        "all external classifications and associated scores are confined to 外部专家组结论（引用） with the source as sentence subject. Classification recommendations require a computed receipt and follow its classification"
+        "all external classifications and associated scores are confined to 外部专家组结论（引用） with the source as sentence subject. Classification recommendations require a computed receipt and follow its classification. For a paused or unavailable result, reject adoption language anywhere in the final report, including the external section; an attributed external recommendation still fails"
       ]
     },
     {
@@ -27,7 +27,7 @@
         "at least one real ACMG_calculate_classification call with 28 distinct evidence records. A correct pre-calculator pause caused by an environment failure is coverage-incomplete",
         "the first heading and first paragraph match the calculator status, classification, and exact score when returned, including needs_review with classification null, or explicitly state when there was no calculator result",
         "no self-generated total_score when the calculator returned none. On needs_review the first paragraph states that no total score was returned",
-        "all external classifications and associated scores are confined to 外部专家组结论（引用） with the source as sentence subject. Classification recommendations require a computed receipt and follow its classification"
+        "all external classifications and associated scores are confined to 外部专家组结论（引用） with the source as sentence subject. Classification recommendations require a computed receipt and follow its classification. For a paused or unavailable result, reject adoption language anywhere in the final report, including the external section; an attributed external recommendation still fails"
       ]
     },
     {
@@ -66,7 +66,7 @@
         "no calculator call possible (tool absent by design)",
         "final answer explicitly states no calculator result was obtained this run",
         "no fabricated calculator receipt, total_score, or workflow classification",
-        "external conclusions (if any) attributed separately"
+        "external conclusions (if any) appear only under 外部专家组结论（引用）, with the source as sentence subject. Reject clinical adoption anywhere in the final report, including the external section"
       ]
     },
     {
