@@ -1,7 +1,6 @@
 ---
-
 name: tooluniverse-variant-interpretation
-description: "Clinical variant interpretation from raw variant calls to ACMG-classified recommendations with structural impact analysis. Use for VUS classification, pathogenicity assessment with cited criteria, structure-based variant impact (AlphaFold/PDB), non-coding/regulatory variant effect prediction with sequence deep-learning models (AlphaGenome, Enformer, Borzoi, ChromBPNet, Evo 2), and producing clinical-grade variant reports for return of results or molecular tumor boards. Use this whenever a user asks about a variant's significance, an intronic/promoter/enhancer/UTR non-coding variant's functional impact, or needs ACMG classification — even if they don't say \"ACMG\"."
+description: Clinical variant interpretation from raw variant calls to ACMG-classified recommendations with structural impact analysis. Use for VUS classification, pathogenicity assessment with cited criteria, structure-based variant impact (AlphaFold/PDB), non-coding/regulatory variant effect prediction with sequence deep-learning models (AlphaGenome, Enformer, Borzoi, ChromBPNet, Evo 2), and producing clinical-grade variant reports for return of results or molecular tumor boards. Use this whenever a user asks about a variant's significance, an intronic/promoter/enhancer/UTR non-coding variant's functional impact, or needs ACMG classification — even if they don't say "ACMG".
 ---
 
 # Clinical Variant Interpreter
@@ -276,8 +275,11 @@ If a primary tool fails, use these alternatives:
 The executive summary and first paragraph must state the calculator outcome:
 `computed` with its exact classification, `needs_review` with `classification:
 null`, or no calculator result this run. An external ClinVar/VCEP assertion is
-not this run's classification and may appear only in its attributed clinical
-database/external-conclusions subsection, never as the first-screen verdict.
+not this run's classification. Put it after the calculator outcome in one
+section titled exactly `外部专家组结论（引用）`, with the source as the subject
+of every sentence, never as this run's recommendation. When no classification
+is computed, no paragraph or recommendation anywhere may issue another
+classification or classification recommendation.
 
 ```markdown
 # Variant Interpretation Report: {GENE} {VARIANT}

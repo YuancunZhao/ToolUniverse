@@ -155,9 +155,14 @@ reasons without the large evidence/citation payload.
 The first heading and first paragraph must lead with the calculator outcome:
 `computed` with its exact classification, `needs_review` with `classification:
 null`, or no calculator result this run. Never lead with a ClinVar/VCEP
-assertion, even when the calculator pauses or is unavailable. External
-conclusions may appear only in their attributed `External classifications`
-subsection, after the calculator outcome and all its fields.
+assertion, even when the calculator pauses or is unavailable. After the
+calculator outcome and all its fields, put every external assertion in one
+section titled exactly `外部专家组结论（引用）`. Write each sentence with its
+source as the subject (for example, "ClinGen Glaucoma VCEP classified this
+variant as ..."), never as this run's recommendation. When the calculator
+returns `needs_review`/`null` or is unavailable, no paragraph or recommendation
+anywhere in the report may issue another classification or classification
+recommendation.
 
 Report strictly according to what actually happened, in one of three
 situations:
@@ -250,7 +255,7 @@ Match the template to what actually happened — exactly one of:
 ## Met criteria: | Criterion | Strength | Rationale | Sources | Rule refs | Fact ids |
 ## Benign criteria: same columns
 ## Not met / not assessed / not applicable (with one-line reasons)
-## External classifications (attributed, not counted): ClinVar/VCEP entries
+## 外部专家组结论（引用）: [source as subject, e.g. ClinGen Glaucoma VCEP classified ...; never this run's recommendation]
 ## Gaps and unresolved items (what would change the result)
 ```
 

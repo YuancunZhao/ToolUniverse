@@ -276,8 +276,11 @@ If a primary tool fails, use these alternatives:
 The executive summary and first paragraph must state the calculator outcome:
 `computed` with its exact classification, `needs_review` with `classification:
 null`, or no calculator result this run. An external ClinVar/VCEP assertion is
-not this run's classification and may appear only in its attributed clinical
-database/external-conclusions subsection, never as the first-screen verdict.
+not this run's classification. Put it after the calculator outcome in one
+section titled exactly `外部专家组结论（引用）`, with the source as the subject
+of every sentence, never as this run's recommendation. When no classification
+is computed, no paragraph or recommendation anywhere may issue another
+classification or classification recommendation.
 
 ```markdown
 # Variant Interpretation Report: {GENE} {VARIANT}
