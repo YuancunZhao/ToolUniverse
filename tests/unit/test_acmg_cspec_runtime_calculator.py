@@ -1072,6 +1072,9 @@ def test_gn019_official_points_and_classification_boundaries(
     evidence = _gn019_evidence(
         *((item.split(":")[0], item.split(":")[1]) for item in met)
     )
+    if any(item.startswith("PP1:") for item in met):
+        for criterion in ("BA1", "BS1"):
+            evidence[CRITERIA.index(criterion)] = _ev(criterion, "not_met")
     data = _calculate_gn019(current, evidence)
 
     assert data["classification_status"] == "computed"
@@ -1129,6 +1132,42 @@ def test_gn019_official_constraints_pause_instead_of_inventing_rules(
     assert data["classification_status"] == "needs_review"
     assert data["classification"] is None
     assert any(item["reason"] == reason for item in data["review_reasons"]), data
+
+
+@pytest.mark.parametrize(
+    "criterion,status",
+    [
+        ("BA1", "not_assessed"),
+        ("BS1", "not_assessed"),
+        ("BS1", "needs_review"),
+        ("BA1", "not_applicable"),
+    ],
+)
+def test_gn019_pp1_requires_assessed_frequency_exclusions(
+    tmp_path, monkeypatch, criterion, status
+):
+    """An unresolved BA1 or BS1 blocks otherwise scorable PP1 evidence."""
+    _, _, current = _real_gn019_current(monkeypatch, tmp_path)
+    evidence = _gn019_evidence(
+        ("PS3", "Strong"), ("PP1", "Strong"), ("PM4", "Moderate")
+    )
+    for frequency_criterion in ("BA1", "BS1"):
+        evidence[CRITERIA.index(frequency_criterion)] = _ev(
+            frequency_criterion,
+            status if frequency_criterion == criterion else "not_met",
+        )
+
+    data = _calculate_gn019(current, evidence)
+
+    assert data["classification_status"] == "needs_review"
+    assert data["classification"] is None
+    reason = next(
+        item
+        for item in data["review_reasons"]
+        if item["reason"] == "pp1_frequency_exclusion_unresolved"
+    )
+    assert reason["detail"]["unresolved_statuses"] == {criterion: status}
+    assert reason["source_location"].endswith("#ruleSet-635003681-PP1")
 
 
 def test_gn019_ba1_or_unverified_frequency_pauses(tmp_path, monkeypatch):
@@ -1215,6 +1254,30 @@ def test_gn019_historical_replay_preserves_method_and_labels(tmp_path, monkeypat
     assert data["classification"] == "Likely Pathogenic"
     assert data["total_score"] == 6
     assert data["method"]["name"] == "gn019_point_v1"
+    assert data["resolution"]["historical"] is True
+    assert data["resolution"]["current_index_reconfirmed"] is False
+    assert data["resolution"]["replayed_from"] == current["resolution_id"]
+
+
+@pytest.mark.parametrize("response_mode", ["full", "summary"])
+def test_gn019_historical_frequency_review_preserves_verified_resolution(
+    tmp_path, monkeypatch, response_mode
+):
+    """A frequency review result still identifies the verified historical receipt."""
+    resolver, scene, current = _real_gn019_current(monkeypatch, tmp_path)
+    historical = resolver.run(dict(scene, snapshot_id=current["resolution_id"]))["data"]
+
+    data = _calculate_gn019(
+        historical,
+        _gn019_evidence(("BA1", "StandAlone")),
+        response_mode=response_mode,
+    )
+
+    assert data["classification_status"] == "needs_review"
+    assert data["classification"] is None
+    assert data["review_reasons"][0]["reason"] == "frequency_rule_unresolved"
+    assert data["method"]["name"] == "gn019_point_v1"
+    assert data["resolution"]["resolution_id"] == historical["resolution_id"]
     assert data["resolution"]["historical"] is True
     assert data["resolution"]["current_index_reconfirmed"] is False
     assert data["resolution"]["replayed_from"] == current["resolution_id"]

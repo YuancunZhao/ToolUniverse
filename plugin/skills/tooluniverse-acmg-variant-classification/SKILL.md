@@ -38,10 +38,31 @@ material is needed; the default response is short.
 
 | resolution_status | Action |
 |---|---|
-| `resolved` | Use `resolution_id` and `combination_method` verbatim in `rule_context`; map `spec_id`/`version` to `specification.id`/`version` and the scene's `mondo_id`/`inheritance_id` to `variant_context.disease`/`inheritance_mode`. `rule_set_id` is only checked against the output resolution binding, not inserted into `rule_context`. Carry sources and selected criteria into evidence assessment; do not guess inheritance or method values. |
-| `no_applicable_spec` | The current index was read and every candidate was explicitly excluded. Carry this `resolution_id` into the generic ACMG/AMP + SVI point path. A self-declared `no_released_spec` without the receipt is not enough. |
+| `resolved` | Set `rule_context.cspec_lookup_status` to `released_spec_found`. Populate the specification from the versioned sources below and carry the selected rules into evidence assessment. |
+| `no_applicable_spec` | The current index was read and every candidate was explicitly excluded. Set `rule_context.cspec_lookup_status` to `no_released_spec` and `rule_context.specification` to `null`. Carry the verified receipt into the generic ACMG/AMP + SVI point path. A self-declared `no_released_spec` without the receipt is not enough. |
 | `unresolved` | Stop formal classification and preserve the candidates and reason. Do not substitute generic rules. |
 | `lookup_failed` | Stop formal classification and report the failed current-index confirmation. It is not an empty result. |
+
+For either calculable path, copy the applicable values from the resolver's
+`data` verbatim:
+
+| Resolver field | Calculator input |
+|---|---|
+| `scene.gene` | `variant_context.gene` |
+| `scene.mondo_id` | `variant_context.disease` |
+| `scene.inheritance_id` | `variant_context.inheritance_mode` |
+| `resolution_id` | `rule_context.resolution_id` |
+| `combination_method` | `rule_context.combination_method` |
+| `spec_id` | `rule_context.specification.id` (resolved only) |
+| `version` | `rule_context.specification.version` (resolved only) |
+| `sources.official_page` | `rule_context.specification.source_url` (resolved only) |
+
+For `rule_context.specification.vcep`, use the panel label on that same-version
+official page, or the verified `affiliation.label` in the matching CSpec API
+record at `sources.api`. The GN019 2.1 official page identifies the panel as
+`Glaucoma VCEP`. Check the resolver's `rule_set_id` only against the calculator's
+`resolution.rule_set_id` if that block is returned. A pause without this block
+leaves the calculator binding unverified.
 
 For a versioned historical review, pass `snapshot_id` explicitly and mark the
 result **historical**. Replay is offline and never represents current Released
@@ -90,7 +111,8 @@ seven required fields: `criterion`, `status`, `strength`, `rationale`,
 additionally include the optional `svi_points` field: a positive finite number
 representing the sourced raw SVI points. The seven required fields remain
 required; `strength` stays a descriptive label when `svi_points` supplies the
-arithmetic. No other evidence-record keys are accepted. Consult
+arithmetic. Include `frequency_observation_ids` on verified frequency records
+as specified in step 6. Consult
 `SVI_REFERENCE.md` (same directory) for what each code requires. Statuses mean
 different things — do not merge them:
 - `met` — evidence affirmatively satisfies the criterion (requires legal
@@ -130,16 +152,15 @@ rather than automatically requiring review.
 
 **6. Call the calculator once with summary output.**
 `ACMG_calculate_classification` with exactly four fields:
-- `variant_context`: `{variant, gene, disease, inheritance_mode}` for the legacy generic path; add `{genomic_id, reference_genome}` whenever any CSpec frequency record carries `frequency_observation_ids`. Both are then mandatory and must match every observation exactly.
+- `variant_context`: `{variant, gene, disease, inheritance_mode}`. Use the validated variant identity and the resolver scene values from step 2. Add `{genomic_id, reference_genome}` whenever any CSpec frequency record carries `frequency_observation_ids`. Both are then mandatory and must match every observation exactly.
 - `rule_context`: `{cspec_lookup_status, specification: {id, version, source_url, vcep} | null, applicable_rules_complete, combination_method, resolution_id, response_mode="summary"}`
 - `evidence`: the 28 records, with `frequency_observation_ids` on each met BA1/BS1/PM2 item when a resolution is present
 - `blocking_issues`: explicit list (empty `[]` only when nothing is blocking)
 
-Do not add `spec_id`, `version`, `rule_set_id`, `mondo_id` or `inheritance_id`
-as extra `rule_context` keys. Only `resolution_id`, the four specification
-fields shown above, `applicable_rules_complete`, `combination_method` and
-`response_mode` are accepted. `rule_set_id` is verified from the returned
-`resolution` block instead.
+The keys above are the full calculator input. Set `applicable_rules_complete`
+to `true` only when the applicable rule material is complete. Keep `id`,
+`version`, `source_url` and `vcep` inside `specification`. Do not add `spec_id`,
+`version`, `rule_set_id`, `mondo_id` or `inheritance_id` to `rule_context`.
 
 The calculator validates the resolution and observation bindings, then executes
 the official combination table or generic point path. A Released CSpec without
@@ -152,24 +173,23 @@ explicitly needed; summary leads with outcome, method, version and review
 reasons without the large evidence/citation payload.
 
 **7. Present the result.**
-The first heading and first paragraph must lead with the calculator outcome:
-`computed` with its exact classification, `needs_review` with `classification:
-null`, or no calculator result this run. Never lead with a ClinVar/VCEP
-assertion, even when the calculator pauses or is unavailable. After the
-calculator outcome and all its fields, put every external assertion in one
-section titled exactly `外部专家组结论（引用）`. Write each sentence with its
-source as the subject (for example, "ClinGen Glaucoma VCEP classified this
-variant as ..."), never as this run's recommendation. When the calculator
-returns `needs_review`/`null` or is unavailable, no paragraph or recommendation
-anywhere in the report may issue another classification or classification
-recommendation.
+Lead the first heading and first paragraph with the calculator outcome and
+classification. Include `total_score` there only when the tool returns it.
+On `needs_review`, say `classification: null` and state that no total score
+was returned. Put all external classification assertions and their scores in
+the section titled exactly `外部专家组结论（引用）`, after the calculator result.
+Use the source as the subject of each assertion (for example, "ClinGen
+Glaucoma VCEP classified this variant as ...") and cite the source. On a pause
+or an unavailable calculator, use the gaps section for evidence or materials
+needed to proceed. Class-based recommendations require a `computed` receipt
+and must follow its classification.
 
 Report strictly according to what actually happened, in one of three
 situations:
 
-1. **Calculator returned `computed`:** quote the actual `classification`,
-   `total_score`, and per-criterion contributions verbatim from the return
-   value.
+1. **Calculator returned `computed`:** quote the actual `classification` and
+   `total_score` (when returned). Include point contributions for each criterion
+   only when the tool returns them. Summary output can omit those details.
 2. **Calculator returned `needs_review`:** `classification` stays null in
    the report. List EVERY `review_reasons` entry and what would resolve
    each. Show only the provisional contributions the calculator actually
@@ -240,27 +260,28 @@ not performing this workflow's classification.
 
 ## Output Format
 
-Match the template to what actually happened — exactly one of:
+Select the outcome that matches the tool response. Use each remaining section
+as applicable.
 
 ```markdown
-# ACMG Variant Classification Report
-## Variant: [HGVS] — Gene [symbol], transcript [MANE], type [variant type]
-## Applied specification: [CSpec id + version + VCEP] or [generic ACMG/AMP 2015 + SVI]
-## Calculator outcome: computed | needs_review | not obtained this run
-## Classification: [verbatim from the calculator return] | null (withheld)
-   | not obtained this run
-## Score: [verbatim total_score] | [no total_score — provisional
-   pathogenic/benign points only, as returned] | none
-## Review reasons: [every entry, verbatim] | n/a
-## Met criteria: | Criterion | Strength | Rationale | Sources | Rule refs | Fact ids |
-## Benign criteria: same columns
-## Not met / not assessed / not applicable (with one-line reasons)
-## 外部专家组结论（引用）: [source as subject, e.g. ClinGen Glaucoma VCEP classified ...; never this run's recommendation]
-## Gaps and unresolved items (what would change the result)
+# Calculator outcome: [computed, classification: {classification}, total_score: {score} if returned | needs_review, classification: null | no calculator result this run]
+
+[State the outcome first. On a pause, give `needs_review` and `classification: null`, and state that no total score was returned. For a computed result, copy the exact classification and any returned total_score. If the call did not return a result, say so.]
+
+## Variant identity and applicable specification
+## Review reasons and provisional points returned by the calculator
+## Met pathogenic and benign criteria
+## Other criteria and reasons they were not counted
+## 外部专家组结论（引用）
+
+[Attribute each external classification and any accompanying score to its source.]
+
+## Gaps and unresolved items
 ```
 
-The three "Calculator outcome" rows must agree with the actual return
-value (or its absence); never mix a discussion-grade assessment into them.
+For the criteria table, give the criterion, strength, rationale, sources, rule
+references, and fact IDs. Include the specification and resolution binding when
+verified, and provisional points only when the calculator returns them.
 
 ## Deeper Guidance
 

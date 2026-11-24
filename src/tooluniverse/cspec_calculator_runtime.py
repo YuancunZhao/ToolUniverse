@@ -177,6 +177,9 @@ def execute_resolution_snapshot(
         return _review("cspec_scene_binding_mismatch", scene_error, spec_id)
     frequency = validate_frequency_evidence(snapshot, evidence, variant_context)
     if "classification_status" in frequency:
+        if verified_method == GN019_METHOD:
+            frequency["method"] = {"name": verified_method}
+            frequency["resolution"] = _resolution_block(snapshot)
         return frequency
     by_criterion = {record["criterion"]: record for record in evidence}
     if verified_method == GN019_METHOD:
