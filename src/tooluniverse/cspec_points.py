@@ -85,24 +85,31 @@ def build_gn019_point_material(
         category = row.get("data-cspec-inference")
         if category == "Uncertain Significance":
             category = "VUS"
-        single = row.select_one("span.value.single")
-        if single is not None:
-            value = int(single.get_text(strip=True))
+        range_values = {}
+        for bound in ("single", "min", "max"):
+            values = row.select(f"span.value.{bound}:not(.hide)")
+            if len(values) > 1:
+                return (
+                    None,
+                    f"classification row {category} has a duplicate {bound} value",
+                )
+            if values:
+                range_values[bound] = values[0].get_text(strip=True)
+        if set(range_values) == {"single"}:
+            value = int(range_values["single"])
             if category == "Pathogenic":
                 bounds = {"minimum": value, "maximum": None}
             elif category == "Benign":
                 bounds = {"minimum": None, "maximum": value}
             else:
                 return None, f"unexpected single-value category: {category}"
-        else:
-            minimum = row.select_one("span.value.min")
-            maximum = row.select_one("span.value.max")
-            if minimum is None or maximum is None:
-                return None, f"classification row {category} has no complete range"
+        elif set(range_values) == {"min", "max"}:
             bounds = {
-                "minimum": int(minimum.get_text(strip=True)),
-                "maximum": int(maximum.get_text(strip=True)),
+                "minimum": int(range_values["min"]),
+                "maximum": int(range_values["max"]),
             }
+        else:
+            return None, f"classification row {category} has no unambiguous range"
         bounds["source_location"] = f"{page_url}#point-rules-panel-{rule_set_id}"
         ranges[category] = bounds
     if set(ranges) != set(GN019_BASELINE_RANGES):
@@ -118,25 +125,49 @@ def build_gn019_point_material(
                 f"GN019 point range differs from the verified 2.1 baseline: {category}",
             )
 
+    children = {}
+    for child in rule_set.select(
+        "tr.criteria-code.child[data-cspec-cc-label]:not(.hide)"
+    ):
+        criterion = child["data-cspec-cc-label"]
+        if criterion in children:
+            return None, f"criterion {criterion} has duplicate visible child rows"
+        children[criterion] = child
+
     point_values = {}
     point_sources = {}
-    for parent in rule_set.select("tr.criteria-code.parent[data-cspec-cc-label]"):
-        criterion = parent.get("data-cspec-cc-label")
-        child = parent.find_next_sibling("tr")
-        if child is None or child.get("data-cspec-cc-label") != criterion:
+    for parent in rule_set.select(
+        "tr.criteria-code.parent[data-cspec-cc-label]:not(.hide)"
+    ):
+        criterion = parent["data-cspec-cc-label"]
+        if criterion in point_sources:
+            return None, f"criterion {criterion} has duplicate visible parent rows"
+        child = children.get(criterion)
+        if child is None or child is not parent.find_next_sibling("tr"):
             return None, f"criterion {criterion} has no matching child row"
         point_sources[criterion] = f"{page_url}#ruleSet-{rule_set_id}-{criterion}"
-        for strength_node in child.select(".strength-spec"):
-            classes = set(strength_node.get("class") or [])
-            if "hide" in classes:
-                continue
+        visible_strengths = set()
+        for strength_node in child.select(".strength-spec:not(.hide)"):
             strength = _STRENGTHS.get(strength_node.get("data-cspec-strength"))
             if strength is None:
                 return None, f"criterion {criterion} has an unknown strength"
-            point_node = strength_node.select_one(".default-point-value .value")
-            if point_node is None:
+            if strength in visible_strengths:
+                return (
+                    None,
+                    f"criterion {criterion} has duplicate visible {strength} strengths",
+                )
+            visible_strengths.add(strength)
+            point_nodes = strength_node.select(
+                ".default-point-value:not(.hide) .value:not(.hide)"
+            )
+            if len(point_nodes) > 1:
+                return (
+                    None,
+                    f"criterion {criterion}_{strength} has duplicate visible point values",
+                )
+            if not point_nodes:
                 continue
-            raw_point = point_node.get_text(" ", strip=True)
+            raw_point = point_nodes[0].get_text(" ", strip=True)
             try:
                 point = int(raw_point)
             except ValueError:
@@ -323,13 +354,22 @@ def execute_gn019_points(
                     constraint["text"],
                     constraint["source_location"],
                 )
-        elif kind == "excludes":
-            if evidence[constraint["criterion"]].get("status") == "met" and any(
-                evidence[code].get("status") == "met" for code in constraint["excludes"]
-            ):
+        elif (
+            kind == "excludes"
+            and evidence[constraint["criterion"]].get("status") == "met"
+        ):
+            unresolved = {
+                code: evidence[code].get("status")
+                for code in constraint["excludes"]
+                if evidence[code].get("status") != "not_met"
+            }
+            if unresolved:
                 return _review(
-                    "pp1_frequency_conflict",
-                    constraint["text"],
+                    "pp1_frequency_exclusion_unresolved",
+                    {
+                        "official_text": constraint["text"],
+                        "unresolved_statuses": unresolved,
+                    },
                     constraint["source_location"],
                 )
 

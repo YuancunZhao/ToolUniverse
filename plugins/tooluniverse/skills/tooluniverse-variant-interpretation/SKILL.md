@@ -1,6 +1,7 @@
 ---
+
 name: tooluniverse-variant-interpretation
-description: Clinical variant interpretation from raw variant calls to ACMG-classified recommendations with structural impact analysis. Use for VUS classification, pathogenicity assessment with cited criteria, structure-based variant impact (AlphaFold/PDB), non-coding/regulatory variant effect prediction with sequence deep-learning models (AlphaGenome, Enformer, Borzoi, ChromBPNet, Evo 2), and producing clinical-grade variant reports for return of results or molecular tumor boards. Use this whenever a user asks about a variant's significance, an intronic/promoter/enhancer/UTR non-coding variant's functional impact, or needs ACMG classification — even if they don't say "ACMG".
+description: "Clinical variant interpretation from raw variant calls to ACMG-classified recommendations with structural impact analysis. Use for VUS classification, pathogenicity assessment with cited criteria, structure-based variant impact (AlphaFold/PDB), non-coding/regulatory variant effect prediction with sequence deep-learning models (AlphaGenome, Enformer, Borzoi, ChromBPNet, Evo 2), and producing clinical-grade variant reports for return of results or molecular tumor boards. Use this whenever a user asks about a variant's significance, an intronic/promoter/enhancer/UTR non-coding variant's functional impact, or needs ACMG classification — even if they don't say \"ACMG\"."
 ---
 
 # Clinical Variant Interpreter
@@ -235,13 +236,17 @@ their genes, and their candidate adjudication flow (including
 unresolved-scope candidates and material completeness) is maintained ONCE
 in the unified ACMG skill -- see its `SKILL.md` step 2. This skill's job
 ends at collecting the specification material and handing off through
-`ClinGen_resolve_cspec(gene=..., mondo_id=..., inheritance_id=...)`. Carry
-`resolution_id` and `combination_method` verbatim into `rule_context`; map
-`spec_id`/`version` to `specification.id`/`version` and the scene's
-`mondo_id`/`inheritance_id` to `variant_context.disease`/`inheritance_mode`.
-Check `rule_set_id` only against the output resolution binding, never as an
-extra `rule_context` key. Never substitute `ClinGen_search_cspec` or guess
-inheritance/method values.
+`ClinGen_resolve_cspec(gene=..., mondo_id=..., inheritance_id=...)`. Apply the
+specialist's field map. Use `released_spec_found` for a resolved receipt or
+`no_released_spec` with `specification: null` for a verified `no_applicable_spec`
+receipt. Carry `resolution_id` and `combination_method` into `rule_context`,
+and `scene.gene`, `scene.mondo_id` and `scene.inheritance_id` into
+`variant_context.gene`, `.disease` and `.inheritance_mode`. For a resolved
+receipt, fill `specification.id`, `.version` and `.source_url` from `spec_id`,
+`version` and `sources.official_page`. Use the same-version official VCEP
+label for `specification.vcep`. Check `rule_set_id` against the calculator's
+`resolution.rule_set_id` when returned. Stop formal classification when the
+resolver cannot establish the applicable specification.
 
 ### Predictor Use
 
@@ -272,27 +277,38 @@ If a primary tool fails, use these alternatives:
 
 ## Output Structure
 
-The executive summary and first paragraph must state the calculator outcome:
-`computed` with its exact classification, `needs_review` with `classification:
-null`, or no calculator result this run. An external ClinVar/VCEP assertion is
-not this run's classification. Put it after the calculator outcome in one
-section titled exactly `外部专家组结论（引用）`, with the source as the subject
-of every sentence, never as this run's recommendation. When no classification
-is computed, no paragraph or recommendation anywhere may issue another
-classification or classification recommendation.
+For a germline small-variant classification report, lead the first heading and
+first paragraph with the calculator outcome. Show the exact classification and
+`total_score` when returned. On `needs_review`, report `classification: null`
+and say that no total score was returned. Include provisional points or
+per-criterion contributions only when returned. If the run obtained no
+calculator result, state that first. Only a `computed` receipt supplies this
+workflow's classification.
+
+Keep every external classification and its associated score in the section
+titled exactly `外部专家组结论（引用）`. Write each assertion with the source as the
+subject and cite it. These rules override the output examples in `EXAMPLES.md`
+and the placement of clinical database classifications in `CHECKLIST.md`.
 
 ```markdown
-# Variant Interpretation Report: {GENE} {VARIANT}
-## Executive Summary
+# Calculator outcome: [computed, classification: {classification}, total_score: {score} if returned | needs_review, classification: null | no calculator result this run]
+
+[State the outcome first. On a pause, give `needs_review` and `classification: null`, and state that no total score was returned. For a computed result, copy the exact classification and any returned total_score. If the call did not return a result, say so.]
+
+## Calculator details and review reasons
 ## 1. Variant Identity
 ## 2. Population Data
 ## 3. Clinical Database Evidence
 ## 4. Computational Predictions
 ## 5. Structural Analysis
 ## 6. Literature Evidence
-## 7. ACMG Classification
-## 8. Clinical Recommendations
-## 9. Limitations & Uncertainties
+## 7. ACMG Evidence Assessment
+## 外部专家组结论（引用）
+
+[Attribute each external classification and any accompanying score to its source.]
+
+## Clinical Recommendations [omit unless the calculator returned computed]
+## Limitations & Uncertainties
 ## Data Sources
 ```
 
@@ -301,6 +317,10 @@ File naming: `{GENE}_{VARIANT}_interpretation_report.md`
 ---
 
 ## Clinical Recommendations
+
+Class-based recommendations require a `computed` receipt and must follow its
+classification. On `needs_review` or without a calculator result, use
+Limitations & Uncertainties to explain the evidence needed to proceed.
 
 **Pathogenic/Likely Pathogenic**: Enhanced screening, risk-reducing options, drug dosing adjustment, reproductive counseling, family cascade screening.
 

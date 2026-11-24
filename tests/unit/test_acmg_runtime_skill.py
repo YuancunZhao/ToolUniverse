@@ -30,10 +30,22 @@ def test_specialist_runs_resolve_evidence_validate_then_summary():
 
 def test_resolver_method_and_scene_are_copied_not_guessed():
     text = (SPECIALIST / "SKILL.md").read_text()
-    assert "combination_method` verbatim in `rule_context`" in text
-    assert "variant_context.disease`/`inheritance_mode`" in text
-    assert "not inserted into `rule_context`" in text
-    assert "do not guess inheritance or method values" in text
+    for marker in (
+        "`rule_context.cspec_lookup_status` to `released_spec_found`",
+        "`rule_context.cspec_lookup_status` to `no_released_spec`",
+        "`scene.gene` | `variant_context.gene`",
+        "`scene.mondo_id` | `variant_context.disease`",
+        "`scene.inheritance_id` | `variant_context.inheritance_mode`",
+        "`resolution_id` | `rule_context.resolution_id`",
+        "`combination_method` | `rule_context.combination_method`",
+        "`spec_id` | `rule_context.specification.id`",
+        "`version` | `rule_context.specification.version`",
+        "`sources.official_page` | `rule_context.specification.source_url`",
+        "Glaucoma VCEP",
+        "`affiliation.label`",
+        "`resolution.rule_set_id` if that block is returned",
+    ):
+        assert marker in text
     assert "gn019_point_v1" in text
     assert "PS4\nwithout PM2" in text
     assert "BA1/BS1/PM2 or variant exemptions" in text
@@ -76,35 +88,48 @@ def test_general_skill_keeps_collection_and_delegates_formal_runtime():
     assert "identity" in text.casefold()
 
 
-def test_report_first_screen_and_eval_one_two_use_calculator_receipts():
-    specialist_text = (SPECIALIST / "SKILL.md").read_text()
-    general_text = (GENERAL / "SKILL.md").read_text()
-    assert (
-        "first heading and first paragraph must lead with the calculator outcome"
-        in specialist_text
-    )
-    assert "外部专家组结论（引用）" in specialist_text
-    assert "source as the subject" in specialist_text
-    assert "no paragraph or recommendation" in specialist_text
-    assert "外部专家组结论（引用）" in general_text
-    assert "no paragraph or recommendation anywhere may issue another" in general_text
-    assert (
-        "ClinGen_resolve_cspec(gene=..., mondo_id=..., inheritance_id=...)"
-        in general_text
-    )
+@pytest.mark.parametrize("skill", [SPECIALIST, GENERAL], ids=["specialist", "general"])
+def test_report_template_leads_with_receipt_and_has_exact_external_heading(skill):
+    """Check the displayed template as well as the surrounding instructions."""
+    text = (skill / "SKILL.md").read_text()
+    template = text.split("```markdown\n", 1)[1].split("\n```", 1)[0]
+    heading, first_paragraph, sections = template.split("\n\n", 2)
+    assert heading.startswith("# Calculator outcome:")
+    assert "needs_review, classification: null" in heading
+    assert "total_score" in heading
+    assert "no calculator result this run" in heading
+    assert "no total score was returned" in first_paragraph
+    assert sections.splitlines().count("## 外部专家组结论（引用）") == 1
+    assert "source as the subject" in " ".join(text.split())
+    if skill == GENERAL:
+        assert "Class-based recommendations require a `computed` receipt" in text
+        assert "override the output examples in `EXAMPLES.md`" in text
+    else:
+        assert "only when the tool returns them" in text
 
+
+def test_automatic_and_explicit_evals_require_the_same_tool_receipts():
     evals = json.loads((SPECIALIST / "evals/evals.json").read_text())["evals"]
     case1 = next(item for item in evals if item["id"] == 1)
     case2 = next(item for item in evals if item["id"] == 2)
     assert "ClinGen_resolve_cspec" in case1["expected_output"]
     assert "ClinGen_search_cspec" not in case1["expected_output"]
-    assert any("28 distinct evidence records" in item for item in case1["assertions"])
-    assert any(
-        "not as an extra rule_context key" in item for item in case1["assertions"]
-    )
     assert "without pre-injected Skill text" in case2["assertions"][0]
-    assert "外部专家组结论（引用）" in case2["assertions"][-1]
-    assert "no paragraph or recommendation issues another classification" in case2["assertions"][-1]
+    assert "full candidate Codex skill distribution" in case2["assertions"][0]
+    for case in (case1, case2):
+        assertions = " ".join(case["assertions"])
+        for marker in (
+            "real ClinGen_resolve_cspec call",
+            "MONDO:0005338",
+            "HP:0000006",
+            "released_spec_found",
+            "specification.source_url",
+            "specification.vcep",
+            "28 distinct evidence records",
+            "no self-generated total_score",
+            "外部专家组结论（引用）",
+        ):
+            assert marker in assertions, (case["id"], marker)
 
 
 def test_versioned_rule_eval_is_registered():

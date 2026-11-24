@@ -1,8 +1,10 @@
 """GN019 point-material identity and DOM boundary regressions."""
 
+from copy import copy
 from pathlib import Path
 
 import pytest
+from bs4 import BeautifulSoup
 
 from tooluniverse.cspec_points import build_gn019_point_material
 
@@ -79,3 +81,45 @@ def test_builder_rejects_wrong_identity_host_and_malformed_ranges(
 
     assert material is None
     assert expected in error
+
+
+@pytest.mark.parametrize(
+    "node_type",
+    ["criterion", "criterion details", "strength", "point value", "range value"],
+)
+def test_gn019_builder_rejects_duplicate_visible_rule_nodes(node_type):
+    """Ambiguous markup must never become executable point material."""
+    soup = BeautifulSoup(PAGE, "html.parser")
+    parent = soup.select_one('tr.criteria-code.parent[data-cspec-cc-label="PM4"]')
+    child = parent.find_next_sibling("tr")
+    strength = child.select_one('.strength-spec[data-cspec-strength="Moderate"]')
+    point = strength.select_one(".default-point-value .value")
+
+    if node_type == "criterion":
+        duplicate_child = copy(child)
+        duplicate_child["class"].remove("child")
+        child.insert_after(copy(parent), duplicate_child)
+    elif node_type == "criterion details":
+        child.insert_after(copy(child))
+    elif node_type == "strength":
+        duplicate = copy(strength)
+        duplicate.select_one(".default-point-value .value").string = "8"
+        strength.insert_after(duplicate)
+    elif node_type == "point value":
+        duplicate = copy(point)
+        duplicate.string = "8"
+        point.insert_after(duplicate)
+    else:
+        threshold = soup.select_one(
+            'tr[data-cspec-inference="Pathogenic"] .value.single'
+        )
+        duplicate = copy(threshold)
+        duplicate.string = "11"
+        threshold.insert_after(duplicate)
+
+    material, error = build_gn019_point_material(
+        "GN019", "2.1", "635003681", URL, str(soup)
+    )
+
+    assert material is None
+    assert error and "duplicate" in error
