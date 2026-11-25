@@ -121,8 +121,8 @@ def test_unavailable_calculator_uses_a_dedicated_report_without_a_verdict():
     assert heading == "# Calculator outcome: no calculator result this run"
     assert paragraph == "本次未取得计算器结果，因此没有本次评估的分类或总分。"
     assert [line for line in sections.splitlines() if line.startswith("## ")] == [
-        "## 外部专家组结论（引用）",
         "## 已核实的证据与缺口",
+        "## 外部专家组结论（引用）",
     ]
     assert "Calculator unavailable report" in general
     evals = json.loads((SPECIALIST / "evals/evals.json").read_text())["evals"]

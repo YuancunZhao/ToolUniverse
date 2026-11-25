@@ -304,26 +304,29 @@ verified, and provisional points only when the calculator returns them.
 
 For an unavailable result, copy the heading and opening sentence below
 exactly in a Chinese report. In other languages, translate only the opening
-sentence and the evidence section heading. After the opening, write the
-sections in this order. Put all external classifications and scores in
-the source-attributed section. Use the evidence section for variant identity,
-raw observations, individual criteria, limitations and the missing calculator.
-Omit any opening or closing verdict, provisional classification, evidence
-direction, combined score or clinical recommendation. An external authority's
-label can appear only in its cited sentence under the external section.
+sentence, the evidence section heading, and the blocker bullet. Use the
+evidence section for bullet points with variant identity, raw observations,
+individual criteria and missing inputs. Close that section with the blocker
+bullet shown below. Use only source-attributed sentences for external
+classifications and scores in the final section. Outside it, refer to
+external data generically without repeating a grade or score, including in
+disclaimers or reminders. End the report after the cited external section.
+Omit any workflow verdict, evidence direction, combined score or clinical
+recommendation.
 
 ```markdown
 # Calculator outcome: no calculator result this run
 
 本次未取得计算器结果，因此没有本次评估的分类或总分。
 
+## 已核实的证据与缺口
+
+- [Variant identity, verified raw observations and additional missing inputs.]
+- 缺口：本次未取得 `ACMG_calculate_classification` 的回执。
+
 ## 外部专家组结论（引用）
 
 [Only source-subject sentences with direct citations, or state that no external classification was verified.]
-
-## 已核实的证据与缺口
-
-[Give the variant, verified facts and the missing inputs or tool. End with the blocker rather than an assessment of pathogenicity.]
 ```
 
 ## Deeper Guidance
