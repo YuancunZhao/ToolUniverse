@@ -1,7 +1,7 @@
 ---
+
 name: tooluniverse-acmg-variant-classification
-description: Systematic ACMG/AMP germline small-variant classification with all 28 criteria (PVS1, PS1-4, PM1-6, PP1-5, BA1, BS1-4, BP1-7) under the applicable ClinGen CSpec/VCEP specification where one exists. Evaluates every criterion against raw facts, then calls the deterministic ACMG_calculate_classification calculator (Tavtigian 2020 point system) for the five-tier verdict (Pathogenic / Likely Pathogenic / VUS / Likely Benign / Benign) with cited evidence per criterion. Use for variant interpretation, VUS resolution, and pathogenicity assessment. Combines CSpec lookups, ClinVar, gnomAD, computational predictors, and gene-mechanism context.
-disable-model-invocation: true
+description: "Systematic ACMG/AMP germline small-variant classification with all 28 criteria (PVS1, PS1-4, PM1-6, PP1-5, BA1, BS1-4, BP1-7) under the applicable ClinGen CSpec/VCEP specification where one exists. Evaluates every criterion against raw facts, then calls the deterministic ACMG_calculate_classification calculator (Tavtigian 2020 point system) for the five-tier verdict (Pathogenic / Likely Pathogenic / VUS / Likely Benign / Benign) with cited evidence per criterion. Use for variant interpretation, VUS resolution, and pathogenicity assessment. Combines CSpec lookups, ClinVar, gnomAD, computational predictors, and gene-mechanism context."
 ---
 
 # ACMG/AMP Germline Small-Variant Classification
@@ -89,6 +89,34 @@ computational predictions, ClinVar/CIViC entries, functional data, domain
 architecture, segregation/phenotype from the requester and literature. Facts
 you could not obtain are recorded as gaps, not as evidence.
 
+For a missense variant with a published missense constraint region (MCR)
+record, verify the versioned MANE transcript, genomic position, and released
+region with the original data. Supply the original missense
+observed/expected (OE) field, source release, and region identity to
+`ACMG_assess_regional_missense_constraint`. Where the release uses a
+stable, unversioned transcript ID, verify the MANE mapping first. For a
+release without a region ID, use its transcript ID and original genomic
+interval to identify that row. Provide the resolved CSpec context, the
+disease mechanism, and the source for any significant local depletion.
+For a legacy PM1 assessment, also provide an independently sourced
+hotspot or critical-domain fact and the strength it supports.
+
+The default calibration is `2026_v3`, the Wang/Chao 2026 v3 preprint
+research calibration. Use `2024_pm1` only when explicitly requested,
+with matching legacy data. An applicable Released CSpec takes
+precedence. The assessment is limited to transcripts with multiple
+published MCRs as a project restriction; a single-MCR transcript returns
+`needs_review` and is recorded as an unscored claim. Call the assessor
+after the CSpec lookup and before the single
+`ACMG_calculate_classification` call. Submit the
+returned `evidence_record` only if the selected rules permit that
+calibration and the record applies to the disease scenario. Use the
+assessor's reason to document any unscored claim and carry a material
+unresolved issue into `blocking_issues`. Use the assessor's reported
+points for display only. The
+[regional calibration tables](SVI_REFERENCE.md#regional-missense-oe-research-calibrations)
+show the evidence codes, thresholds, and scope.
+
 **4. Evaluate all 28 criteria, one record each.**
 For every code (PVS1, PS1–PS4, PM1–PM6, PP1–PP5, BA1, BS1–BS4, BP1–BP7) record
 seven required fields: `criterion`, `status`, `strength`, `rationale`,
@@ -112,7 +140,14 @@ different things — do not merge them:
 Each scoring fact gets a stable `evidence_ids` entry. The same fact under two
 codes (e.g., one functional assay driving both PS3 and PM1) must be sent to
 review — the calculator enforces this. Different facts from the same paper are
-NOT duplicates. PP4/PS4 proband-set independence is decided here, before the
+NOT duplicates. For regional missense OE, keep the assessor's
+`evidence_ids` unchanged: they carry the release-specific `fact_id` and
+an observation id shared by every release of one transcript. Select one
+calibration for that observation and use one evidence code. Agreement
+across releases of the same regional measurement does not give
+independent support. A separate PM1 finding may support PM1 if it stands
+on its own without the OE assigned to PP2.
+PP4/PS4 proband-set independence is decided here, before the
 calculator call: a proband counts for PP4 or PS4, never both (Biesecker et
 al. 2024). Confirmed independent (distinct probands, families, or fact
 identities — different papers or different `evidence_ids` alone do not prove
@@ -164,6 +199,15 @@ situations:
    reasoning, or an external classification must not be presented as a
    classification completed by this workflow.
 
+When regional OE was considered, report its raw value, release, transcript
+and region ID, the calibration and strength reached, and whether the
+evidence entered the calculator. Identify Wang/Chao v3 as a preprint
+calibration. Explain that ACGS 2026 permits compelling local constraint
+for PP2 in an appropriate mechanism and requires independent evidence for
+PM1. Mention that legacy PM1 can be selected explicitly and report
+`superseded_by_v3` when selected. Identify the calculator result as
+Tavtigian 2020.
+
 Attribute external conclusions separately in every situation: a ClinVar
 expert-panel classification or a VCEP assertion is someone else's answer —
 cite it as such; it is never your PP5/BP6 (both retired).
@@ -183,6 +227,7 @@ not performing this workflow's classification.
 | Predictions | `MyVariant_query_variants` (REVEL/CADD/AlphaMissense/SpliceAI), `EnsemblVEP_annotate_hgvs` |
 | Clinical DBs | `ClinVar_search_variants`, `ClinVar_get_variant_details`, `civic_get_variants_by_gene`, `ClinGen_get_variant_classifications` (VCEP-classified variants) |
 | Domains/mechanism | `UniProt_get_function_by_accession`, `InterPro_get_entries_for_protein`, `alphafold_get_prediction` |
+| Regional missense evidence | `ACMG_assess_regional_missense_constraint` after CSpec and source verification |
 | Literature | `PubMed_search_articles`, `EuropePMC_search_articles` |
 | Classification | `ACMG_calculate_classification` (the only classifier) |
 
@@ -236,6 +281,9 @@ Match the template to what actually happened — exactly one of:
 ## Review reasons: [every entry, verbatim] | n/a
 ## Met criteria: | Criterion | Strength | Rationale | Sources | Rule refs | Fact ids |
 ## Benign criteria: same columns
+## Regional missense constraint (when considered)
+[OE, release, region, research calibration and strength, evidence used or withheld]
+[ACGS 2026 applicability and legacy PM1 availability or selection]
 ## Not met / not assessed / not applicable (with one-line reasons)
 ## External classifications (attributed, not counted): ClinVar/VCEP entries
 ## Gaps and unresolved items (what would change the result)
