@@ -853,7 +853,7 @@
   },
   {
     "name": "ACMG_assess_regional_missense_constraint",
-    "description": "Assess a published gnomAD regional missense OE observation as one ACMG evidence criterion. Defaults to the Wang/Chao 2026 v3 preprint (PP2/BP1); 2024_pm1 explicitly selects the legacy PM1/BP4 calibration. Applies Released CSpec precedence, transcript and region checks, disease-mechanism and independent PM1 eligibility. Returns a calculator evidence record when eligible and an assessment reason for review. Source records and clinical context are verified by the caller.",
+    "description": "Assess a published gnomAD regional missense OE observation as one ACMG evidence criterion. Defaults to the Wang/Chao 2026 v3 preprint (PP2/BP1); 2024_pm1 explicitly selects the legacy PM1/BP4 calibration. Only legacy BP4 is restricted to transcripts with multiple MCRs. Applies Released CSpec precedence, transcript and region checks, the ACGS disease-mechanism context of each code (PP2 needs common missense, BP1 needs a primarily truncating mechanism), and independent PM1 eligibility. Returns a calculator evidence record when eligible and an assessment reason for review. Source records and clinical context are verified by the caller.",
     "type": "ClinicalCalculatorTool",
     "parameter": {
       "type": "object",
@@ -898,9 +898,10 @@
         "missense_mechanism": {
           "type": "string",
           "minLength": 1,
-          "description": "Whether missense is a common mechanism for the selected disease.",
+          "description": "Disease mechanism of the gene: common means missense variants are a common mechanism (ACGS PP2 context); truncating means disease is caused primarily by truncating variants (ACGS BP1 context); absent means missense is established not to be the mechanism; unknown means the mechanism is not established.",
           "enum": [
             "common",
+            "truncating",
             "absent",
             "unknown"
           ]
@@ -1005,7 +1006,8 @@
             },
             "region_count": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "description": "Number of MCR rows published for the transcript. Only the 2024 BP4 calibration is restricted to transcripts with multiple MCRs."
             }
           },
           "required": [

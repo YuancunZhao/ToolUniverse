@@ -23,6 +23,17 @@ _POINTS_REF = (
     "Tavtigian et al. 2020 (evidence points): https://doi.org/10.1002/humu.24088"
 )
 _PM1_REF = "Pejaver et al. 2022 (combined PP3 and PM1 limit): https://doi.org/10.1016/j.ajhg.2022.10.013"
+# ACGS defines each code by its own disease mechanism: PP2 for a gene in which
+# missense is a common mechanism, BP1 for one in which primarily truncating
+# variants cause disease. The legacy PM1 and BP4 routes have no such requirement.
+_REQUIRED_MECHANISM = {"PP2": "common", "BP1": "truncating"}
+_MECHANISM_RATIONALE = {
+    "PP2": "Confirm that missense is a common disease mechanism for PP2.",
+    "BP1": (
+        "ACGS BP1 applies to a missense variant in a gene for which primarily "
+        "truncating variants are known to cause disease; confirm that context for BP1."
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -218,11 +229,11 @@ def assess_regional_missense_constraint(arguments: dict[str, Any]) -> dict[str, 
             "Confirm a missense variant on the selected transcript.",
         )
     mechanism = arguments.get("missense_mechanism")
-    if mechanism not in ("common", "absent", "unknown"):
+    if mechanism not in ("common", "truncating", "absent", "unknown"):
         return finish(
             "error",
             "invalid_missense_mechanism",
-            "Choose common, absent, or unknown for the disease mechanism.",
+            "Choose common, truncating, absent, or unknown for the disease mechanism.",
         )
 
     oe = arguments.get("oe")
@@ -275,12 +286,6 @@ def assess_regional_missense_constraint(arguments: dict[str, Any]) -> dict[str, 
         return finish(
             "error", "invalid_region_count", "Supply a positive published region count."
         )
-    if region_count == 1:
-        return finish(
-            "needs_review",
-            "single_region_transcript",
-            "This workflow requires a transcript with multiple published MCRs.",
-        )
 
     variant = arguments.get("variant_position")
     chrom, start, end = (source.get(key) for key in ("chrom", "start", "end"))
@@ -330,28 +335,30 @@ def assess_regional_missense_constraint(arguments: dict[str, Any]) -> dict[str, 
             "calibration_not_allowed",
             "The applicable rules do not permit this research calibration.",
         )
-    if mechanism == "absent":
-        return finish(
-            "needs_review",
-            "missense_mechanism_absent",
-            "The selected disease has no established missense mechanism for this regional route.",
-        )
     if criterion is None:
         return finish(
             "not_met",
             "no_calibrated_threshold_met",
             "The published OE falls outside the evidence thresholds for this calibration.",
         )
+    # The 2024 BP4 calibration alone was derived from multi-MCR transcripts.
+    if criterion == "BP4" and region_count == 1:
+        return finish(
+            "needs_review",
+            "single_region_transcript",
+            "Only the 2024 BP4 calibration was established for transcripts with multiple MCRs.",
+        )
+    required_mechanism = _REQUIRED_MECHANISM.get(criterion)
+    if required_mechanism is not None and required_mechanism != mechanism:
+        return finish(
+            "needs_review",
+            f"{criterion.lower()}_mechanism_unconfirmed",
+            _MECHANISM_RATIONALE[criterion],
+        )
 
     source_refs = [source["url"]]
     evidence_ids = [fact_id, observation_id]
     if criterion == calibration.pathogenic:
-        if criterion == "PP2" and mechanism != "common":
-            return finish(
-                "needs_review",
-                "pp2_mechanism_unconfirmed",
-                "Confirm that missense is a common disease mechanism for PP2.",
-            )
         depletion = arguments.get("depletion_evidence")
         if (
             not isinstance(depletion, dict)
@@ -366,6 +373,11 @@ def assess_regional_missense_constraint(arguments: dict[str, Any]) -> dict[str, 
         source_refs.append(depletion["source"])
 
     rationale = f"Published regional missense OE {oe} meets {criterion} {strength} under {calibration_id}."
+    if criterion == "BP1":
+        rationale += (
+            " The gene is one in which primarily truncating variants are known"
+            " to cause disease (ACGS BP1)."
+        )
     if criterion == "PM1":
         hotspot = arguments.get("hotspot_or_critical_domain_evidence")
         if not isinstance(hotspot, dict) or not (

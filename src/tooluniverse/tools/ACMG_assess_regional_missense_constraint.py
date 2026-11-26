@@ -17,7 +17,7 @@ def ACMG_assess_regional_missense_constraint(
     cspec: dict[str, Any],
     oe: Optional[float] = None,
     oe_source: Optional[dict[str, Any]] = None,
-    calibration: Optional[str] = '2026_v3',
+    calibration: Optional[str] = "2026_v3",
     depletion_evidence: Optional[dict[str, Any]] = None,
     hotspot_or_critical_domain_evidence: Optional[dict[str, Any]] = None,
     *,
@@ -39,7 +39,7 @@ def ACMG_assess_regional_missense_constraint(
     variant_position : dict[str, Any]
         One-based position using the supplied region assembly.
     missense_mechanism : str
-        Whether missense is a common mechanism for the selected disease.
+        Disease mechanism of the gene: common means missense variants are a common me...
     cspec : dict[str, Any]
         Applicable CSpec status, sourced PM1 precedence, and research calibration pol...
     oe : float
@@ -66,19 +66,23 @@ def ACMG_assess_regional_missense_constraint(
     # Handle mutable defaults to avoid B006 linting error
 
     # Strip None values so optional parameters don't trigger schema validation errors
-    _args = {k: v for k, v in {
-        "gene": gene,
-                "transcript": transcript,
-                "consequence": consequence,
-                "variant_position": variant_position,
-                "missense_mechanism": missense_mechanism,
-                "cspec": cspec,
-                "oe": oe,
-                "oe_source": oe_source,
-                "calibration": calibration,
-                "depletion_evidence": depletion_evidence,
-                "hotspot_or_critical_domain_evidence": hotspot_or_critical_domain_evidence
-    }.items() if v is not None}
+    _args = {
+        k: v
+        for k, v in {
+            "gene": gene,
+            "transcript": transcript,
+            "consequence": consequence,
+            "variant_position": variant_position,
+            "missense_mechanism": missense_mechanism,
+            "cspec": cspec,
+            "oe": oe,
+            "oe_source": oe_source,
+            "calibration": calibration,
+            "depletion_evidence": depletion_evidence,
+            "hotspot_or_critical_domain_evidence": hotspot_or_critical_domain_evidence,
+        }.items()
+        if v is not None
+    }
     return get_shared_client().run_one_function(
         {
             "name": "ACMG_assess_regional_missense_constraint",
@@ -86,7 +90,7 @@ def ACMG_assess_regional_missense_constraint(
         },
         stream_callback=stream_callback,
         use_cache=use_cache,
-        validate=validate
+        validate=validate,
     )
 
 

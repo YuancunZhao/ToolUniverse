@@ -618,7 +618,7 @@ def test_compact_mode_discovers_executes_and_pauses():
     assert abs(precision_data["total_score"] - 5.99) < 1e-9
 
 
-def _regional_arguments(calibration):
+def _regional_arguments(calibration, oe=0.18, mechanism="common"):
     legacy = calibration == "2024_pm1"
     version = "2.1.1" if legacy else "4.1.1"
     source = (
@@ -630,7 +630,7 @@ def _regional_arguments(calibration):
         "transcript": "ENST00000123456.2",
         "consequence": "missense_variant",
         "variant_position": {"chrom": "chr3", "position": 150},
-        "oe": 0.18,
+        "oe": oe,
         "oe_source": {
             "dataset": "gnomad_mcr",
             "version": version,
@@ -645,7 +645,7 @@ def _regional_arguments(calibration):
             "region_count": 2,
         },
         "calibration": calibration,
-        "missense_mechanism": "common",
+        "missense_mechanism": mechanism,
         "depletion_evidence": {"supported": True, "source": source},
         "hotspot_or_critical_domain_evidence": {
             "fact_id": "synthetic-hotspot",
@@ -724,6 +724,37 @@ def test_regional_mcr_evidence_handoff_and_dedup_over_stdio():
                         data["total_score"],
                         data["classification"],
                     ) == ("computed", 2, "VUS")
+
+                # BP1 from regional OE stands only in a gene whose disease
+                # is caused primarily by truncating variants. The same OE
+                # without that context stays an unscored claim.
+                benign = _regional_arguments("2026_v3", oe=1.24, mechanism="truncating")
+                del benign["depletion_evidence"]
+                result = await call(assessor, benign)
+                assert (
+                    result["status"],
+                    result["criterion"],
+                    result["strength"],
+                ) == (
+                    "met",
+                    "BP1",
+                    "Moderate",
+                )
+                data = await classify(result["evidence_record"])
+                assert (
+                    data["classification_status"],
+                    data["total_score"],
+                    data["classification"],
+                ) == ("computed", -2, "Likely Benign")
+
+                result = await call(
+                    assessor,
+                    _regional_arguments("2026_v3", oe=1.24, mechanism="common"),
+                )
+                assert (result["status"], result["reason"]) == (
+                    "needs_review",
+                    "bp1_mechanism_unconfirmed",
+                )
 
                 # The two unmodified assessor results come from different
                 # releases of one observation, so the calculator must still

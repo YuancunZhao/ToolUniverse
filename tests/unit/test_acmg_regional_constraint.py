@@ -33,7 +33,7 @@ EVIDENCE_FIELDS = {
 }
 
 
-def _arguments(oe=0.18, calibration=V3):
+def _arguments(oe=0.18, calibration=V3, mechanism="common", region_count=2):
     legacy = calibration == LEGACY
     source_url = LEGACY_SOURCE if legacy else V3_SOURCE
     return {
@@ -53,10 +53,10 @@ def _arguments(oe=0.18, calibration=V3):
             "chrom": "chr3",
             "start": 100,
             "end": 200,
-            "region_count": 2,
+            "region_count": region_count,
         },
         "calibration": calibration,
-        "missense_mechanism": "common",
+        "missense_mechanism": mechanism,
         "depletion_evidence": {"supported": True, "source": source_url},
         "hotspot_or_critical_domain_evidence": {
             "fact_id": "synthetic-hotspot",
@@ -72,24 +72,26 @@ def _arguments(oe=0.18, calibration=V3):
 
 
 @pytest.mark.parametrize(
-    "calibration, cutoff, criterion, strengths",
+    "calibration, cutoff, criterion, strengths, mechanism",
     [
-        (V3, 0.36, "PP2", (MODERATE, MODERATE, SUPPORTING)),
-        (V3, 0.59, "PP2", (SUPPORTING, SUPPORTING, None)),
-        (V3, 0.97, "BP1", (None, None, SUPPORTING)),
-        (V3, 1.23, "BP1", (SUPPORTING, SUPPORTING, MODERATE)),
-        (LEGACY, 0.21, "PM1", (MODERATE, MODERATE, SUPPORTING)),
-        (LEGACY, 0.37, "PM1", (SUPPORTING, SUPPORTING, None)),
-        (LEGACY, 0.97, "BP4", (None, SUPPORTING, SUPPORTING)),
-        (LEGACY, 1.56, "BP4", (SUPPORTING, MODERATE, MODERATE)),
+        (V3, 0.36, "PP2", (MODERATE, MODERATE, SUPPORTING), "common"),
+        (V3, 0.59, "PP2", (SUPPORTING, SUPPORTING, None), "common"),
+        (V3, 0.97, "BP1", (None, None, SUPPORTING), "truncating"),
+        (V3, 1.23, "BP1", (SUPPORTING, SUPPORTING, MODERATE), "truncating"),
+        (LEGACY, 0.21, "PM1", (MODERATE, MODERATE, SUPPORTING), "common"),
+        (LEGACY, 0.37, "PM1", (SUPPORTING, SUPPORTING, None), "common"),
+        (LEGACY, 0.97, "BP4", (None, SUPPORTING, SUPPORTING), "common"),
+        (LEGACY, 1.56, "BP4", (SUPPORTING, MODERATE, MODERATE), "common"),
     ],
 )
-def test_exact_boundaries(calibration, cutoff, criterion, strengths):
+def test_exact_boundaries(calibration, cutoff, criterion, strengths, mechanism):
     """Check each exact cutoff and both nearest representable values without rounding."""
     for oe, strength in zip(
         (nextafter(cutoff, -inf), cutoff, nextafter(cutoff, inf)), strengths
     ):
-        result = assess_regional_missense_constraint(_arguments(oe, calibration))
+        result = assess_regional_missense_constraint(
+            _arguments(oe, calibration, mechanism=mechanism)
+        )
         assert (result["status"], result["criterion"], result["strength"]) == (
             "met" if strength else "not_met",
             criterion if strength else None,
@@ -140,13 +142,12 @@ def test_invalid_oe_never_builds_evidence(oe):
         ),
         ({"region_id": ""}, "error", "invalid_oe_source"),
         ({"transcript": "ENST00000123456.3"}, "needs_review", "transcript_mismatch"),
-        ({"region_count": 1}, "needs_review", "single_region_transcript"),
         ({"start": 151}, "needs_review", "variant_outside_region"),
         ({"end": 99}, "error", "invalid_region_coordinates"),
     ],
 )
 def test_invalid_or_inapplicable_mcr_source(changes, status, reason):
-    """Only an official, version-matched multi-MCR row can support the call."""
+    """Only an official, version-matched MCR row can support the call."""
     arguments = _arguments()
     arguments["oe_source"].update(changes)
     result = assess_regional_missense_constraint(arguments)
@@ -177,7 +178,8 @@ def test_release_sources_match_their_calibration(calibration, url):
     "changes, reason",
     [
         ({"consequence": "synonymous_variant"}, "non_missense_consequence"),
-        ({"missense_mechanism": "absent"}, "missense_mechanism_absent"),
+        ({"missense_mechanism": "absent"}, "pp2_mechanism_unconfirmed"),
+        ({"missense_mechanism": "truncating"}, "pp2_mechanism_unconfirmed"),
         ({"missense_mechanism": "unknown"}, "pp2_mechanism_unconfirmed"),
         ({"depletion_evidence": None}, "local_depletion_unconfirmed"),
         (
@@ -199,7 +201,9 @@ def test_pathogenic_evidence_stays_unscored_when_eligibility_is_unconfirmed(
 @pytest.mark.parametrize("calibration, criterion", [(V3, "BP1"), (LEGACY, "BP4")])
 def test_benign_threshold_has_no_depletion_prerequisite(calibration, criterion):
     """A high-OE MCR can match a benign threshold without local depletion."""
-    arguments = _arguments(1.75, calibration)
+    arguments = _arguments(
+        1.75, calibration, mechanism="truncating" if criterion == "BP1" else "common"
+    )
     del arguments["depletion_evidence"]
     result = assess_regional_missense_constraint(arguments)
     assert (result["status"], result["criterion"], result["points"]) == (
@@ -207,6 +211,120 @@ def test_benign_threshold_has_no_depletion_prerequisite(calibration, criterion):
         criterion,
         -2,
     )
+
+
+@pytest.mark.parametrize(
+    "criterion, oe, mechanism, status, reason",
+    [
+        ("PP2", 0.18, "common", "met", "calibrated_threshold_met"),
+        ("PP2", 0.18, "truncating", "needs_review", "pp2_mechanism_unconfirmed"),
+        ("PP2", 0.18, "absent", "needs_review", "pp2_mechanism_unconfirmed"),
+        ("PP2", 0.18, "unknown", "needs_review", "pp2_mechanism_unconfirmed"),
+        ("BP1", 1.24, "common", "needs_review", "bp1_mechanism_unconfirmed"),
+        ("BP1", 1.24, "truncating", "met", "calibrated_threshold_met"),
+        ("BP1", 1.24, "absent", "needs_review", "bp1_mechanism_unconfirmed"),
+        ("BP1", 1.24, "unknown", "needs_review", "bp1_mechanism_unconfirmed"),
+    ],
+)
+def test_mechanism_context_is_required_per_code(
+    criterion, oe, mechanism, status, reason
+):
+    """PP2 needs a common missense mechanism and BP1 a primarily truncating one."""
+    arguments = _arguments(oe, mechanism=mechanism)
+    if criterion == "BP1":
+        del arguments["depletion_evidence"]
+    result = assess_regional_missense_constraint(arguments)
+    assert (result["criterion"], result["status"], result["reason"]) == (
+        criterion,
+        status,
+        reason,
+    ), result
+    if status == "needs_review":
+        assert result["candidate_strength"] == MODERATE
+        assert result["strength"] is None
+        assert result["evidence_record"] is None
+
+
+@pytest.mark.parametrize("mechanism", ["common", "truncating", "absent", "unknown"])
+def test_legacy_codes_do_not_depend_on_the_mechanism(mechanism):
+    """The legacy PM1 and BP4 routes keep their own guards for every mechanism."""
+    pathogenic = assess_regional_missense_constraint(
+        _arguments(0.18, LEGACY, mechanism=mechanism)
+    )
+    assert (
+        pathogenic["criterion"],
+        pathogenic["status"],
+        pathogenic["reason"],
+        pathogenic["strength"],
+        pathogenic["points"],
+    ) == ("PM1", "met", "calibrated_threshold_met", MODERATE, 2)
+    benign = assess_regional_missense_constraint(
+        _arguments(1.75, LEGACY, mechanism=mechanism)
+    )
+    assert (
+        benign["criterion"],
+        benign["status"],
+        benign["reason"],
+        benign["strength"],
+        benign["points"],
+    ) == ("BP4", "met", "calibrated_threshold_met", MODERATE, -2)
+
+
+def test_single_mcr_transcript_is_rejected_only_for_legacy_bp4():
+    """One published MCR supports every calibration except the 2024 BP4 one."""
+    benign = _arguments(1.24, mechanism="truncating", region_count=1)
+    del benign["depletion_evidence"]
+    for arguments, criterion in (
+        (_arguments(0.18, region_count=1), "PP2"),
+        (benign, "BP1"),
+        (_arguments(0.18, LEGACY, region_count=1), "PM1"),
+    ):
+        result = assess_regional_missense_constraint(arguments)
+        assert (
+            result["criterion"],
+            result["status"],
+            result["reason"],
+            result["strength"],
+        ) == (
+            criterion,
+            "met",
+            "calibrated_threshold_met",
+            MODERATE,
+        ), result
+    rejected = assess_regional_missense_constraint(
+        _arguments(1.75, LEGACY, region_count=1)
+    )
+    assert (
+        rejected["criterion"],
+        rejected["status"],
+        rejected["reason"],
+        rejected["candidate_strength"],
+    ) == ("BP4", "needs_review", "single_region_transcript", MODERATE)
+    assert rejected["evidence_record"] is None
+
+
+def test_invalid_missense_mechanism_is_a_structured_error():
+    """A mechanism outside the four documented values is never assessed."""
+    result = assess_regional_missense_constraint(_arguments(mechanism="lof"))
+    assert (result["status"], result["reason"]) == (
+        "error",
+        "invalid_missense_mechanism",
+    )
+    assert result["evidence_record"] is None
+
+
+def test_met_bp1_states_the_acgs_mechanism_context():
+    """A met BP1 record names the context that its OE value cannot establish."""
+    arguments = _arguments(1.24, mechanism="truncating")
+    del arguments["depletion_evidence"]
+    result = assess_regional_missense_constraint(arguments)
+    assert result["status"] == "met"
+    assert result["rationale"] == (
+        "Published regional missense OE 1.24 meets BP1 Moderate under 2026_v3."
+        " The gene is one in which primarily truncating variants are known to"
+        " cause disease (ACGS BP1)."
+    )
+    assert result["evidence_record"]["rationale"] == result["rationale"]
 
 
 def test_released_cspec_override_precedes_oe_validation():
