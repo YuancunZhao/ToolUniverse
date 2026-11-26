@@ -504,15 +504,20 @@ evaluated ≠ not applicable ≠ not met.
 Use `ACMG_assess_regional_missense_constraint` for a published MCR record
 from the release matched to the selected calibration, with a confirmed
 transcript and variant location. `calibration` is `2026_v3` unless
-`2024_pm1` is requested explicitly. This workflow limits the assessment
-to transcripts with multiple MCRs (`region_count` above 1), and a
-single-MCR transcript returns `needs_review`. That limit is a project
-restriction, narrower than the papers: only the 2024 BP4 calibration was
-restricted to multi-MCR transcripts, while the 2024 PM1 and 2026 v3
-PP2/BP1 calibrations were calculated across all transcripts. Compare the
-published OE without rounding or capping it. The depletion guard applies
-to the pathogenic branch. Applicable Released CSpec provisions take
-precedence over both tables.
+`2024_pm1` is requested explicitly. Only the 2024 BP4 calibration is restricted
+to transcripts with multiple MCRs; the 2024 PM1 and 2026 v3 PP2/BP1
+calibrations were calculated across all transcripts, single-MCR transcripts
+included. A single-MCR transcript therefore returns `needs_review` for legacy
+BP4 only. Compare the published OE without rounding or capping it. The
+depletion guard applies to the pathogenic branch. Applicable Released CSpec
+provisions take precedence over both tables.
+
+Mechanism context follows each code's own definition. PP2 requires
+`missense_mechanism` `common`: missense variants are a common mechanism of the
+disease. BP1 requires `truncating`: the disease is caused primarily by
+truncating variants. The legacy PM1 and BP4 routes carry no mechanism
+requirement of their own; PM1 relies on its independent hotspot or
+critical-domain evidence.
 
 **Wang/Chao 2026 v3**, default research calibration, 730,947 exomes
 (gnomAD v4.1.1). Use the cutoffs as written in the preprint's main text.
@@ -525,20 +530,20 @@ strength labels in its prose.
 | PP2 | OE ≤ 0.59 | OE ≤ 0.36 |
 | BP1 | OE > 0.97 | OE > 1.23 |
 
-BP1 keeps the generic BP1 disease-mechanism context. ACGS 2026 defines
-BP1 as a missense variant in a gene for which primarily truncating
-variants are known to cause disease, and publishes no regional OE
-thresholds; the numerical BP1 calibration above is the v3 preprint's.
-The assessor returns `needs_review` when missense is established not to
-be the disease mechanism, and otherwise reports the preprint BP1 result.
-Confirm that BP1 is permitted for the scenario before its record enters
-the calculator.
+BP1 requires its ACGS disease-mechanism context. ACGS 2026 defines BP1 as a
+missense variant in a gene for which primarily truncating variants are known to
+cause disease, and publishes no regional OE thresholds; the numerical BP1
+calibration above is the v3 preprint's. The assessor meets BP1 only when
+`missense_mechanism` is `truncating` and otherwise returns
+`needs_review` (`bp1_mechanism_unconfirmed`). Confirm that BP1 is permitted for
+the scenario before its record enters the calculator.
 
 **Chao/Wang 2024**, explicit legacy calibration `2024_pm1`, 125,748
-exomes (gnomAD v2.1.1). All assessments carry `superseded_by_v3`. The
-legacy benign thresholds were established for multi-MCR transcripts.
-Use the independent hotspot or critical-domain evidence to limit PM1
-strength in the current disease scenario.
+exomes (gnomAD v2.1.1). All assessments carry `superseded_by_v3`. The legacy
+benign thresholds were established for multi-MCR transcripts only, so BP4
+returns `needs_review` on a single-MCR transcript. Use the independent hotspot
+or critical-domain evidence to limit PM1 strength in the current disease
+scenario.
 
 | Evidence code | Supporting | Moderate |
 | --- | --- | --- |
@@ -732,7 +737,8 @@ BP7/PVS1 instead.
 ### BP1 — missense in a LoF-only gene (Supporting)
 - Mirror of PP2; mutually exclusive with it. Facts: gene where only
   truncating variants cause disease; variant is missense.
-- For the separate regional research path, see the
+- The separate regional research path requires the same truncating mechanism
+  context; see the
   [v3 OE calibration](#regional-missense-oe-research-calibrations) and
   confirm that its use is permitted for the scenario.
 

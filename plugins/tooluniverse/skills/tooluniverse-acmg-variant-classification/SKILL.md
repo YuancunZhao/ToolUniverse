@@ -104,16 +104,17 @@ hotspot or critical-domain fact and the strength it supports.
 The default calibration is `2026_v3`, the Wang/Chao 2026 v3 preprint
 research calibration. Use `2024_pm1` only when explicitly requested,
 with matching legacy data. An applicable Released CSpec takes
-precedence. The assessment is limited to transcripts with multiple
-published MCRs as a project restriction; a single-MCR transcript returns
-`needs_review` and is recorded as an unscored claim. Call the assessor
-after the CSpec lookup and before the single
-`ACMG_calculate_classification` call. Submit the
-returned `evidence_record` only if the selected rules permit that
-calibration and the record applies to the disease scenario. Use the
-assessor's reason to document any unscored claim and carry a material
-unresolved issue into `blocking_issues`. Use the assessor's reported
-points for display only. The
+precedence. Report the gene's disease mechanism as `common`, `truncating`,
+`absent`, or `unknown`. PP2 needs `common`; BP1 needs `truncating`, the ACGS
+context of a gene in which primarily truncating variants cause disease; the
+legacy PM1 and BP4 routes carry no mechanism requirement. Only legacy BP4 is
+limited to transcripts with multiple published MCRs; a single-MCR transcript
+returns `needs_review` for that code alone. Record any unscored claim with the
+assessor's reason. Call the assessor after the CSpec lookup and before the
+single `ACMG_calculate_classification` call. Submit the returned
+`evidence_record` only if the selected rules permit that calibration and the
+record applies to the disease scenario. Carry a material unresolved issue into
+`blocking_issues`. Use the assessor's reported points for display only. The
 [regional calibration tables](SVI_REFERENCE.md#regional-missense-oe-research-calibrations)
 show the evidence codes, thresholds, and scope.
 
@@ -204,9 +205,10 @@ and region ID, the calibration and strength reached, and whether the
 evidence entered the calculator. Identify Wang/Chao v3 as a preprint
 calibration. Explain that ACGS 2026 permits compelling local constraint
 for PP2 in an appropriate mechanism and requires independent evidence for
-PM1. Mention that legacy PM1 can be selected explicitly and report
-`superseded_by_v3` when selected. Identify the calculator result as
-Tavtigian 2020.
+PM1. State that BP1 from regional OE stands only in a gene whose disease is
+caused primarily by truncating variants. Mention that legacy PM1 can be
+selected explicitly and report `superseded_by_v3` when selected. Identify the
+calculator result as Tavtigian 2020.
 
 Attribute external conclusions separately in every situation: a ClinVar
 expert-panel classification or a VCEP assertion is someone else's answer —
