@@ -616,3 +616,122 @@ def test_compact_mode_discovers_executes_and_pauses():
     assert precision_data["classification"] == "VUS"
     assert precision_data["total_score"] < 6
     assert abs(precision_data["total_score"] - 5.99) < 1e-9
+
+
+def _regional_arguments(calibration):
+    legacy = calibration == "2024_pm1"
+    version = "2.1.1" if legacy else "4.1.1"
+    source = (
+        "https://gnomad.broadinstitute.org/gene/ENSG00000123456"
+        f"?dataset={'gnomad_r2_1' if legacy else 'gnomad_r4'}"
+    )
+    return {
+        "gene": "TESTGENE",
+        "transcript": "ENST00000123456.2",
+        "consequence": "missense_variant",
+        "variant_position": {"chrom": "chr3", "position": 150},
+        "oe": 0.18,
+        "oe_source": {
+            "dataset": "gnomad_mcr",
+            "version": version,
+            "metric": "regional_missense_oe",
+            "region_id": "synthetic-region",
+            "url": source,
+            "transcript": "ENST00000123456",
+            "assembly": "GRCh37" if legacy else "GRCh38",
+            "chrom": "chr3",
+            "start": 100,
+            "end": 200,
+            "region_count": 2,
+        },
+        "calibration": calibration,
+        "missense_mechanism": "common",
+        "depletion_evidence": {"supported": True, "source": source},
+        "hotspot_or_critical_domain_evidence": {
+            "fact_id": "synthetic-hotspot",
+            "source": "synthetic independent hotspot result",
+            "max_strength": "Moderate",
+        },
+        "cspec": {
+            "status": "no_released_spec",
+            "pm1_defined": False,
+            "calibration_allowed": True,
+        },
+    }
+
+
+def test_regional_mcr_evidence_handoff_and_dedup_over_stdio():
+    """Discover the new tool and send its records through the existing classifier."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    assessor = "ACMG_assess_regional_missense_constraint"
+    calculator = "ACMG_calculate_classification"
+
+    async def session():
+        params = StdioServerParameters(
+            command=SERVER,
+            args=["--include-tools", assessor, calculator],
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
+                "PYTHONUNBUFFERED": "1",
+                "TOOLUNIVERSE_LIGHT_IMPORT": "1",
+            },
+        )
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as client:
+                await client.initialize()
+                names = {tool.name for tool in (await client.list_tools()).tools}
+                assert {assessor, calculator} <= names, names
+
+                async def call(name, arguments):
+                    response = await client.call_tool(name, arguments)
+                    assert not response.isError, response
+                    return json.loads(response.content[0].text)
+
+                async def classify(*records):
+                    arguments = _golden_arguments()
+                    by_criterion = {record["criterion"]: record for record in records}
+                    arguments["evidence"] = [
+                        by_criterion.get(criterion, _ev(criterion))
+                        for criterion in PATHOGENIC + BENIGN
+                    ]
+                    receipt = await call(calculator, arguments)
+                    assert receipt["status"] == "success", receipt
+                    return receipt["data"]
+
+                records = {}
+                for calibration, criterion in (("2026_v3", "PP2"), ("2024_pm1", "PM1")):
+                    result = await call(assessor, _regional_arguments(calibration))
+                    assert (
+                        result["status"],
+                        result["criterion"],
+                        result["strength"],
+                    ) == (
+                        "met",
+                        criterion,
+                        "Moderate",
+                    )
+                    record = result["evidence_record"]
+                    assert set(record) == set(_ev(criterion))
+                    assert result["fact_id"] in record["evidence_ids"]
+                    records[criterion] = record
+
+                    data = await classify(record)
+                    assert (
+                        data["classification_status"],
+                        data["total_score"],
+                        data["classification"],
+                    ) == ("computed", 2, "VUS")
+
+                # The two unmodified assessor results come from different
+                # releases of one observation, so the calculator must still
+                # hold them as the same scoring fact under two codes.
+                duplicate = await classify(records["PP2"], records["PM1"])
+                assert duplicate["classification_status"] == "needs_review"
+                assert "duplicate_scoring_facts" in {
+                    issue["reason"] for issue in duplicate["review_reasons"]
+                }
+
+    asyncio.run(session())
