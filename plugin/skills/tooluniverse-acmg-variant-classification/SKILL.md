@@ -125,19 +125,30 @@ context of a gene in which primarily truncating variants cause disease; the
 legacy PM1 and BP4 routes carry no mechanism requirement. Only legacy BP4 is
 limited to transcripts with multiple published MCRs; a single-MCR transcript
 returns `needs_review` for that code alone. Record any unscored claim with the
-assessor's reason. The assessor's `cspec.status` uses the same mapping as
-`rule_context.cspec_lookup_status` in step 2: a `resolved` scene sets
-`pm1_defined` from the applicable Released CSpec and `calibration_allowed`
-to whether that specification permits a research calibration, and an
-`unresolved` or failed lookup returns `needs_review` here as well — a
-research calibration never stands in for an unresolved Released CSpec. Call
-the assessor after the resolver call in step 2 and before the single
-`ACMG_calculate_classification` call in step 6. Submit the returned
-`evidence_record` only if the selected rules permit that calibration and the
-record applies to the disease scenario. Carry a material unresolved issue into
-`blocking_issues`. Use the assessor's reported points for display only. The
+assessor's reason. Call the assessor after the resolver call in step 2 and
+before the single `ACMG_calculate_classification` call in step 6. Submit the
+returned `evidence_record` only if the selected rules permit that calibration
+and the record applies to the disease scenario. Carry a material unresolved
+issue into `blocking_issues`. Use the assessor's reported points for display
+only. The
 [regional calibration tables](SVI_REFERENCE.md#regional-missense-oe-research-calibrations)
 show the evidence codes, thresholds, and scope.
+
+Build the assessor's `cspec` object from the step-2 receipt; never pass the
+resolver receipt through unchanged, and never default the two policy flags:
+
+| Step-2 `resolution_status` | Assessor `cspec` |
+|---|---|
+| `resolved` | `status` `released_spec_found`; `source` is the resolver's `sources.official_page`; `pm1_defined` is whether that Released CSpec defines PM1; `calibration_allowed` is whether it permits a research calibration. |
+| `no_applicable_spec` | `status` `no_released_spec`; `pm1_defined` `false`; `calibration_allowed` is whether the generic rules permit the research calibration, with the basis cited in `rule_refs`. |
+| `unresolved` | `status` `unresolved`: the assessor returns `needs_review`. |
+| `lookup_failed` | `status` `failed`: the assessor returns `needs_review`; it is not an empty result. |
+
+A `resolved` scene whose Released CSpec defines PM1 makes the assessor return
+`needs_review` (`cspec_override`): use the specification's own PM1 provision.
+An unresolved or failed lookup returns `needs_review` from the assessor as
+well, so a research calibration never stands in for an unresolved Released
+CSpec.
 
 **4. Evaluate all 28 criteria, one record each.**
 For every code (PVS1, PS1–PS4, PM1–PM6, PP1–PP5, BA1, BS1–BS4, BP1–BP7) record
