@@ -104,6 +104,41 @@ prefix. Never substitute AF, FAF99, a single callset or a hand calculation for
 a required joint Grpmax FAF95. Upstream null and a real zero are different.
 Facts you could not obtain are recorded as gaps, not as evidence.
 
+For a missense variant with a published missense constraint region (MCR)
+record, verify the versioned MANE transcript, genomic position, and released
+region with the original data. Supply the original missense
+observed/expected (OE) field, source release, and region identity to
+`ACMG_assess_regional_missense_constraint`. Where the release uses a
+stable, unversioned transcript ID, verify the MANE mapping first. For a
+release without a region ID, use its transcript ID and original genomic
+interval to identify that row. Provide the CSpec context from step 2, the
+disease mechanism, and the source for any significant local depletion.
+For a legacy PM1 assessment, also provide an independently sourced
+hotspot or critical-domain fact and the strength it supports.
+
+The default calibration is `2026_v3`, the Wang/Chao 2026 v3 preprint
+research calibration. Use `2024_pm1` only when explicitly requested,
+with matching legacy data. An applicable Released CSpec takes
+precedence. Report the gene's disease mechanism as `common`, `truncating`,
+`absent`, or `unknown`. PP2 needs `common`; BP1 needs `truncating`, the ACGS
+context of a gene in which primarily truncating variants cause disease; the
+legacy PM1 and BP4 routes carry no mechanism requirement. Only legacy BP4 is
+limited to transcripts with multiple published MCRs; a single-MCR transcript
+returns `needs_review` for that code alone. Record any unscored claim with the
+assessor's reason. The assessor's `cspec.status` uses the same mapping as
+`rule_context.cspec_lookup_status` in step 2: a `resolved` scene sets
+`pm1_defined` from the applicable Released CSpec and `calibration_allowed`
+to whether that specification permits a research calibration, and an
+`unresolved` or failed lookup returns `needs_review` here as well — a
+research calibration never stands in for an unresolved Released CSpec. Call
+the assessor after the resolver call in step 2 and before the single
+`ACMG_calculate_classification` call in step 6. Submit the returned
+`evidence_record` only if the selected rules permit that calibration and the
+record applies to the disease scenario. Carry a material unresolved issue into
+`blocking_issues`. Use the assessor's reported points for display only. The
+[regional calibration tables](SVI_REFERENCE.md#regional-missense-oe-research-calibrations)
+show the evidence codes, thresholds, and scope.
+
 **4. Evaluate all 28 criteria, one record each.**
 For every code (PVS1, PS1–PS4, PM1–PM6, PP1–PP5, BA1, BS1–BS4, BP1–BP7) record
 seven required fields: `criterion`, `status`, `strength`, `rationale`,
@@ -128,7 +163,14 @@ different things — do not merge them:
 Each scoring fact gets a stable `evidence_ids` entry. The same fact under two
 codes (e.g., one functional assay driving both PS3 and PM1) must be sent to
 review — the calculator enforces this. Different facts from the same paper are
-NOT duplicates. PP4/PS4 proband-set independence is decided here, before the
+NOT duplicates. For regional missense OE, keep the assessor's
+`evidence_ids` unchanged: they carry the release-specific `fact_id` and
+an observation id shared by every release of one transcript. Select one
+calibration for that observation and use one evidence code. Agreement
+across releases of the same regional measurement does not give
+independent support. A separate PM1 finding may support PM1 if it stands
+on its own without the OE assigned to PP2.
+PP4/PS4 proband-set independence is decided here, before the
 calculator call: a proband counts for PP4 or PS4, never both (Biesecker et
 al. 2024). Confirmed independent (distinct probands, families, or fact
 identities — different papers or different `evidence_ids` alone do not prove
@@ -218,6 +260,17 @@ situations:
    reasoning, or an external classification must not be presented as a
    classification completed by this workflow.
 
+When regional OE was considered, report its raw value, release, transcript
+and region ID, the calibration and strength reached, and whether the
+evidence entered the calculator. Identify Wang/Chao v3 as a preprint
+calibration. Explain that ACGS 2026 permits compelling local constraint
+for PP2 in an appropriate mechanism and requires independent evidence for
+PM1. State that BP1 from regional OE stands only in a gene whose disease is
+caused primarily by truncating variants. Mention that legacy PM1 can be
+selected explicitly and report `superseded_by_v3` when selected. Name the
+calculator outcome by the `method` the receipt returns — the resolver's
+`combination_method`; `tavtigian2020` only on the verified generic path.
+
 Attribute external conclusions separately in every situation: a ClinVar
 expert-panel classification or a VCEP assertion is someone else's answer —
 cite it as such; it is never your PP5/BP6 (both retired). When the call used a
@@ -238,6 +291,7 @@ not performing this workflow's classification.
 | Predictions | `MyVariant_query_variants` (REVEL/CADD/AlphaMissense/SpliceAI), `EnsemblVEP_annotate_hgvs` |
 | Clinical DBs | `ClinVar_search_variants`, `ClinVar_get_variant_details`, `civic_get_variants_by_gene`, `ClinGen_get_variant_classifications` (VCEP-classified variants) |
 | Domains/mechanism | `UniProt_get_function_by_accession`, `InterPro_get_entries_for_protein`, `alphafold_get_prediction` |
+| Regional missense evidence | `ACMG_assess_regional_missense_constraint` after the CSpec resolution and source verification |
 | Literature | `PubMed_search_articles`, `EuropePMC_search_articles` |
 | Classification | `ACMG_calculate_classification` (the only classifier) |
 
@@ -288,6 +342,9 @@ as applicable.
 ## Variant identity and applicable specification
 ## Review reasons and provisional points returned by the calculator
 ## Met pathogenic and benign criteria
+## Regional missense constraint (when considered)
+[OE, release, region, research calibration and strength, evidence used or withheld]
+[ACGS 2026 applicability and legacy PM1 availability or selection]
 ## Other criteria and reasons they were not counted
 ## 外部专家组结论（引用）
 

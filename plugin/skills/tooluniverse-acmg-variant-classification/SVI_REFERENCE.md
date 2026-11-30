@@ -317,8 +317,16 @@ evaluated ≠ not applicable ≠ not met.
   decision requiring a documented applicable rule or justified
   calibration. Cite that basis in rule_refs and explain it in rationale.
   Quantitative depletion alone does not automatically authorize a
-  strength change. There is no PM1-specific ClinGen SVI recommendation
-  defining a universal strength-adjustment ladder.
+  strength change. ACMG/AMP and ClinGen SVI have published no official
+  PM1 OE thresholds. ACGS 2026 allows local missense depletion to support
+  PM1 only alongside independent evidence, such as a clear enrichment of
+  pathogenic missense variation or an invariant position in a
+  functionally established domain. For regions showing a clear
+  enrichment of pathogenic missense variation but some local benign
+  variation, and/or where the functional significance of the protein
+  domain is not well established, PM1 should typically not be applied
+  above Supporting. See the explicit
+  [legacy research calibration](#regional-missense-oe-research-calibrations).
 - **Status:** Lack of a CSpec or quantitative depletion estimate alone
   must not cause not_met. Follow SKILL.md to distinguish satisfied,
   evaluated-but-unsatisfied, unevaluated, and unresolved conditions.
@@ -485,10 +493,76 @@ evaluated ≠ not applicable ≠ not met.
   z > 3.09 neither automatically satisfies PP2 nor automatically
   disqualifies it. An applicable specification may define concrete
   conditions that replace this judgement.
-- **Exclusions:** mutually exclusive with BP1; LoF-only genes → PP2
-  `not_applicable`.
-- **Source:** ACMG/AMP 2015; gnomAD constraint (Karczewski et al.);
-  specification override.
+- **Regional evidence:** ACGS 2026 permits compelling local constraint
+  to support PP2 when missense is a common mechanism for the disease,
+  including when whole-gene constraint is weak. Local evidence of weak
+  selective constraint argues against PP2. Use each regional OE fact once
+  across PM1 and PP2.
+- **Exclusions:** mutually exclusive with BP1 for the same disease
+  scenario; LoF-only genes → generic PP2 `not_applicable`.
+- **Sources:** ACMG/AMP 2015, applicable Released CSpec, and
+  [ACGS 2026](https://doi.org/10.1136/jmg-2026-111835)
+  ([preprint archive](https://doi.org/10.5281/zenodo.21395592)).
+
+#### Regional missense OE research calibrations
+
+Use `ACMG_assess_regional_missense_constraint` for a published MCR record
+from the release matched to the selected calibration, with a confirmed
+transcript and variant location. `calibration` is `2026_v3` unless
+`2024_pm1` is requested explicitly. Only the 2024 BP4 calibration is restricted
+to transcripts with multiple MCRs; the 2024 PM1 and 2026 v3 PP2/BP1
+calibrations were calculated across all transcripts, single-MCR transcripts
+included. A single-MCR transcript therefore returns `needs_review` for legacy
+BP4 only. Compare the published OE without rounding or capping it. The
+depletion guard applies to the pathogenic branch. Applicable Released CSpec
+provisions take precedence over both tables.
+
+Mechanism context follows each code's own definition. PP2 requires
+`missense_mechanism` `common`: missense variants are a common mechanism of the
+disease. BP1 requires `truncating`: the disease is caused primarily by
+truncating variants. The legacy PM1 and BP4 routes carry no mechanism
+requirement of their own; PM1 relies on its independent hotspot or
+critical-domain evidence.
+
+**Wang/Chao 2026 v3**, default research calibration, 730,947 exomes
+(gnomAD v4.1.1). Use the cutoffs as written in the preprint's main text.
+Supplementary Table 13 and Supplementary Figure 12 confirm the BP1
+strength order. The Supplementary Note on page 9 transposes the BP1
+strength labels in its prose.
+
+| Evidence code | Supporting | Moderate |
+| --- | --- | --- |
+| PP2 | OE ≤ 0.59 | OE ≤ 0.36 |
+| BP1 | OE > 0.97 | OE > 1.23 |
+
+BP1 requires its ACGS disease-mechanism context. ACGS 2026 defines BP1 as a
+missense variant in a gene for which primarily truncating variants are known to
+cause disease, and publishes no regional OE thresholds; the numerical BP1
+calibration above is the v3 preprint's. The assessor meets BP1 only when
+`missense_mechanism` is `truncating` and otherwise returns
+`needs_review` (`bp1_mechanism_unconfirmed`). Confirm that BP1 is permitted for
+the scenario before its record enters the calculator.
+
+**Chao/Wang 2024**, explicit legacy calibration `2024_pm1`, 125,748
+exomes (gnomAD v2.1.1). All assessments carry `superseded_by_v3`. The legacy
+benign thresholds were established for multi-MCR transcripts only, so BP4
+returns `needs_review` on a single-MCR transcript. Use the independent hotspot
+or critical-domain evidence to limit PM1 strength in the current disease
+scenario.
+
+| Evidence code | Supporting | Moderate |
+| --- | --- | --- |
+| PM1 | OE ≤ 0.37 | OE ≤ 0.21 |
+| BP4 | OE ≥ 0.97 | OE ≥ 1.56 |
+
+References for the two tables are the
+[2026 v3 preprint](https://www.biorxiv.org/content/10.1101/2024.04.11.588920v3)
+and the [2024 preprint](https://pmc.ncbi.nlm.nih.gov/articles/PMC11030311.1/).
+See [ACGS 2026](https://doi.org/10.1136/jmg-2026-111835) for PM1, PP2, and
+the independent contextual requirements for ACGS BP1; its
+[preprint archive](https://doi.org/10.5281/zenodo.21395592) (2026-07-16)
+holds the main and supplementary guidance. Report the preprint BP1
+assessment under the selected research calibration.
 
 ### PP3 — computational evidence for pathogenicity (calibrated thresholds)
 - **Use ONE pre-specified calibrated tool, chosen genome-wide BEFORE seeing
@@ -668,6 +742,10 @@ BP7/PVS1 instead.
 ### BP1 — missense in a LoF-only gene (Supporting)
 - Mirror of PP2; mutually exclusive with it. Facts: gene where only
   truncating variants cause disease; variant is missense.
+- The separate regional research path requires the same truncating mechanism
+  context; see the
+  [v3 OE calibration](#regional-missense-oe-research-calibrations) and
+  confirm that its use is permitted for the scenario.
 
 ### BP2 — co-occurrence with a pathogenic variant (Supporting)
 - **Trans branch:** the variant is observed in trans with a pathogenic
@@ -704,7 +782,8 @@ BP7/PVS1 instead.
   Moderate, conservatively applied at Supporting); 0.1–0.2 uninformative —
   no code.
 - **Source:** Pejaver et al. 2022 (PMC9748256); Walker et al. 2023
-  (PMC10357475).
+  (PMC10357475). The explicit 2024 multi-MCR BP4 research route is
+  described in the [legacy OE table](#regional-missense-oe-research-calibrations).
 
 ### BP5 — alternate molecular diagnosis in the proband
 - **No SVI criteria-specific recommendation exists for BP5** (checked
