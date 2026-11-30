@@ -15,6 +15,7 @@ import math
 from typing import Dict, Any, Callable, List, Optional
 from urllib.parse import urlparse
 
+from .acmg_regional_missense_constraint import assess_regional_missense_constraint
 from .base_tool import BaseTool
 from .cspec_calculator_runtime import (
     _resolution_block,
@@ -1822,6 +1823,7 @@ _DISPATCH: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "ckd_epi": _ckd_epi,
     "ascvd": _ascvd,
     "acmg_classification": _acmg_classification,
+    "acmg_regional_missense_constraint": assess_regional_missense_constraint,
 }
 
 

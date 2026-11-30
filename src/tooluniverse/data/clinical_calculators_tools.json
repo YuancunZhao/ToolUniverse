@@ -1341,5 +1341,427 @@
       }
     },
     "test_examples": []
+  },
+  {
+    "name": "ACMG_assess_regional_missense_constraint",
+    "description": "Assess a published gnomAD regional missense OE observation as one ACMG evidence criterion. Defaults to the Wang/Chao 2026 v3 preprint (PP2/BP1); 2024_pm1 explicitly selects the legacy PM1/BP4 calibration. Only legacy BP4 is restricted to transcripts with multiple MCRs. Applies Released CSpec precedence, transcript and region checks, the ACGS disease-mechanism context of each code (PP2 needs common missense, BP1 needs a primarily truncating mechanism), and independent PM1 eligibility. Returns a calculator evidence record when eligible and an assessment reason for review. Source records and clinical context are verified by the caller.",
+    "type": "ClinicalCalculatorTool",
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gene": {
+          "type": "string",
+          "minLength": 1,
+          "description": "HGNC gene symbol."
+        },
+        "transcript": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Versioned MANE Ensembl transcript.",
+          "pattern": "^ENST[0-9]+\\.[1-9][0-9]*$"
+        },
+        "consequence": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Sequence Ontology consequence for the selected transcript."
+        },
+        "variant_position": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "chrom": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Chromosome, e.g. chr3."
+            },
+            "position": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "chrom",
+            "position"
+          ],
+          "description": "One-based position using the supplied region assembly."
+        },
+        "missense_mechanism": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Disease mechanism of the gene: common means missense variants are a common mechanism (ACGS PP2 context); truncating means disease is caused primarily by truncating variants (ACGS BP1 context); absent means missense is established not to be the mechanism; unknown means the mechanism is not established.",
+          "enum": [
+            "common",
+            "truncating",
+            "absent",
+            "unknown"
+          ]
+        },
+        "cspec": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "no_released_spec",
+                "released_spec_found",
+                "unresolved",
+                "failed"
+              ]
+            },
+            "pm1_defined": {
+              "type": "boolean"
+            },
+            "calibration_allowed": {
+              "type": "boolean"
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "description": "HTTPS citation to the applicable Released CSpec."
+            }
+          },
+          "required": [
+            "status",
+            "pm1_defined",
+            "calibration_allowed"
+          ],
+          "description": "Applicable CSpec status, sourced PM1 precedence, and research calibration policy."
+        },
+        "oe": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Raw observed/expected value from the released MCR row. Required for assessment."
+        },
+        "oe_source": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "dataset": {
+              "type": "string",
+              "enum": [
+                "gnomad_mcr"
+              ]
+            },
+            "version": {
+              "type": "string",
+              "enum": [
+                "4.1.1",
+                "2.1.1"
+              ]
+            },
+            "metric": {
+              "type": "string",
+              "enum": [
+                "regional_missense_oe"
+              ]
+            },
+            "region_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Released region identifier or a region label built from the original coordinates."
+            },
+            "url": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Official HTTPS gnomAD MCR source URL."
+            },
+            "transcript": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Transcript ID as published in the MCR data."
+            },
+            "assembly": {
+              "type": "string",
+              "enum": [
+                "GRCh38",
+                "GRCh37"
+              ]
+            },
+            "chrom": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Chromosome, e.g. chr3."
+            },
+            "start": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "region_count": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Number of MCR rows published for the transcript. Only the 2024 BP4 calibration is restricted to transcripts with multiple MCRs."
+            }
+          },
+          "required": [
+            "dataset",
+            "version",
+            "metric",
+            "region_id",
+            "url",
+            "transcript",
+            "assembly",
+            "chrom",
+            "start",
+            "end",
+            "region_count"
+          ],
+          "description": "Released gnomAD MCR observation and one-based inclusive boundaries. Required for assessment."
+        },
+        "calibration": {
+          "type": "string",
+          "enum": [
+            "2026_v3",
+            "2024_pm1"
+          ],
+          "default": "2026_v3",
+          "description": "Select the v3 preprint by default or explicitly request the legacy PM1/BP4 calibration."
+        },
+        "depletion_evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "supported": {
+              "type": "boolean"
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Citation supporting significant local depletion."
+            }
+          },
+          "required": [
+            "supported",
+            "source"
+          ],
+          "description": "Source-supported significant local depletion for a pathogenic criterion."
+        },
+        "hotspot_or_critical_domain_evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "fact_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Fact ID separate from the regional OE fact."
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Citation supporting the independent hotspot or critical-domain evidence."
+            },
+            "max_strength": {
+              "type": "string",
+              "enum": [
+                "Supporting",
+                "Moderate"
+              ]
+            }
+          },
+          "required": [
+            "fact_id",
+            "source",
+            "max_strength"
+          ],
+          "description": "Independent evidence and maximum strength for the explicit legacy PM1 route."
+        }
+      },
+      "required": [
+        "gene",
+        "transcript",
+        "consequence",
+        "variant_position",
+        "missense_mechanism",
+        "cspec"
+      ]
+    },
+    "fields": {
+      "calculator": "acmg_regional_missense_constraint"
+    },
+    "return_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "criterion": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "PM1",
+            "PP2",
+            "BP1",
+            "BP4",
+            null
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "met",
+            "not_met",
+            "needs_review",
+            "error"
+          ]
+        },
+        "strength": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "Supporting",
+            "Moderate",
+            null
+          ]
+        },
+        "candidate_strength": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "Supporting",
+            "Moderate",
+            null
+          ]
+        },
+        "points": {
+          "type": "integer",
+          "description": "Evidence points for display."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Machine-readable assessment reason."
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rule_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fact_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "calibration": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "2026_v3",
+            "2024_pm1",
+            null
+          ]
+        },
+        "cspec_override": {
+          "type": "boolean"
+        },
+        "evidence_record": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "criterion": {
+                  "type": "string",
+                  "enum": [
+                    "PM1",
+                    "PP2",
+                    "BP1",
+                    "BP4"
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "met"
+                  ]
+                },
+                "strength": {
+                  "type": "string",
+                  "enum": [
+                    "Supporting",
+                    "Moderate"
+                  ]
+                },
+                "rationale": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source_refs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "rule_refs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "evidence_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "criterion",
+                "status",
+                "strength",
+                "rationale",
+                "source_refs",
+                "rule_refs",
+                "evidence_ids"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "criterion",
+        "status",
+        "strength",
+        "candidate_strength",
+        "points",
+        "reason",
+        "rationale",
+        "rule_refs",
+        "warnings",
+        "fact_id",
+        "calibration",
+        "cspec_override",
+        "evidence_record"
+      ]
+    },
+    "test_examples": []
   }
 ]
