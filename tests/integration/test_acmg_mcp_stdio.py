@@ -837,7 +837,7 @@ def _regional_session():
     return _SESSION
 
 
-def test_regional_assessor_is_listed_with_resolver_and_calculator():
+def test_regional_mcr_evidence_handoff_and_dedup_over_stdio():
     names, schemas, assessor, classified, duplicate, _ = _regional_session()
 
     assert {RESOLVER, ASSESSOR, CALCULATOR} <= set(names), names
@@ -941,3 +941,121 @@ def test_response_modes_are_reusable_over_stdio():
     )
     for key, value in summary_data.items():
         assert full_data[key] == value, key
+
+
+def _run_regional_compact_session():
+    """Drive one --compact-mode stdio session for the regional assessor."""
+
+    async def session():
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        params = StdioServerParameters(
+            command=SERVER,
+            args=["--compact-mode"],
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PYTHONUNBUFFERED": "1",
+                "TOOLUNIVERSE_LIGHT_IMPORT": "1",
+            },
+        )
+
+        def parse(call):
+            try:
+                return json.loads(call.content[0].text)
+            except (ValueError, AttributeError, IndexError):
+                return {"isError": True, "raw": str(call)}
+
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as client:
+                await client.initialize()
+                names = sorted(t.name for t in (await client.list_tools()).tools)
+
+                async def execute(tool_name, arguments):
+                    return parse(
+                        await client.call_tool(
+                            "execute_tool",
+                            {"tool_name": tool_name, "arguments": arguments},
+                        )
+                    )
+
+                info = parse(
+                    await client.call_tool("get_tool_info", {"tool_names": ASSESSOR})
+                )
+                assessed = await execute(ASSESSOR, _regional_arguments("2026_v3"))
+                record = assessed["evidence_record"]
+
+                by_criterion = {record["criterion"]: record}
+                classified = {}
+                for mode in ("summary", "full"):
+                    arguments = _golden_arguments()
+                    arguments["rule_context"]["response_mode"] = mode
+                    arguments["evidence"] = [
+                        by_criterion.get(criterion, _ev(criterion))
+                        for criterion in PATHOGENIC + BENIGN
+                    ]
+                    classified[mode] = await execute(CALCULATOR, arguments)
+
+                precision = _precision_arguments()
+                precision["rule_context"]["response_mode"] = "summary"
+                boundary = await execute(CALCULATOR, precision)
+                return names, info, assessed, classified, boundary
+
+    return asyncio.run(session())
+
+
+def test_compact_mode_regional_mcr_assessment():
+    """Compact mode reaches the assessor through get_tool_info/execute_tool."""
+    names, info, assessed, classified, boundary = _run_regional_compact_session()
+
+    # Exactly the five discovery/execution tools -- the assessor is not listed
+    # directly in compact mode and that is not a failure.
+    assert set(names) == _COMPACT_TOOLS, names
+
+    assert info.get("name") == ASSESSOR, info
+    assert info.get("description"), info
+    assert info.get("fields") == {"calculator": "acmg_regional_missense_constraint"}
+    # get_tool_info returns the catalog contract itself, including the parts
+    # the direct listing's nullable parameters do not advertise.
+    schema = info["parameter"]
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {
+        "gene",
+        "transcript",
+        "consequence",
+        "variant_position",
+        "missense_mechanism",
+        "cspec",
+    }
+    assert schema["properties"]["calibration"]["default"] == "2026_v3"
+    assert schema["properties"]["calibration"]["enum"] == ["2026_v3", "2024_pm1"]
+    assert schema["properties"]["missense_mechanism"]["enum"] == [
+        "common",
+        "truncating",
+        "absent",
+        "unknown",
+    ]
+
+    assert (assessed["status"], assessed["criterion"], assessed["strength"]) == (
+        "met",
+        "PP2",
+        "Moderate",
+    ), assessed
+    record = assessed["evidence_record"]
+    assert set(record) == set(_ev("PP2"))
+    assert assessed["fact_id"] in record["evidence_ids"]
+
+    for mode in ("summary", "full"):
+        receipt = classified[mode]
+        assert receipt["status"] == "success", receipt
+        data = receipt["data"]
+        assert (
+            data["classification_status"],
+            data["total_score"],
+            data["classification"],
+        ) == ("computed", 2, "VUS")
+        assert ("evidence" in data) is (mode == "full")
+
+    assert boundary["status"] == "success", boundary
+    assert boundary["data"]["classification"] == "VUS"
+    assert abs(boundary["data"]["total_score"] - 5.99) < 1e-9

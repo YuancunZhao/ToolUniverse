@@ -189,21 +189,25 @@ def test_published_copies_match_canonical_runtime_skills():
 def test_regional_assessor_sits_between_the_resolver_and_the_calculator():
     """The regional OE guidance is wired into the CSpec-aware pipeline order."""
     text = (SPECIALIST / "SKILL.md").read_text()
+    # Prose is compared with runs of whitespace collapsed: re-wrapping a
+    # paragraph is not a contract change.
+    flat = " ".join(text.split())
     assessor = "ACMG_assess_regional_missense_constraint"
     assert assessor in text
     guidance = text.index("For a missense variant with a published missense")
     assert text.index("**2. Resolve the current rule scene.**") < guidance
     assert guidance < text.index("**4. Evaluate all 28 criteria")
     assert (
-        "after the resolver call in step 2 and before the single\n"
+        "after the resolver call in step 2 and before the single "
         "`ACMG_calculate_classification` call in step 6"
-    ) in text
-    # The status the assessor receives is the resolver's status, not a guess.
-    assert "`cspec.status` uses the same mapping as" in text
-    assert "`rule_context.cspec_lookup_status` in step 2" in text
+    ) in flat
+    # The assessor is never handed the resolver receipt unprocessed, and an
+    # unresolved Released CSpec is not replaced by a research calibration.
+    assert "Build the assessor's `cspec` object from the step-2 receipt" in flat
+    assert "never pass the resolver receipt through unchanged" in flat
     assert (
-        "a\nresearch calibration never stands in for an unresolved Released CSpec"
-        in text
+        "a research calibration never stands in for an unresolved Released CSpec"
+        in flat
     )
     assert (
         "| Regional missense evidence | `ACMG_assess_regional_missense_constraint`"
@@ -212,20 +216,44 @@ def test_regional_assessor_sits_between_the_resolver_and_the_calculator():
     assert "## Regional missense constraint (when considered)" in text
 
 
+def test_resolver_receipt_is_translated_for_the_regional_assessor():
+    """All four resolver statuses have one stated assessor status and a source."""
+    text = (SPECIALIST / "SKILL.md").read_text()
+    table = text.split("Step-2 `resolution_status`", 1)[1].split("\n\n", 1)[0]
+    for row in (
+        "`resolved` | `status` `released_spec_found`; `source` is the resolver's "
+        "`sources.official_page`",
+        "`pm1_defined` is whether that Released CSpec defines PM1",
+        "`calibration_allowed` is whether it permits a research calibration",
+        "`no_applicable_spec` | `status` `no_released_spec`; `pm1_defined` `false`",
+        "`unresolved` | `status` `unresolved`",
+        "`lookup_failed` | `status` `failed`",
+    ):
+        assert row in table, row
+    assert text.count("| `unresolved` | `status` `unresolved`") == 1
+    # The calculator contract the assessor feeds is unchanged.
+    for marker in (
+        'response_mode="summary"',
+        "`resolution_id` | `rule_context.resolution_id`",
+        "`combination_method` | `rule_context.combination_method`",
+    ):
+        assert marker in text
+
+
 def test_regional_mechanism_context_is_per_code_in_the_skill():
     """PP2/BP1 carry their own ACGS mechanism; legacy PM1/BP4 carry none."""
     text = (SPECIALIST / "SKILL.md").read_text()
-    assert "PP2 needs `common`; BP1 needs `truncating`" in text
-    assert "the\nlegacy PM1 and BP4 routes carry no mechanism requirement" in text
+    flat = " ".join(text.split())
+    assert "PP2 needs `common`; BP1 needs `truncating`" in flat
+    assert "the legacy PM1 and BP4 routes carry no mechanism requirement" in flat
     assert (
-        "Only legacy BP4 is\nlimited to transcripts with multiple published MCRs"
-        in text
+        "Only legacy BP4 is limited to transcripts with multiple published MCRs" in flat
     )
     # No blanket gates: every mechanism statement is tied to a code.
     for banned in ("non-missense gene", "never hard-called"):
-        assert banned not in text
-    assert "An applicable Released CSpec takes\nprecedence." in text
-    assert "Use the assessor's reported points for display only." in text
+        assert banned not in flat
+    assert "An applicable Released CSpec takes precedence." in flat
+    assert "Use the assessor's reported points for display only." in flat
 
 
 def test_svi_reference_carries_both_regional_calibrations_and_provenance():
@@ -251,7 +279,6 @@ def test_svi_reference_carries_both_regional_calibrations_and_provenance():
     assert "ACGS 2026" in section
     # Local depletion alone is not standalone PM1.
     assert "PM1 should typically not be applied\n  above Supporting" in text
-    assert (
-        "requires independent evidence for\nPM1"
-        in (SPECIALIST / "SKILL.md").read_text()
+    assert "requires independent evidence for PM1" in " ".join(
+        (SPECIALIST / "SKILL.md").read_text().split()
     )
