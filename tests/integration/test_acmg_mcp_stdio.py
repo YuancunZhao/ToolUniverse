@@ -639,3 +639,305 @@ def test_compact_mode_discovers_executes_and_pauses():
     assert precision_data["classification"] == "VUS"
     assert precision_data["total_score"] < 6
     assert abs(precision_data["total_score"] - 5.99) < 1e-9
+
+
+# --------------------------------------------------------------------------- #
+# Regional missense constraint assessor over the same real stdio entry. The
+# server is started with the resolver, the assessor and the calculator so the
+# listing itself proves the three-step workflow (resolve -> assess -> classify)
+# is reachable from one MCP session. Synthetic fixture only: the MCR rows,
+# the gene and the variant do not exist.
+# --------------------------------------------------------------------------- #
+ASSESSOR = "ACMG_assess_regional_missense_constraint"
+RESOLVER = "ClinGen_resolve_cspec"
+CALCULATOR = "ACMG_calculate_classification"
+
+
+def _regional_arguments(calibration, oe=0.18, mechanism="common"):
+    legacy = calibration == "2024_pm1"
+    version = "2.1.1" if legacy else "4.1.1"
+    source = (
+        "https://gnomad.broadinstitute.org/gene/ENSG00000123456"
+        f"?dataset={'gnomad_r2_1' if legacy else 'gnomad_r4'}"
+    )
+    return {
+        "gene": "TESTGENE",
+        "transcript": "ENST00000123456.2",
+        "consequence": "missense_variant",
+        "variant_position": {"chrom": "chr3", "position": 150},
+        "oe": oe,
+        "oe_source": {
+            "dataset": "gnomad_mcr",
+            "version": version,
+            "metric": "regional_missense_oe",
+            "region_id": "synthetic-region",
+            "url": source,
+            "transcript": "ENST00000123456",
+            "assembly": "GRCh37" if legacy else "GRCh38",
+            "chrom": "chr3",
+            "start": 100,
+            "end": 200,
+            "region_count": 2,
+        },
+        "calibration": calibration,
+        "missense_mechanism": mechanism,
+        "depletion_evidence": {"supported": True, "source": source},
+        "hotspot_or_critical_domain_evidence": {
+            "fact_id": "synthetic-hotspot",
+            "source": "synthetic independent hotspot result",
+            "max_strength": "Moderate",
+        },
+        "cspec": {
+            "status": "no_released_spec",
+            "pm1_defined": False,
+            "calibration_allowed": True,
+        },
+    }
+
+
+def _precision_arguments():
+    """PM2 Supporting + PP3 Moderate + PP4 2.99 = 5.99, which must stay VUS."""
+    arguments = _golden_arguments()
+    arguments["evidence"] = [_ev(c) for c in PATHOGENIC + BENIGN]
+    for record in arguments["evidence"]:
+        if record["criterion"] == "PM2":
+            record.update(
+                status="met",
+                strength="Supporting",
+                rationale="Absent from population databases",
+                source_refs=["gnomAD v4.1"],
+                rule_refs=["SVI PM2 v1.0"],
+                evidence_ids=["gnomad-absent"],
+            )
+        elif record["criterion"] == "PP3":
+            record.update(
+                status="met",
+                strength="Moderate",
+                rationale="Calibrated splicing/missense predictors",
+                source_refs=["PMID:34770040"],
+                rule_refs=["Pejaver 2022 PP3"],
+                evidence_ids=["predictors-pp3"],
+            )
+        elif record["criterion"] == "PP4":
+            record.update(
+                status="met",
+                strength="Moderate",
+                svi_points=2.99,
+                rationale=(
+                    "Table 2 tier points carried at full precision (2.99); "
+                    "1 + 2 + 2.99 = 5.99"
+                ),
+                source_refs=["PMID:30097210"],
+                rule_refs=["Biesecker 2024 Table 2"],
+                evidence_ids=["cohort-tier-2.99"],
+            )
+    return arguments
+
+
+def _run_regional_session():
+    """Drive one stdio session with the resolver, assessor and calculator."""
+
+    async def session():
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        params = StdioServerParameters(
+            command=SERVER,
+            args=["--include-tools", RESOLVER, ASSESSOR, CALCULATOR],
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PYTHONUNBUFFERED": "1",
+                "TOOLUNIVERSE_LIGHT_IMPORT": "1",
+            },
+        )
+
+        def parse(call):
+            try:
+                return json.loads(call.content[0].text)
+            except (ValueError, AttributeError, IndexError):
+                return {"isError": True, "raw": str(call)}
+
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as client:
+                await client.initialize()
+                listed = await client.list_tools()
+                schemas = {t.name: t.inputSchema for t in listed.tools}
+                names = sorted(schemas)
+
+                async def call(name, arguments):
+                    return parse(await client.call_tool(name, arguments))
+
+                async def classify(*records, response_mode=None):
+                    arguments = _golden_arguments()
+                    if response_mode is not None:
+                        arguments["rule_context"]["response_mode"] = response_mode
+                    by_criterion = {record["criterion"]: record for record in records}
+                    arguments["evidence"] = [
+                        by_criterion.get(criterion, _ev(criterion))
+                        for criterion in PATHOGENIC + BENIGN
+                    ]
+                    receipt = await call(CALCULATOR, arguments)
+                    assert receipt["status"] == "success", receipt
+                    return receipt["data"]
+
+                assessor = {}
+                classified = {}
+                for calibration, criterion in (("2026_v3", "PP2"), ("2024_pm1", "PM1")):
+                    result = await call(ASSESSOR, _regional_arguments(calibration))
+                    assessor[criterion] = result
+                    classified[criterion] = await classify(result["evidence_record"])
+
+                # Omitting the calibration selects the v3 default server-side.
+                default_arguments = _regional_arguments("2026_v3")
+                del default_arguments["calibration"]
+                assessor["default"] = await call(ASSESSOR, default_arguments)
+
+                # BP1 from regional OE stands only in a gene whose disease is
+                # caused primarily by truncating variants. The same OE without
+                # that context stays an unscored claim.
+                benign = _regional_arguments("2026_v3", oe=1.24, mechanism="truncating")
+                del benign["depletion_evidence"]
+                assessor["BP1"] = await call(ASSESSOR, benign)
+                classified["BP1"] = await classify(assessor["BP1"]["evidence_record"])
+                assessor["BP1_common"] = await call(
+                    ASSESSOR,
+                    _regional_arguments("2026_v3", oe=1.24, mechanism="common"),
+                )
+
+                # The PP2 and PM1 records come from different releases of one
+                # observation, so the calculator must hold them as one fact.
+                duplicate = await classify(
+                    assessor["PP2"]["evidence_record"],
+                    assessor["PM1"]["evidence_record"],
+                )
+
+                # Response modes on one payload. The resolver is listed but
+                # never called: it needs the network, and its offline contract
+                # has its own suite.
+                receipts = {}
+                for mode in (None, "full", "summary", "full"):
+                    payload = _precision_arguments()
+                    if mode is not None:
+                        payload["rule_context"]["response_mode"] = mode
+                    receipts[len(receipts)] = await call(CALCULATOR, payload)
+
+                return names, schemas, assessor, classified, duplicate, receipts
+
+    return asyncio.run(session())
+
+
+_SESSION = None
+
+
+def _regional_session():
+    """One server for both tests below; a stdio start costs several seconds."""
+    global _SESSION
+    if _SESSION is None:
+        _SESSION = _run_regional_session()
+    return _SESSION
+
+
+def test_regional_assessor_is_listed_with_resolver_and_calculator():
+    names, schemas, assessor, classified, duplicate, _ = _regional_session()
+
+    assert {RESOLVER, ASSESSOR, CALCULATOR} <= set(names), names
+    # The assessor's published schema names the catalog contract.
+    assessor_schema = schemas[ASSESSOR]
+    assert set(assessor_schema["required"]) == {
+        "gene",
+        "transcript",
+        "consequence",
+        "variant_position",
+        "missense_mechanism",
+        "cspec",
+    }
+    assert {"oe", "oe_source", "calibration"} <= set(assessor_schema["properties"])
+    assert assessor_schema["additionalProperties"] is False
+
+    for criterion in ("PP2", "PM1"):
+        result = assessor[criterion]
+        assert (result["status"], result["criterion"], result["strength"]) == (
+            "met",
+            criterion,
+            "Moderate",
+        ), result
+        record = result["evidence_record"]
+        assert set(record) == set(_ev(criterion))
+        assert result["fact_id"] in record["evidence_ids"]
+        assert "gnomad_mcr_observation:ENST00000123456" in record["evidence_ids"]
+        data = classified[criterion]
+        assert (
+            data["classification_status"],
+            data["total_score"],
+            data["classification"],
+        ) == ("computed", 2, "VUS")
+
+    default = assessor["default"]
+    assert (default["status"], default["calibration"], default["criterion"]) == (
+        "met",
+        "2026_v3",
+        "PP2",
+    ), default
+
+    assert (assessor["BP1"]["status"], assessor["BP1"]["criterion"]) == (
+        "met",
+        "BP1",
+    )
+    assert (
+        classified["BP1"]["classification_status"],
+        classified["BP1"]["total_score"],
+        classified["BP1"]["classification"],
+    ) == ("computed", -2, "Likely Benign")
+
+    assert (assessor["BP1_common"]["status"], assessor["BP1_common"]["reason"]) == (
+        "needs_review",
+        "bp1_mechanism_unconfirmed",
+    )
+    assert assessor["BP1_common"]["evidence_record"] is None
+
+    assert duplicate["classification_status"] == "needs_review"
+    assert "duplicate_scoring_facts" in {
+        issue["reason"] for issue in duplicate["review_reasons"]
+    }
+
+
+def test_response_modes_are_reusable_over_stdio():
+    *_, receipts = _regional_session()
+    default_receipt, full_receipt, summary_receipt, full_again = receipts.values()
+
+    for receipt in receipts.values():
+        assert receipt["status"] == "success", receipt
+
+    # Complete output is still the default for callers that say nothing. The
+    # receipt echoes rule_context verbatim, so that one key is compared
+    # separately: an explicit mode may appear there and nowhere else.
+    default_data = default_receipt["data"]
+    full_data = full_receipt["data"]
+    summary_data = summary_receipt["data"]
+    assert full_data == full_again["data"]
+    assert {k: v for k, v in default_data.items() if k != "rule_context"} == {
+        k: v for k, v in full_data.items() if k != "rule_context"
+    }
+    assert "response_mode" not in default_data["rule_context"]
+    assert full_data["rule_context"]["response_mode"] == "full"
+
+    # The generic 5.99 boundary survives every mode: display rounding may
+    # never cross the Likely Pathogenic threshold at 6.
+    for data in (default_data, full_data, summary_data):
+        assert data["classification_status"] == "computed"
+        assert data["classification"] == "VUS"
+        assert abs(data["total_score"] - 5.99) < 1e-9
+
+    assert len(full_data["evidence"]) == 28
+    # The auditable echo of the request (evidence, rule_context, variant
+    # context) stays with the full receipt.
+    for key in ("evidence", "rule_context", "variant_context"):
+        assert key in full_data
+        assert key not in summary_data
+    # A summary is a compact of the full receipt: nothing is recomputed or
+    # reworded, so every key it carries is byte-identical to the full output.
+    assert {"classification_status", "classification", "total_score"} <= set(
+        summary_data
+    )
+    for key, value in summary_data.items():
+        assert full_data[key] == value, key
