@@ -184,3 +184,74 @@ def test_published_copies_match_canonical_runtime_skills():
                     expected = expected.split("---", 2)[2]
                     actual = actual.split("---", 2)[2]
                 assert actual == expected, target
+
+
+def test_regional_assessor_sits_between_the_resolver_and_the_calculator():
+    """The regional OE guidance is wired into the CSpec-aware pipeline order."""
+    text = (SPECIALIST / "SKILL.md").read_text()
+    assessor = "ACMG_assess_regional_missense_constraint"
+    assert assessor in text
+    guidance = text.index("For a missense variant with a published missense")
+    assert text.index("**2. Resolve the current rule scene.**") < guidance
+    assert guidance < text.index("**4. Evaluate all 28 criteria")
+    assert (
+        "after the resolver call in step 2 and before the single\n"
+        "`ACMG_calculate_classification` call in step 6"
+    ) in text
+    # The status the assessor receives is the resolver's status, not a guess.
+    assert "`cspec.status` uses the same mapping as" in text
+    assert "`rule_context.cspec_lookup_status` in step 2" in text
+    assert (
+        "a\nresearch calibration never stands in for an unresolved Released CSpec"
+        in text
+    )
+    assert (
+        "| Regional missense evidence | `ACMG_assess_regional_missense_constraint`"
+        in text
+    )
+    assert "## Regional missense constraint (when considered)" in text
+
+
+def test_regional_mechanism_context_is_per_code_in_the_skill():
+    """PP2/BP1 carry their own ACGS mechanism; legacy PM1/BP4 carry none."""
+    text = (SPECIALIST / "SKILL.md").read_text()
+    assert "PP2 needs `common`; BP1 needs `truncating`" in text
+    assert "the\nlegacy PM1 and BP4 routes carry no mechanism requirement" in text
+    assert (
+        "Only legacy BP4 is\nlimited to transcripts with multiple published MCRs"
+        in text
+    )
+    # No blanket gates: every mechanism statement is tied to a code.
+    for banned in ("non-missense gene", "never hard-called"):
+        assert banned not in text
+    assert "An applicable Released CSpec takes\nprecedence." in text
+    assert "Use the assessor's reported points for display only." in text
+
+
+def test_svi_reference_carries_both_regional_calibrations_and_provenance():
+    text = (SPECIALIST / "SVI_REFERENCE.md").read_text()
+    anchor = "#### Regional missense OE research calibrations"
+    assert anchor in text
+    assert (
+        "SVI_REFERENCE.md#regional-missense-oe-research-calibrations"
+        in (SPECIALIST / "SKILL.md").read_text()
+    )
+    section = text.split(anchor, 1)[1].split("### PP3", 1)[0]
+    # Wang/Chao 2026 v3: PP2 <= 0.36 / <= 0.59, BP1 > 1.23 / > 0.97.
+    assert "| PP2 | OE ≤ 0.59 | OE ≤ 0.36 |" in section
+    assert "| BP1 | OE > 0.97 | OE > 1.23 |" in section
+    # Chao/Wang 2024 legacy: PM1 <= 0.21 / <= 0.37, BP4 >= 1.56 / >= 0.97.
+    assert "| PM1 | OE ≤ 0.37 | OE ≤ 0.21 |" in section
+    assert "| BP4 | OE ≥ 0.97 | OE ≥ 1.56 |" in section
+    # Provenance is stated, not implied.
+    assert "**Wang/Chao 2026 v3**, default research calibration" in section
+    assert "explicit legacy calibration `2024_pm1`" in section
+    assert "superseded_by_v3" in section
+    assert "preprint" in section
+    assert "ACGS 2026" in section
+    # Local depletion alone is not standalone PM1.
+    assert "PM1 should typically not be applied\n  above Supporting" in text
+    assert (
+        "requires independent evidence for\nPM1"
+        in (SPECIALIST / "SKILL.md").read_text()
+    )
