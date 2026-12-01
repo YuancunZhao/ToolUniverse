@@ -11,7 +11,14 @@ from tooluniverse.clingen_tool import ClinGenTool
 from tooluniverse.cspec_combination import build_combination_material
 from tooluniverse.frequency_evidence import store_frequency_observation
 
+from helpers.cspec_fixtures import attachment_block, serve_page_material
+
 pytestmark = pytest.mark.unit
+
+GN003_PDF_URL = (
+    "https://cspec.genome.network/cspec/File/id/"
+    "def954a2-8224-4670-a67a-270b191af1d5/data"
+)
 
 PATHOGENIC = [
     "PVS1",
@@ -153,7 +160,49 @@ def _tool():
     )
 
 
-def _snapshot(tmp_path, spec_id, status="resolved", rule_set_id=None, raw_html=False):
+def real_decision_tree():
+    """The real GN003 PVS1 decision tree (public ClinGen file, 122,417 bytes)."""
+    return (
+        Path(__file__).resolve().parents[1]
+        / "fixtures"
+        / "cspec"
+        / "PVS1_DecisionTree_PTEN.pdf"
+    ).read_bytes()
+
+
+def rewrite_snapshot(tmp_path, resolution_id, mutate):
+    """Rewrite a frozen snapshot with `mutate(material)` and re-seal it.
+
+    The content address, the response copy and the file name are recomputed,
+    so the result is as valid a snapshot as the runtime would accept.
+    """
+    path = tmp_path / f"{resolution_id}.json"
+    snapshot = json.loads(path.read_text())
+    material = snapshot["public_material"]
+    mutate(material)
+    canonical = json.dumps(
+        material, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    digest = hashlib.sha256(canonical.encode()).hexdigest()
+    new_id = f"cspec_{digest}"
+    snapshot["public_material"] = material
+    snapshot["material_sha256"] = digest
+    snapshot["resolution_id"] = new_id
+    response = snapshot["response"]
+    response.update(resolution_id=new_id, material_sha256=digest)
+    (tmp_path / f"{new_id}.json").write_text(json.dumps(snapshot))
+    return new_id
+
+
+def _snapshot(
+    tmp_path, spec_id, status="resolved", rule_set_id=None, legacy_material=False
+):
+    """Write a snapshot for `spec_id` and return its resolution id.
+
+    The page is the real registry page. `legacy_material=True` writes what the
+    runtime froze before attachments were verified: a text rendering of the
+    page and no attachment records.
+    """
     version = {"GN019": "2.1", "GN094": "1.3", "GN003": "3.2"}.get(spec_id, "1.0")
     rule_set_id = rule_set_id or {
         "GN094": "1532496151",
@@ -173,7 +222,9 @@ def _snapshot(tmp_path, spec_id, status="resolved", rule_set_id=None, raw_html=F
     official_url = None
     if status == "resolved":
         filename = (
-            f"{spec_id}-{version}.html" if raw_html else f"{spec_id}_page_fragment.txt"
+            f"{spec_id}_page_fragment.txt"
+            if legacy_material
+            else f"{spec_id}-{version}.html"
         )
         page = (
             Path(__file__).resolve().parents[1] / "fixtures" / "cspec" / filename
@@ -199,6 +250,11 @@ def _snapshot(tmp_path, spec_id, status="resolved", rule_set_id=None, raw_html=F
             attachments=[],
             combination=combination,
         )
+        if not legacy_material:
+            real = {GN003_PDF_URL: real_decision_tree()} if spec_id == "GN003" else None
+            material.update(
+                attachment_block(page, rule_set_id, official_url, version, real)
+            )
         if spec_id == "GN003":
             texts = {
                 "BA1": "Joint Grpmax FAF95 > 0.00056 in gnomAD v4.1",
@@ -243,9 +299,9 @@ def _snapshot(tmp_path, spec_id, status="resolved", rule_set_id=None, raw_html=F
     return resolution_id
 
 
-def _run_with_snapshot(tmp_path, monkeypatch, spec_id, raw_html=False, **kwargs):
+def _run_with_snapshot(tmp_path, monkeypatch, spec_id, legacy_material=False, **kwargs):
     monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
-    snapshot_id = _snapshot(tmp_path, spec_id, raw_html=raw_html)
+    snapshot_id = _snapshot(tmp_path, spec_id, legacy_material=legacy_material)
     if spec_id in {"GN094", "GN003"}:
         kwargs["resolution_id"] = snapshot_id
     return _tool().run(_arguments(spec_id=spec_id, **kwargs))
@@ -570,11 +626,15 @@ def _real_resolver_current(monkeypatch, tmp_path):
         def json(self):
             return self.payload
 
+    files = serve_page_material(page, "1532496151", page_url, "1.3")
+
     def get(url, **_kwargs):
         if url == index_url:
             return Response(url, {"data": [record]})
         if url == detail_url:
             return Response(url, detail)
+        if url in files:
+            return files[url]
         return Response(url, text={page_url: page, assertion_url: assertion}[url])
 
     monkeypatch.setattr("tooluniverse.clingen_tool.requests.get", get)
@@ -819,7 +879,6 @@ def test_original_http_html_receipt_executes_in_calculator(tmp_path, monkeypatch
         tmp_path,
         monkeypatch,
         "GN094",
-        raw_html=True,
         evidence=_bp4_bp7_evidence(),
     )
 
@@ -1001,11 +1060,15 @@ def _real_gn019_current(monkeypatch, tmp_path):
         def json(self):
             return self.payload
 
+    files = serve_page_material(page, "635003681", page_url, "2.1")
+
     def get(url, **_kwargs):
         if url == index_url:
             return Response(url, {"data": [record]})
         if url == detail_url:
             return Response(url, detail)
+        if url in files:
+            return files[url]
         return Response(url, text={page_url: page, assertion_url: assertion}[url])
 
     monkeypatch.setattr("tooluniverse.clingen_tool.requests.get", get)
@@ -1281,3 +1344,132 @@ def test_gn019_historical_frequency_review_preserves_verified_resolution(
     assert data["resolution"]["historical"] is True
     assert data["resolution"]["current_index_reconfirmed"] is False
     assert data["resolution"]["replayed_from"] == current["resolution_id"]
+
+
+# --------------------------------------------------------------------------- #
+# Referenced rule material must be verified before a snapshot executes.
+# --------------------------------------------------------------------------- #
+def _strip_attachment_verification(material):
+    for key in ("attachment_material", "attachments"):
+        material.pop(key, None)
+
+
+def _review_reason(result):
+    reasons = result["data"]["review_reasons"]
+    assert len(reasons) == 1, reasons
+    return reasons[0]
+
+
+def test_legacy_snapshot_whose_page_references_a_document_pauses_for_re_resolution(
+    tmp_path, monkeypatch
+):
+    # A snapshot frozen before attachments were verified carries the page but
+    # not the decision tree that page references. Executing it would silently
+    # classify without that material, so it pauses and names what is missing.
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    current = _snapshot(tmp_path, "GN003")
+    legacy = rewrite_snapshot(tmp_path, current, _strip_attachment_verification)
+
+    result = _tool().run(
+        _arguments(spec_id="GN003", resolution_id=legacy, evidence=_bp4_bp7_evidence())
+    )
+
+    reason = _review_reason(result)
+    assert reason["reason"] == "attachments_unverified"
+    assert reason["detail"]["snapshot"] == "predates attachment verification"
+    assert reason["detail"]["referenced_documents"] == ["PVS1_DecisionTree"]
+    assert reason["detail"]["page_version"] == "3.2"
+    assert "re-resolve" in reason["detail"]["action"]
+    assert reason["source_url"].endswith("GN003?version=3.2")
+    assert "total_score" not in result["data"]
+    assert result["data"]["resolution"]["resolution_id"] == legacy
+
+
+def test_legacy_snapshot_from_a_text_rendering_cannot_prove_its_material(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    legacy = _snapshot(tmp_path, "GN003", legacy_material=True)
+
+    result = _tool().run(
+        _arguments(spec_id="GN003", resolution_id=legacy, evidence=_bp4_bp7_evidence())
+    )
+
+    reason = _review_reason(result)
+    assert reason["reason"] == "attachments_unverified"
+    assert reason["detail"]["referenced_documents"] is None
+    assert "no markup" in reason["detail"]["discovery"]
+
+
+def test_legacy_snapshot_whose_page_references_no_document_still_executes(
+    tmp_path, monkeypatch
+):
+    # GN019's page links one image and no document, so an older snapshot of it
+    # provably skipped nothing and keeps executing.
+    _resolver, _scene, current = _real_gn019_current(monkeypatch, tmp_path)
+    legacy = rewrite_snapshot(
+        tmp_path, current["resolution_id"], _strip_attachment_verification
+    )
+
+    data = _calculate_gn019(
+        {"resolution_id": legacy}, _gn019_evidence(("BP7", "Supporting"))
+    )
+
+    assert data["classification_status"] == "computed"
+    assert data["classification"] == "VUS"
+    assert data["total_score"] == -1
+
+
+def test_snapshot_with_an_unverified_required_document_pauses(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    current = _snapshot(tmp_path, "GN003")
+
+    def unverify(material):
+        material["attachments"][0]["status"] = "linked_not_fetched"
+
+    broken = rewrite_snapshot(tmp_path, current, unverify)
+    result = _tool().run(
+        _arguments(spec_id="GN003", resolution_id=broken, evidence=_bp4_bp7_evidence())
+    )
+
+    reason = _review_reason(result)
+    assert reason["reason"] == "rule_material_unverified"
+    assert "PVS1_DecisionTree" in reason["detail"]
+
+
+def test_verified_attachments_leave_the_official_combination_unchanged(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+    observation = store_frequency_observation(
+        {
+            "variant_id": "1-100-A-G",
+            "reference_genome": "GRCh38",
+            "dataset": "gnomad_r4",
+            "dataset_release": "4.1",
+            "callset": "joint",
+            "faf95": {"popmax": 0.00057},
+        }
+    )
+    evidence = [_ev(code) for code in CRITERIA]
+    evidence[CRITERIA.index("BA1")] = _ev(
+        "BA1", "met", "StandAlone", frequency_observation_ids=[observation]
+    )
+    snapshot = json.loads(
+        (tmp_path / f"{_snapshot(tmp_path, 'GN003')}.json").read_text()
+    )
+    document = snapshot["public_material"]["attachments"][0]
+
+    result = _tool().run(
+        _arguments(
+            spec_id="GN003", resolution_id=snapshot["resolution_id"], evidence=evidence
+        )
+    )
+
+    assert result["data"]["classification_status"] == "computed"
+    assert result["data"]["classification"] == "Benign"
+    assert document["sha256"] == (
+        "534f526de8d90be2dc1fbe3317f11c4c214387b42c51bcdb2a79f825ab052a21"
+    )
+    assert "attachments" not in result["data"]
