@@ -1,7 +1,8 @@
 {
   "schema": "acmg-p0-replay-fixtures/v1",
   "baseline": "ed4918c5e2551a6d22e9b4559d6f7da44f2e1a9a",
-  "built_at": "2026-12-01",
+  "integrated": "ClinVar 53e6dc5b f3b66743; CSpec 2b5ad086 67321e91 6481ff70 a1846155 8cb7156f; gnomAD 9f4d7c70 6de02b64 b5405211",
+  "built_at": "2026-12-02",
   "cspec_index_source": {
     "url": "https://cspec.genome.network/cspec/api/svis",
     "fetched_at": "2026-12-01T02:33:09Z",
@@ -22,7 +23,8 @@
     "variant": "10-87900000-C-T",
     "variant_429": "10-87900001-C-T",
     "variant_absent": "10-87900002-C-T",
-    "vcv": "VCV000999001",
+    "vcv": "VCV001000000 (ClinVar-owner fixture, version 7)",
+    "public_locus": "1-55039909-TC-T (values as recorded)",
     "note": "No synthetic identity is a real variant, record, patient or diagnosis."
   },
   "files": {
@@ -88,20 +90,6 @@
         "status": 200
       }
     },
-    "tests/integration/fixtures/acmg_p0_replay/cspec/GN015-1.0.html": {
-      "kind": "evidence",
-      "sha256": "c77f0b953b36a3f2eaf1a5cd986d21d1757886fc9c0faaa78c36b85e74e2ce23",
-      "size": 270721,
-      "label": "REAL",
-      "what": "Official GN015 version 1.0 page, 'Rules for Mitochondrial Genes'. It has NO 'Rules for Combining Criteria' chapter, so the baseline resolver cannot verify a combination method for it.",
-      "url": "https://cspec.genome.network/cspec/ui/svi/doc/GN015?version=1.0",
-      "fetched_at": "2026-12-01T02:34:49Z",
-      "http": {
-        "status": 200,
-        "content_type": "text/html",
-        "content_length": 270721
-      }
-    },
     "tests/integration/fixtures/acmg_p0_replay/cspec/GN015-assertion.json": {
       "kind": "evidence",
       "sha256": "3a33861db6e14a8a2c76c14267e00473c6063cf3e259d74285e6c819c6ffb11d",
@@ -114,12 +102,26 @@
         "status": 200
       }
     },
-    "tests/integration/fixtures/acmg_p0_replay/cspec/PVS1_DecisionTree_PTEN.pdf": {
+    "tests/fixtures/cspec/GN015-1.0.html": {
+      "kind": "evidence",
+      "sha256": "c77f0b953b36a3f2eaf1a5cd986d21d1757886fc9c0faaa78c36b85e74e2ce23",
+      "size": 270721,
+      "label": "REAL (CSpec-owner fixture, referenced not duplicated)",
+      "what": "Official GN015 version 1.0 page, 'Rules for Mitochondrial Genes'. No 'Rules for Combining Criteria' chapter and no point table: no combination method can be derived from it.",
+      "url": "https://cspec.genome.network/cspec/ui/svi/doc/GN015?version=1.0",
+      "fetched_at": "2026-12-01T02:34:49Z",
+      "http": {
+        "status": 200,
+        "content_type": "text/html",
+        "content_length": 270721
+      }
+    },
+    "tests/fixtures/cspec/PVS1_DecisionTree_PTEN.pdf": {
       "kind": "evidence",
       "sha256": "534f526de8d90be2dc1fbe3317f11c4c214387b42c51bcdb2a79f825ab052a21",
       "size": 122417,
-      "label": "REAL",
-      "what": "The 'PVS1_DecisionTree' attachment linked from the GN003 page's Files & Images panel (#files-panel-135640513). PDF 1.3, 1 page, created 2023-03-16 (pdfinfo, prior recon) and linked from BOTH the 3.1.0 and 3.2.0 pages: it is a reused asset and is NOT evidence of 3.2 provenance. The provider sends no ETag/Content-MD5, so the digest is client-computed.",
+      "label": "REAL (CSpec-owner fixture, referenced not duplicated)",
+      "what": "The 'PVS1_DecisionTree' attachment linked from the GN003 page's Files & Images panel (#files-panel-135640513). PDF 1.3, 1 page, created 2023-03 (provider metadata) and linked from BOTH the 3.1.0 and 3.2.0 pages: a reused asset, NOT evidence of 3.2 provenance. The provider sends no ETag/Content-MD5, so the digest is client-computed.",
       "url": "https://cspec.genome.network/cspec/File/id/def954a2-8224-4670-a67a-270b191af1d5/data",
       "fetched_at": "2026-12-01T02:32:00Z",
       "http": {
@@ -135,7 +137,7 @@
       "sha256": "5cec6462ebe27b2c640de1ebfd75ac11851d15e50105d28e9ed394adc915af23",
       "size": 361703,
       "label": "REAL (pre-existing tracked fixture, referenced not duplicated)",
-      "what": "Official GN003 version 3.2 page: Gene PTEN (HGNC:9588), NM_000314.8, Disease PTEN hamartoma tumor syndrome (MONDO:0017623), Mode of Inheritance Autosomal dominant inheritance, PTEN VCEP, DOI 10.5281/zenodo.21421451, Released 2026-04-06; 20-row combination table; PVS1 narrative c.1121 (p.D375); PS4/PP4 exclusion; BS1/BS2 downgrade.",
+      "what": "Official GN003 version 3.2 page: Gene PTEN (HGNC:9588), NM_000314.8, Disease PTEN hamartoma tumor syndrome (MONDO:0017623), Mode of Inheritance Autosomal dominant inheritance, PTEN VCEP, DOI 10.5281/zenodo.21421451, Released 2026-04-06; 20-row combination table; PVS1 narrative c.1121 (p.D375); PS4/PP4 exclusion; BS1/BS2 downgrade; Files & Images with the PVS1 decision tree and four images.",
       "url": "https://cspec.genome.network/cspec/ui/svi/doc/GN003?version=3.2",
       "fetched_at": "2026-11-23 (prior work)",
       "http": {
@@ -160,7 +162,7 @@
       "sha256": "5f062f020c82f60acf46774a033460d19cdbca7f8cb742f90d4eae981182bd93",
       "size": 377389,
       "label": "REAL (pre-existing tracked fixture, referenced not duplicated)",
-      "what": "Official GN019 version 2.1 page (MYOC, glaucoma VCEP point method).",
+      "what": "Official GN019 version 2.1 page (MYOC, glaucoma VCEP point method; one referenced image).",
       "url": "https://cspec.genome.network/cspec/ui/svi/doc/GN019?version=2.1",
       "fetched_at": "prior work",
       "http": {
@@ -179,21 +181,22 @@
         "status": 200
       }
     },
-    "tests/integration/fixtures/acmg_p0_replay/clinvar/VCV_SYNTHETIC_MIXED_SIX.xml": {
+    "tests/fixtures/clinvar/synthetic_vcv_six_mixed_submissions.xml": {
       "kind": "fixture",
-      "sha256": "0c405731658935a14d6e996798d4f27dcf1e0d8f411cadcf355a3a135159856a",
-      "size": 9728,
-      "label": "SYNTHETIC",
-      "what": "A ClinVar VCV XML in the public efetch shape with SIX submissions of mixed classification types (3 germline, 2 somatic clinical impact, 1 oncogenicity), versioned SCVs and VCV version 3, RecordStatus current, origins germline/de novo/somatic. It is a BEHAVIOUR test of the adapter and makes no claim about any original report; the original six-SCV VCV could not be linked from public material.",
+      "sha256": "c8732d606da2ebc1baf5d3b1f6f1a4911db16b863a14b082d814e688044411df",
+      "size": 14185,
+      "label": "SYNTHETIC (ClinVar-owner fixture, referenced not duplicated)",
+      "what": "VCV001000000 v7 with SIX submissions of mixed classification types (germline 3, somatic clinical impact 2, oncogenicity 1), including a germline classification on a somatic-origin sample and a de novo germline row. A BEHAVIOUR test; it makes no claim about any original report. PMID 25741868 is the real ACMG/AMP 2015 guideline cited the way real records cite it.",
       "url": null
     },
-    "tests/integration/fixtures/acmg_p0_replay/clinvar/pubmed_esummary_SYNTHETIC.json": {
+    "tests/integration/fixtures/acmg_p0_replay/clinvar/pubmed_esummary_mixed.json": {
       "kind": "fixture",
-      "sha256": "5c5fdd9e9dab062a719d54863f51b6b6f33373931b6bb33406d12c11ad76dcab",
-      "size": 534,
-      "label": "SYNTHETIC",
-      "what": "PubMed esummary answer for the synthetic PMIDs cited by the synthetic VCV.",
-      "url": null
+      "sha256": "2f3f8f6c400547f2c3c838172e6e812d930816994068385acf74daf9b99fcf86",
+      "size": 6675,
+      "label": "MIXED",
+      "what": "PubMed esummary answer for the ids the ClinVar fixture cites: synthetic titles for the synthetic PMIDs 10000001/10000002, and the REAL esummary entry for PMID 25741868 (Richards et al. 2015) copied from a bounded live GET.",
+      "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=25741868&retmode=json",
+      "real_part_fetched_at": "2026-12-01T15:53:23Z"
     },
     "tests/integration/fixtures/acmg_p0_replay/gnomad/variant_SYNTHETIC.json": {
       "kind": "fixture",
@@ -208,15 +211,71 @@
       "sha256": "0d7f4541a3e5096d3e51593500e7824c4f71d0eafc3cc2fc2a89325f71808403",
       "size": 40,
       "label": "SYNTHETIC",
-      "what": "gnomAD GraphQL answer for an id absent from the dataset: HTTP 200 with data.variant = null (a lookup miss, not a zero frequency and not AN=0).",
+      "what": "gnomAD GraphQL answer with HTTP 200 and data.variant = null without errors (empty_response): a lookup miss, not a zero frequency and not AN=0.",
       "url": null
+    },
+    "tests/integration/fixtures/acmg_p0_replay/gnomad/graphql_not_found.json": {
+      "kind": "fixture",
+      "sha256": "888a37ba29490cd7b64cb6524de7001a4f05fbcdb6f872d402195232c21aa7d0",
+      "size": 108,
+      "label": "SYNTHETIC (shape as recorded in prior recon)",
+      "what": "gnomAD GraphQL answer for an id absent from the dataset: HTTP 200 with errors[{message: 'Variant not found'}] and data.variant = null (error_code not_found).",
+      "url": null
+    },
+    "tests/integration/fixtures/acmg_p0_replay/gnomad/variant_1-55039909-TC-T.json": {
+      "kind": "fixture",
+      "sha256": "8287ae89c8bc4a305eafe42730fb14a44cdb23094379753f1962cd240e5889aa",
+      "size": 284,
+      "label": "SYNTHETIC (public values as recorded)",
+      "what": "gnomAD GraphQL answer for the public locus 1-55039909-TC-T: exome ac 5 / an 1,413,216, genome null -- the values recorded in the 2026-11-30 recon and re-observed in the gnomAD owner's live check of 2026-12-01. Used by the all-sites allele-number tool against the committed all-sites fixture.",
+      "url": "https://gnomad.broadinstitute.org/api"
     },
     "tests/integration/fixtures/acmg_p0_replay/gnomad/429.html": {
       "kind": "fixture",
       "sha256": "6ff059e12183cc1b0cea42b12c922ecedd2c6400fc4948d4e257b9fcbb152515",
       "size": 142,
       "label": "SYNTHETIC (body as recorded in prior recon)",
-      "what": "The gnomAD browser 429 body observed on 2026-11-30 (HTML, no Retry-After header). Served with status 429 and no Retry-After so the baseline retry uses its own backoff.",
+      "what": "The gnomAD browser 429 body observed on 2026-11-30 (142-byte HTML). Served with status 429, once without and once with Retry-After, so both retry paths are exercised.",
+      "url": null
+    },
+    "tests/fixtures/gnomad/all_sites_v4_1/manifest.json": {
+      "kind": "fixture",
+      "sha256": "479d242924add8d2a74fdfbc48f678ccd294d5d012cbf3ef1d796df78790513c",
+      "size": 1787,
+      "label": "SYNTHETIC (gnomAD-owner fixture, referenced not duplicated)",
+      "what": "All-sites allele-number fixture directory (kind: fixture): manifest + exome/genome .tsv.bgz + prepared .tui.tsv indexes; byte-reproducible via tests/helpers/gnomad_all_sites_fixture.py.",
+      "url": null
+    },
+    "tests/fixtures/gnomad/all_sites_v4_1/gnomad.exomes.v4.1.allele_number_all_sites.tsv.bgz": {
+      "kind": "fixture",
+      "sha256": "57f50e5170badfa1e88e11692d57c195b577d972d995ca9cf4385a117adb3d2c",
+      "size": 692,
+      "label": "SYNTHETIC (gnomAD-owner fixture)",
+      "what": "Synthetic exome all-sites allele-number table (bgzip).",
+      "url": null
+    },
+    "tests/fixtures/gnomad/all_sites_v4_1/gnomad.exomes.v4.1.allele_number_all_sites.tsv.bgz.tui.tsv": {
+      "kind": "fixture",
+      "sha256": "3aaf6f16418971b10794fd2d3553b7c32ed4da5b7c9ca4cc2d2ace61ae3f40cf",
+      "size": 1092,
+      "label": "SYNTHETIC (gnomAD-owner fixture)",
+      "what": "Prepared index of the synthetic exome all-sites table.",
+      "url": null
+    },
+    "tests/fixtures/gnomad/all_sites_v4_1/gnomad.genomes.v4.1.allele_number_all_sites.tsv.bgz": {
+      "kind": "fixture",
+      "sha256": "035d059cf98316b9583f6a1f3f8d0386a9e515022f55ded61640be40751e910f",
+      "size": 270,
+      "label": "SYNTHETIC (gnomAD-owner fixture)",
+      "what": "Synthetic genome all-sites allele-number table (bgzip).",
+      "url": null
+    },
+    "tests/fixtures/gnomad/all_sites_v4_1/gnomad.genomes.v4.1.allele_number_all_sites.tsv.bgz.tui.tsv": {
+      "kind": "fixture",
+      "sha256": "d049f99c3d44cd215245c244e2315ee8d5293f44b1aebf06c8637917d0326fc6",
+      "size": 900,
+      "label": "SYNTHETIC (gnomAD-owner fixture)",
+      "what": "Prepared index of the synthetic genome all-sites table.",
       "url": null
     }
   }

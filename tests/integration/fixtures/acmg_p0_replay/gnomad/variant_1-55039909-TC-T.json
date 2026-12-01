@@ -1,0 +1,17 @@
+{
+  "data": {
+    "variant": {
+      "variant_id": "1-55039909-TC-T",
+      "reference_genome": "GRCh38",
+      "chrom": "1",
+      "pos": 55039909,
+      "ref": "TC",
+      "alt": "T",
+      "exome": {
+        "ac": 5,
+        "an": 1413216
+      },
+      "genome": null
+    }
+  }
+}

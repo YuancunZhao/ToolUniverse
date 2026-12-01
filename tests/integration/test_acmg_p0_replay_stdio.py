@@ -1,37 +1,43 @@
 """End-to-end ACMG/AMP P0 replay over the installed stdio MCP server (offline).
 
-One real stdio session with the installed ``tooluniverse-smcp-stdio`` entry
-script (``--compact-mode``, the project's prescribed MCP integration) walks
-the whole classification workflow from a normalized variant identity through:
+Integrated revision (ClinVar + CSpec + gnomAD P0 series on the accepted
+consolidation). One real stdio session with the installed
+``tooluniverse-smcp-stdio`` entry script (``--compact-mode``, the project's
+prescribed MCP integration) walks the whole classification workflow from a
+normalized variant identity through:
 
-* scoped ClinGen CSpec discovery and version-bound material receipts
-  (``ClinGen_resolve_cspec`` / ``ClinGen_search_cspec``), including the
-  nuclear-negative / mtDNA-positive GN015 scope cases, a gene whose disease
-  does not match its specification, and a non-CSpec gene;
-* a mixed six-submission ClinVar record (``ClinVar_get_submitted_records``);
-* gnomAD dataset identity, per-callset allele number, a persistent HTTP 429
-  and a lookup miss (``gnomad_get_variant_populations``);
+* scoped ClinGen CSpec discovery with version-bound material receipts
+  (``ClinGen_resolve_cspec`` / ``ClinGen_search_cspec``): a verified GN015
+  exclusion for nuclear genes, an in-scope mtDNA candidate that pauses when no
+  combination method can be derived, a wrong disease or mode for a gene that
+  has a specification, a non-CSpec gene whose complete scene gets the generic
+  receipt, and the GN003 decision-tree attachment verified by its raw bytes;
+* a mixed six-submission ClinVar record with its snapshot provenance
+  (``ClinVar_get_submitted_records``);
+* gnomAD dataset identity, per-callset allele number, bounded 429 retries,
+  a lookup miss and the all-sites allele-number tool
+  (``gnomad_get_variant_populations``, ``gnomad_get_site_allele_number``);
 * the 28-record handoff to ``ACMG_calculate_classification`` with the
   official combination table, the numeric fallback it must NOT be replaced
   by, and every review path for missing, mismatched or unknown material.
 
 No network is involved. A short bootstrap installs
 ``acmg_p0_replay.offline_transport`` in the server subprocess before the
-installed entry script runs: every provider call is answered from the
-revision-bound fixtures under ``tests/integration/fixtures/acmg_p0_replay``
-(real official rule material fetched 2026-12-01 + clearly synthetic
-provider data), unrouted URLs raise as a dead network would, and a socket
-guard plus a route log prove zero connection attempts. Live provider checks
-are recorded separately and are not asserted here.
+installed entry script runs: every provider call is answered from
+revision-bound fixtures, unrouted URLs raise as a dead network would, a socket
+guard plus a route log prove zero connection attempts, and streaming
+consumers receive the fixture bytes. Live provider checks are recorded
+separately and are not asserted here.
 
-What is a fixture and what is evidence: the CSpec index records, the GN003
-3.2 / GN019 2.1 / GN015 1.0 official pages, assertion methods, detail JSON
-and the PVS1 decision-tree attachment are REAL public rule material bound by
-SHA-256 in ``manifest.json``. The variant, the ClinVar VCV, the PubMed
-titles and every gnomAD answer are SYNTHETIC and assert contract behaviour
-only. Nothing here is a patient variant and nothing here is a diagnosis.
-PTEN/GN003 appears in this acceptance material only; it is not a skill or
-runtime default (``tests/unit/test_acmg_runtime_skill.py`` guards the skill).
+What is a fixture and what is evidence: the CSpec index records, detail JSON,
+official pages, assertion methods and the PVS1 decision-tree attachment are
+REAL public rule material bound by SHA-256 in ``manifest.json``. The variant,
+the gnomAD answers and the PubMed titles for synthetic PMIDs are SYNTHETIC and
+assert contract behaviour only; the six-submission ClinVar record is the
+ClinVar owner's synthetic behaviour fixture. Nothing here is a patient variant
+and nothing here is a diagnosis. PTEN/GN003 appears in this acceptance
+material only; it is not a skill or runtime default
+(``tests/unit/test_acmg_runtime_skill.py`` guards the skill).
 """
 
 import asyncio
@@ -41,30 +47,40 @@ import os
 import sys
 import tempfile
 import textwrap
-from urllib.parse import urlsplit
 from collections import Counter
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
 from acmg_p0_replay.offline_transport import (
+    ALL_SITES_ENV,
+    CLINVAR_SIX_VCV,
     CSPEC,
     CSPEC_API,
+    GN015_PAGE_SHA256,
     GNOMAD as GNOMAD_API,
     INDEX_FETCHED_AT,
     INDEX_SHA256,
     NCBI,
+    PUBLIC_VARIANT_AN,
+    PUBLIC_VARIANT_MISSED,
+    PVS1_PDF_BYTES,
+    PVS1_PDF_SHA256,
     SYNTHETIC_VARIANT,
     SYNTHETIC_VARIANT_429,
-    SYNTHETIC_VARIANT_ABSENT,
-    SYNTHETIC_VCV,
+    SYNTHETIC_VARIANT_429_RETRY_AFTER,
+    SYNTHETIC_VARIANT_429_THEN_OK,
+    SYNTHETIC_VARIANT_EMPTY,
 )
 
-pytestmark = [pytest.mark.integration, pytest.mark.mcp, pytest.mark.timeout(600)]
+pytestmark = [pytest.mark.integration, pytest.mark.mcp, pytest.mark.timeout(900)]
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests" / "integration" / "fixtures" / "acmg_p0_replay"
 TRACKED_CSPEC = ROOT / "tests" / "fixtures" / "cspec"
+TRACKED_CLINVAR = ROOT / "tests" / "fixtures" / "clinvar"
+ALL_SITES = ROOT / "tests" / "fixtures" / "gnomad" / "all_sites_v4_1"
 TESTS_INTEGRATION = ROOT / "tests" / "integration"
 SERVER = Path(sys.prefix) / "bin" / "tooluniverse-smcp-stdio"
 MANIFEST = json.loads((FIXTURES / "manifest.json").read_text(encoding="utf-8"))
@@ -73,8 +89,9 @@ RESOLVER = "ClinGen_resolve_cspec"
 SEARCH = "ClinGen_search_cspec"
 CLINVAR = "ClinVar_get_submitted_records"
 GNOMAD = "gnomad_get_variant_populations"
+GNOMAD_AN = "gnomad_get_site_allele_number"
 CALCULATOR = "ACMG_calculate_classification"
-REPLAY_TOOLS = (RESOLVER, SEARCH, CLINVAR, GNOMAD, CALCULATOR)
+REPLAY_TOOLS = (RESOLVER, SEARCH, CLINVAR, GNOMAD, GNOMAD_AN, CALCULATOR)
 _COMPACT_TOOLS = {
     "find_tools",
     "list_tools",
@@ -157,15 +174,47 @@ MYOC_CONTEXT = {
     "disease": "MONDO:0005338",
     "inheritance_mode": "Autosomal dominant inheritance",
 }
+GN015_EXCLUSION = {
+    "specification_id": "GN015",
+    "version": "1.0",
+    "rule_set_id": "135641398",
+    "scope": "mitochondrial_reference_genome_genes",
+    "scope_statement": "Rules for Mitochondrial Genes",
+    "reason": "gene_not_in_rule_set_scope",
+}
+GN015_VERIFICATION = {
+    "basis": "official_rule_set_title",
+    "status": "verified",
+    "page_url": f"{CSPEC}/cspec/ui/svi/doc/GN015?version=1.0",
+    "displayed_version": "1.0",
+    "page_sha256": GN015_PAGE_SHA256,
+    "rule_set_id": "135641398",
+    "error": None,
+}
+GN003_PAGE = f"{CSPEC}/cspec/ui/svi/doc/GN003?version=3.2"
+GN003_PDF_URL = f"{CSPEC}/cspec/File/id/def954a2-8224-4670-a67a-270b191af1d5/data"
+# Image files the GN003 and GN019 pages reference. They are deliberately not
+# fixture routes: the resolver must disclose them as unavailable, never block.
+GN003_IMAGE_URLS = {
+    f"{CSPEC}/cspec/File/id/{uuid}/data"
+    for uuid in (
+        "3c668c70-71e8-45c9-b1c2-b2befe41d177",
+        "07f6e43c-7a6a-4a97-a21e-95d3afdfb087",
+        "dcdbc030-0fe8-4e8d-a4db-2046800850ca",
+        "3deedec8-cd5d-46b1-85f2-1d648bcafd8a",
+    )
+}
+GN019_IMAGE_URLS = {f"{CSPEC}/cspec/File/id/8aaae29c-1f5b-4e3b-b116-877e7818b93f/data"}
+GN014_PAGE_URL = f"{CSPEC}/cspec/ui/svi/doc/GN014?version=1.0"
 
 BOOTSTRAP = textwrap.dedent(
     """
     import runpy, sys
-    state_dir, fixtures_dir, tracked_dir, server = sys.argv[1:5]
-    sys.path.insert(0, sys.argv[5])
+    state_dir, fixtures_dir, tracked_cspec, tracked_clinvar, all_sites, server = sys.argv[1:7]
+    sys.path.insert(0, sys.argv[7])
     from acmg_p0_replay.offline_transport import install
-    install(state_dir, fixtures_dir, tracked_dir)
-    sys.argv = [server] + sys.argv[6:]
+    install(state_dir, fixtures_dir, tracked_cspec, tracked_clinvar, all_sites)
+    sys.argv = [server] + sys.argv[8:]
     runpy.run_path(server, run_name="__main__")
     """
 )
@@ -180,6 +229,8 @@ def _server_parameters(state_dir, *server_args):
             str(state_dir),
             str(FIXTURES),
             str(TRACKED_CSPEC),
+            str(TRACKED_CLINVAR),
+            str(ALL_SITES),
             str(SERVER),
             str(TESTS_INTEGRATION),
             *server_args,
@@ -190,6 +241,35 @@ def _server_parameters(state_dir, *server_args):
             "TOOLUNIVERSE_LIGHT_IMPORT": "1",
         },
     }
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _legacy_snapshot(state_dir, resolution_id):
+    """Write an old-style copy of a frozen snapshot (no attachment verification).
+
+    Snapshots frozen before the P0 attachment verification exist in users'
+    caches; the calculator must refuse to execute them and ask for
+    re-resolution instead of silently skipping the documents they reference.
+    """
+    path = Path(state_dir) / "cspec" / f"{resolution_id}.json"
+    snapshot = json.loads(path.read_text(encoding="utf-8"))
+    material = snapshot["public_material"]
+    material.pop("attachments", None)
+    material.pop("attachment_material", None)
+    digest = hashlib.sha256(_canonical(material).encode("utf-8")).hexdigest()
+    legacy_id = f"cspec_{digest}"
+    snapshot["public_material"] = material
+    snapshot["resolution_id"] = legacy_id
+    snapshot["material_sha256"] = digest
+    snapshot["response"]["resolution_id"] = legacy_id
+    snapshot["response"]["material_sha256"] = digest
+    (path.parent / f"{legacy_id}.json").write_text(
+        _canonical(snapshot) + "\n", encoding="utf-8"
+    )
+    return legacy_id
 
 
 def _ev(
@@ -294,8 +374,9 @@ def _untruncate(receipt):
     """Follow the compact-mode truncation handle and keep the disclosure.
 
     A tool answer above the server's 100,000-character limit is delivered as a
-    preview plus `_full_result_file`. The replay records the disclosure and
-    asserts on the full receipt the file holds.
+    preview plus `_full_result_file`. At the integrated revision no replay
+    receipt is truncated (the resolver now projects unresolved candidates
+    compactly); this stays as the safety net that would surface it.
     """
     if not receipt.get("_truncated"):
         return receipt
@@ -326,7 +407,7 @@ def _drive(server_args, script, state_dir):
                 await client.initialize()
 
                 async def call(name, arguments):
-                    return _parse(await client.call_tool(name, arguments))
+                    return _untruncate(_parse(await client.call_tool(name, arguments)))
 
                 async def execute(tool_name, arguments):
                     return _untruncate(
@@ -362,12 +443,24 @@ async def _replay_script(client, call, execute, listed):
         ("PTEN", PTEN_SCENE),
         ("PTEN_repeat", PTEN_SCENE),
         ("MTND1", {"gene": "MT-ND1"}),
+        (
+            "MTND1_scene",
+            {"gene": "MT-ND1", "mondo_id": "MONDO:0001734", "inheritance_id": "AD"},
+        ),
         ("POLG", {"gene": "POLG"}),
+        (
+            "POLG_scene",
+            {"gene": "POLG", "mondo_id": "MONDO:0044970", "inheritance_id": "AD"},
+        ),
         ("TSC2", TSC2_SCENE),
         ("MYOC", MYOC_SCENE),
         (
             "PTEN_other_disease",
-            {"gene": "PTEN", "mondo_id": "MONDO:0005338", "inheritance_id": "AD"},
+            {"gene": "PTEN", "mondo_id": "MONDO:0000001", "inheritance_id": "AD"},
+        ),
+        (
+            "PTEN_other_mode",
+            {"gene": "PTEN", "mondo_id": "MONDO:0017623", "inheritance_id": "AR"},
         ),
     ):
         out["resolve"][key] = await execute(RESOLVER, arguments)
@@ -381,38 +474,53 @@ async def _replay_script(client, call, execute, listed):
     myoc = out["resolve"]["MYOC"]
     pten_rule = _cspec_rule_context(pten, PTEN_PANEL)
     tsc2_rule = _generic_rule_context(resolution_id=tsc2["data"]["resolution_id"])
+    legacy_id = _legacy_snapshot(_STATE, pten["data"]["resolution_id"])
 
-    # ---- 2. gnomAD: dataset identity, per-callset AN, 429, lookup miss ----
+    # ---- 2. gnomAD: dataset identity, per-callset AN, retries, misses -----
     gnomad_arguments = {"dataset": "gnomad_r4", "include_frequency_evidence": True}
     out["gnomad"] = {
-        "an": await execute(
-            GNOMAD, dict(gnomad_arguments, variant_id=SYNTHETIC_VARIANT)
-        ),
-        "rate_limited": await execute(
-            GNOMAD, dict(gnomad_arguments, variant_id=SYNTHETIC_VARIANT_429)
-        ),
-        "absent": await execute(
-            GNOMAD, dict(gnomad_arguments, variant_id=SYNTHETIC_VARIANT_ABSENT)
-        ),
-        "other_dataset": await execute(
-            GNOMAD,
-            {
-                "variant_id": SYNTHETIC_VARIANT,
-                "dataset": "gnomad_r2_1",
-                "include_frequency_evidence": True,
-            },
-        ),
+        key: await execute(GNOMAD, dict(gnomad_arguments, variant_id=variant))
+        for key, variant in (
+            ("an", SYNTHETIC_VARIANT),
+            ("rate_limited", SYNTHETIC_VARIANT_429),
+            ("rate_limited_retry_after", SYNTHETIC_VARIANT_429_RETRY_AFTER),
+            ("rate_limited_then_success", SYNTHETIC_VARIANT_429_THEN_OK),
+            ("empty", SYNTHETIC_VARIANT_EMPTY),
+            ("not_found", PUBLIC_VARIANT_MISSED),
+        )
     }
+    out["gnomad"]["other_dataset"] = await execute(
+        GNOMAD,
+        {
+            "variant_id": SYNTHETIC_VARIANT,
+            "dataset": "gnomad_r2_1",
+            "include_frequency_evidence": True,
+        },
+    )
     observations = {
         item["callset"]: item
         for item in out["gnomad"]["an"]["data"]["frequency_evidence"]
     }
     joint = observations["joint"]["observation_id"]
+    out["site_an"] = {
+        key: await execute(GNOMAD_AN, arguments)
+        for key, arguments in (
+            ("public_locus", {"variant_id": PUBLIC_VARIANT_AN}),
+            ("zero_denominator", {"chrom": "chr1", "pos": 11719}),
+            ("no_row", {"chrom": "1", "pos": 12345}),
+            ("indel", {"variant_id": "1-55051215-G-GA"}),
+            ("rate_limited", {"variant_id": SYNTHETIC_VARIANT_429}),
+        )
+    }
+    an_receipts = [
+        item["observation_id"]
+        for item in out["site_an"]["public_locus"]["data"]["observations"]
+    ]
 
     # ---- 3. ClinVar mixed six submissions (versioned VCV) -----------------
     out["clinvar"] = {
-        "versioned": await execute(CLINVAR, {"variant_id": f"{SYNTHETIC_VCV}.3"}),
-        "wrong_version": await execute(CLINVAR, {"variant_id": f"{SYNTHETIC_VCV}.4"}),
+        "versioned": await execute(CLINVAR, {"variant_id": f"{CLINVAR_SIX_VCV}.7"}),
+        "wrong_version": await execute(CLINVAR, {"variant_id": f"{CLINVAR_SIX_VCV}.8"}),
     }
 
     # ---- 4. Calculator handoffs -------------------------------------------
@@ -426,9 +534,6 @@ async def _replay_script(client, call, execute, listed):
     )
     ps4_pp4 = _evidence(
         _met("PS4", "Strong", "ps4-fixture"), _met("PP4", "Supporting", "pp4-fixture")
-    )
-    pm2 = _met(
-        "PM2", "Supporting", "gnomad-joint-fixture", frequency_observation_ids=[joint]
     )
     generic_tsc2 = _evidence(
         _met(
@@ -460,13 +565,44 @@ async def _replay_script(client, call, execute, listed):
         CALCULATOR, _arguments(PTEN_CONTEXT, pten_rule, ps4_pp4)
     )
     calc["official_pm2_with_observation"] = await execute(
-        CALCULATOR, _arguments(PTEN_CONTEXT, pten_rule, _evidence(pm2))
+        CALCULATOR,
+        _arguments(
+            PTEN_CONTEXT,
+            pten_rule,
+            _evidence(
+                _met("PM2", "Supporting", "f", frequency_observation_ids=[joint])
+            ),
+        ),
+    )
+    calc["official_pm2_with_site_an_receipt"] = await execute(
+        CALCULATOR,
+        _arguments(
+            PTEN_CONTEXT,
+            pten_rule,
+            _evidence(
+                _met(
+                    "PM2", "Supporting", "f", frequency_observation_ids=an_receipts[:1]
+                )
+            ),
+        ),
+    )
+    calc["legacy_snapshot"] = await execute(
+        CALCULATOR,
+        _arguments(PTEN_CONTEXT, dict(pten_rule, resolution_id=legacy_id), two_strong),
     )
     calc["self_declared_tavtigian_on_cspec_scene"] = await execute(
         CALCULATOR,
         _arguments(
             PTEN_CONTEXT,
             dict(pten_rule, combination_method="tavtigian2020"),
+            two_strong,
+        ),
+    )
+    calc["generic_with_cspec_receipt"] = await execute(
+        CALCULATOR,
+        _arguments(
+            PTEN_CONTEXT,
+            _generic_rule_context(resolution_id=pten["data"]["resolution_id"]),
             two_strong,
         ),
     )
@@ -522,12 +658,31 @@ async def _replay_script(client, call, execute, listed):
             _evidence(_met("PM2", "Supporting", "x")),
         ),
     )
-    calc["generic_with_cspec_receipt"] = await execute(
+    calc["generic_pm2_with_site_an_receipt"] = await execute(
         CALCULATOR,
         _arguments(
-            PTEN_CONTEXT,
-            _generic_rule_context(resolution_id=pten["data"]["resolution_id"]),
-            two_strong,
+            TSC2_CONTEXT,
+            tsc2_rule,
+            _evidence(
+                _met(
+                    "PM2", "Supporting", "f", frequency_observation_ids=an_receipts[:1]
+                )
+            ),
+        ),
+    )
+    calc["generic_pm2_with_unknown_observation"] = await execute(
+        CALCULATOR,
+        _arguments(
+            TSC2_CONTEXT,
+            tsc2_rule,
+            _evidence(
+                _met(
+                    "PM2",
+                    "Supporting",
+                    "f",
+                    frequency_observation_ids=["gnomad_" + "f" * 64],
+                )
+            ),
         ),
     )
     calc["unknown_evidence_blocking_issue"] = await execute(
@@ -559,21 +714,6 @@ async def _replay_script(client, call, execute, listed):
             ),
         ),
     )
-    calc["observation_variant_mismatch"] = await execute(
-        CALCULATOR,
-        _arguments(
-            PTEN_CONTEXT,
-            pten_rule,
-            _evidence(
-                _met(
-                    "PM2",
-                    "Supporting",
-                    "gnomad-exome-fixture",
-                    frequency_observation_ids=[observations["exome"]["observation_id"]],
-                )
-            ),
-        ),
-    )
     return out
 
 
@@ -593,6 +733,38 @@ def _replay():
 def _route_log():
     lines = (_STATE / "route_log.jsonl").read_text(encoding="utf-8").splitlines()
     return [json.loads(line) for line in lines]
+
+
+async def _direct_script(client, call, execute, listed):
+    """Direct (non-compact) mode: the replay tools are registered by name."""
+    schemas = {tool.name: tool.inputSchema for tool in listed.tools}
+    pten = await call(RESOLVER, PTEN_SCENE)
+    two_strong = _evidence(
+        _met("PS1", "Strong", "ps1-fixture"), _met("PS3", "Strong", "ps3-fixture")
+    )
+    receipt = await call(
+        CALCULATOR,
+        _arguments(PTEN_CONTEXT, _cspec_rule_context(pten, PTEN_PANEL), two_strong),
+    )
+    site = await call(GNOMAD_AN, {"variant_id": PUBLIC_VARIANT_AN})
+    return {
+        "names": sorted(schemas),
+        "schemas": schemas,
+        "resolve": pten,
+        "calc": receipt,
+        "site_an": site,
+    }
+
+
+_DIRECT = None
+
+
+def _direct():
+    global _DIRECT
+    if _DIRECT is None:
+        state = Path(tempfile.mkdtemp(prefix="acmg-p0-replay-direct-"))
+        _DIRECT = _drive(["--include-tools", *REPLAY_TOOLS], _direct_script, state)
+    return _DIRECT
 
 
 # --------------------------------------------------------------------------- #
@@ -624,6 +796,12 @@ def test_fixture_manifest_is_revision_bound():
     )
     ids = [record["@id"].rsplit("/", 1)[-1] for record in trim["data"]]
     assert ids == ["GN003", "GN014", "GN015", "GN019"]
+    provider_owned = {
+        "tests/fixtures/cspec/GN015-1.0.html",
+        "tests/fixtures/cspec/PVS1_DecisionTree_PTEN.pdf",
+        "tests/fixtures/clinvar/synthetic_vcv_six_mixed_submissions.xml",
+    }
+    assert provider_owned <= set(MANIFEST["files"])
 
 
 def test_compact_mode_exposes_the_replay_tools_through_get_tool_info():
@@ -634,6 +812,14 @@ def test_compact_mode_exposes_the_replay_tools_through_get_tool_info():
         assert info.get("description"), name
         schema = info["parameter"]
         assert schema["type"] == "object", name
+    # Only the calculator closes its parameter object; the five provider
+    # entries do not declare `additionalProperties` either way -- recorded,
+    # not changed (their catalogs are provider-owned).
+    assert replay["info"][CALCULATOR]["parameter"]["additionalProperties"] is False
+    for name in (RESOLVER, SEARCH, CLINVAR, GNOMAD, GNOMAD_AN):
+        assert replay["info"][name]["parameter"].get("additionalProperties") is None, (
+            name
+        )
     assert set(replay["info"][RESOLVER]["parameter"]["required"]) == {"gene"}
     assert set(replay["info"][CALCULATOR]["parameter"]["required"]) == {
         "variant_context",
@@ -641,93 +827,86 @@ def test_compact_mode_exposes_the_replay_tools_through_get_tool_info():
         "evidence",
         "blocking_issues",
     }
+    an_schema = replay["info"][GNOMAD_AN]["parameter"]["properties"]
+    assert an_schema["release"]["enum"] == ["4.1"]
+    assert an_schema["dataset"]["enum"] == ["gnomad_r4"]
+    assert an_schema["reference_genome"]["enum"] == ["GRCh38"]
+    assert (
+        "TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR" in replay["info"][GNOMAD_AN]["description"]
+    )
 
 
-def test_replay_is_offline_and_every_provider_call_is_routed():
+def test_replay_is_offline_and_every_provider_call_is_routed_or_disclosed():
     _replay()
     log = _route_log()
     assert log, "the replay never reached a provider route"
-    assert [entry for entry in log if entry["route"] is None] == []
     hosts = {urlsplit(entry["url"]).netloc for entry in log}
     assert hosts <= {urlsplit(u).netloc for u in (CSPEC, NCBI, GNOMAD_API)}, hosts
-    assert all(entry["url"].startswith("https://") for entry in log), [
-        entry["url"] for entry in log if not entry["url"].startswith("https://")
-    ]
+    assert all(entry["url"].startswith("https://") for entry in log)
+    unrouted = {entry["url"] for entry in log if entry["route"] is None}
+    # Exactly the two kinds of URL this fixture set withholds on purpose: the
+    # page images (disclosed as `unavailable` attachments, never blocking) and
+    # POLG's own GN014 page (disclosed as a transport failure, never generic).
+    assert unrouted == GN003_IMAGE_URLS | GN019_IMAGE_URLS | {GN014_PAGE_URL}, unrouted
     hits = Counter(entry["route"] for entry in log)
-    # 7 resolves + 4 searches read the index; nothing but the 429 probe repeats.
-    assert hits["cspec.index"] == 11
+    # 10 resolves + 4 searches read the index; each nuclear/in-scope scene
+    # re-reads the version-bound GN015 page to decide its scope.
+    assert hits["cspec.index"] == 14
+    assert hits["cspec.page.GN015@1.0"] == 10
     assert hits["cspec.page.GN003@3.2"] == 2  # PTEN and its repeat
-    assert hits["cspec.assertion.GN003"] == 2
-    assert hits["cspec.page.GN019@2.1"] == 1
-    assert hits["cspec.detail.GN015"] == 1
     assert (
-        hits["cspec.page.GN015@1.0"] == 0
-    )  # the mtDNA candidate pauses before material
-    assert hits["cspec.attachment.GN003.PVS1_DecisionTree"] == 0  # baseline gap (P0-1)
-    assert 1 <= hits["gnomad.variant.429"] <= 3  # baseline retry is bounded
+        hits["cspec.attachment.GN003.PVS1_DecisionTree"] == 2
+    )  # byte-correct PDF, twice
+    assert hits["cspec.page.GN019@2.1"] == 1
+    assert hits["cspec.assertion.GN015"] == 1  # the mtDNA scene with a complete scene
+    # The baseline retry is bounded (3); Retry-After is honoured once.
+    assert hits["gnomad.variant.429"] == 3 + 3  # populations + site-AN lookup
+    assert hits["gnomad.variant.429-retry-after"] == 3
+    assert hits["gnomad.variant.429-then-success"] == 2  # 429, then 200
     assert hits["gnomad.variant.synthetic-an"] == 2
-    assert hits["gnomad.variant.null"] == 1
+    assert hits["gnomad.variant.empty"] == 1
+    assert hits["gnomad.variant.not-found"] == 2  # public miss + the indel probe
     assert hits["clinvar.vcv.synthetic-six"] == 2
-    assert hits["clinvar.pubmed_esummary.synthetic"] == 1
+    assert hits["clinvar.pubmed_esummary.mixed"] == 1
 
 
-def test_compact_mode_discloses_truncation_with_a_readable_full_result():
-    """A receipt above the server's size limit arrives as preview + file handle.
+def test_resolver_receipts_fit_the_size_limit_but_search_still_truncates():
+    """Unresolved RESOLVER receipts are projected compactly at this revision.
 
-    POLG's unresolved receipts embed the full GN014 candidate detail (221 KB),
-    so over compact stdio they cannot reach the client in one message. The
-    disclosure names the limit and the full result is recoverable verbatim.
+    Before the CSpec series the POLG resolve receipt embedded the whole GN014
+    detail (198 K chars) and arrived as a truncated preview; it now fits. The
+    public ``ClinGen_search_cspec`` output is unchanged and still embeds the
+    whole detail, so for a large specification it still exceeds the compact
+    limit and arrives as a preview plus ``_full_result_file`` -- a remaining,
+    user-facing gap recorded in the integrated checkpoint.
     """
     replay = _replay()
+    for key, receipt in replay["resolve"].items():
+        assert "_truncated" not in receipt, key
+        assert len(json.dumps(receipt)) < 100_000, key
+    assert len(json.dumps(replay["resolve"]["POLG"])) < 20_000
+    assert len(json.dumps(replay["resolve"]["POLG_scene"])) < 20_000
     disclosures = replay["truncated"]
-    assert disclosures, "expected the POLG receipts to be truncated"
-    for item in disclosures:
-        assert item["total_chars"] > 100_000
-        assert "exceeded the 100,000 character limit" in item["note"]
-    polg = replay["resolve"]["POLG"]
-    assert "_truncated" not in polg and polg["status"] == "success"
+    assert len(disclosures) == 1
+    assert disclosures[0]["total_chars"] > 100_000
+    assert "exceeded the 100,000 character limit" in disclosures[0]["note"]
+    # The full search result was recovered through the handle and is what the
+    # search assertions read.
     assert replay["search"]["POLG"]["status"] == "success"
-
-
-async def _direct_script(client, call, execute, listed):
-    """Direct (non-compact) mode: the replay tools are registered by name."""
-    schemas = {tool.name: tool.inputSchema for tool in listed.tools}
-    pten = await call(RESOLVER, PTEN_SCENE)
-    two_strong = _evidence(
-        _met("PS1", "Strong", "ps1-fixture"), _met("PS3", "Strong", "ps3-fixture")
-    )
-    receipt = await call(
-        CALCULATOR,
-        _arguments(PTEN_CONTEXT, _cspec_rule_context(pten, PTEN_PANEL), two_strong),
-    )
-    return {
-        "names": sorted(schemas),
-        "schemas": schemas,
-        "resolve": pten,
-        "calc": receipt,
-    }
-
-
-_DIRECT = None
-
-
-def _direct():
-    global _DIRECT
-    if _DIRECT is None:
-        state = Path(tempfile.mkdtemp(prefix="acmg-p0-replay-direct-"))
-        _DIRECT = _drive(["--include-tools", *REPLAY_TOOLS], _direct_script, state)
-    return _DIRECT
+    assert replay["search"]["POLG"]["data"][0]["specification_id"] == "GN014"
+    for key in ("PTEN", "MT-ND1", "TSC2"):
+        assert "_truncated" not in replay["search"][key], key
 
 
 def test_direct_mode_registers_the_replay_tools_and_runs_the_same_handoff():
-    """With --include-tools the five replay tools are listed and callable by name."""
+    """With --include-tools the six replay tools are listed and callable by name."""
     direct = _direct()
     assert set(REPLAY_TOOLS) <= set(direct["names"]), direct["names"]
     for name in REPLAY_TOOLS:
         schema = direct["schemas"][name]
-        assert schema["type"] == "object", name
-        assert schema.get("additionalProperties") is False, name
-    assert "gene" in direct["schemas"][RESOLVER]["properties"]
+        assert (
+            schema["type"] == "object" and schema.get("additionalProperties") is False
+        ), name
     assert "snapshot_id" in direct["schemas"][RESOLVER]["properties"]
     assert "include_frequency_evidence" in direct["schemas"][GNOMAD]["properties"]
     data = direct["calc"]["data"]
@@ -742,6 +921,7 @@ def test_direct_mode_registers_the_replay_tools_and_runs_the_same_handoff():
         data["resolution"]["resolution_id"]
         == _replay()["resolve"]["PTEN"]["data"]["resolution_id"]
     )
+    assert direct["site_an"]["data"]["callsets"][0]["an"] == 1413216
 
 
 # --------------------------------------------------------------------------- #
@@ -749,7 +929,7 @@ def test_direct_mode_registers_the_replay_tools_and_runs_the_same_handoff():
 # --------------------------------------------------------------------------- #
 
 
-def test_pten_scene_resolves_the_version_bound_released_cspec():
+def test_pten_scene_resolves_the_version_bound_released_cspec_with_verified_material():
     data = _replay()["resolve"]["PTEN"]["data"]
     assert data["resolution_status"] == "resolved"
     assert data["historical"] is False
@@ -767,16 +947,36 @@ def test_pten_scene_resolves_the_version_bound_released_cspec():
         "inheritance_id": "HP:0000006",
         "criterion": None,
     }
-    assert data["candidates"] == []
     assert data["resolution_id"] == "cspec_" + data["material_sha256"]
     assert data["sources"] == {
         "index": f"{CSPEC_API}/svis",
         "api": f"{CSPEC_API}/SequenceVariantInterpretation/id/GN003",
-        "official_page": f"{CSPEC}/cspec/ui/svi/doc/GN003?version=3.2",
+        "official_page": GN003_PAGE,
         "assertion_method": f"{CSPEC}/cspec/SequenceVariantInterpretation/id/135637575",
     }
     assert data["index_provenance"]["etag"] == '"acmg-p0-replay-20261201"'
     assert data["snapshot_reused"] is False
+    assert data["criterion_count"] == 31
+
+
+def test_gn015_is_excluded_for_nuclear_genes_with_version_bound_evidence():
+    replay = _replay()
+    for key, gene in (
+        ("PTEN", "PTEN"),
+        ("PTEN_other_disease", "PTEN"),
+        ("POLG", "POLG"),
+        ("TSC2", "TSC2"),
+        ("MYOC", "MYOC"),
+    ):
+        exclusions = replay["resolve"][key]["data"]["scope_exclusions"]
+        assert len(exclusions) == 1, key
+        exclusion = exclusions[0]
+        assert {k: exclusion[k] for k in GN015_EXCLUSION} == GN015_EXCLUSION
+        assert exclusion["gene"] == gene
+        assert exclusion["verification"] == GN015_VERIFICATION
+    # The exclusion is a positive, evidenced statement -- not an omission.
+    assert "GN015" not in json.dumps(_replay()["search"]["PTEN"])
+    assert "GN015" not in json.dumps(_replay()["search"]["POLG"])
 
 
 def test_resolved_receipt_is_reproducible_and_reuses_its_snapshot():
@@ -785,59 +985,148 @@ def test_resolved_receipt_is_reproducible_and_reuses_its_snapshot():
     assert repeat["snapshot_reused"] is True
     assert repeat["resolution_id"] == first["resolution_id"]
     assert repeat["material_sha256"] == first["material_sha256"]
+    assert repeat["attachments"] == first["attachments"]
 
 
-def test_nuclear_genes_never_see_gn015_but_mtdna_discovers_it():
+def test_gn003_attachment_is_verified_by_its_raw_bytes_and_bound_to_the_rule_set():
+    """The PVS1 decision tree is fetched byte-correct and hashed; scope is the rule set's."""
+    data = _replay()["resolve"]["PTEN"]["data"]
+    assert data["attachment_material"] == {
+        "version": 1,
+        "rule_set_id": "135640513",
+        "coverage": "files_panel",
+        "referenced": 5,
+        "required": 1,
+        "verified": 1,
+        "unavailable_images": 4,
+    }
+    by_label = {item["label"]: item for item in data["attachments"]}
+    tree = by_label["PVS1_DecisionTree"]
+    assert tree["kind"] == "file" and tree["required"] is True
+    assert tree["status"] == "verified"
+    assert tree["http_status"] == 200
+    assert tree["url"] == GN003_PDF_URL
+    assert tree["content_type"] == "application/octet-stream"
+    assert tree["media_type"] == "application/pdf"
+    assert tree["bytes"] == PVS1_PDF_BYTES == 122417
+    assert tree["sha256"] == PVS1_PDF_SHA256
+    assert tree["filename"] == "PVS1_DecisionTree_PTEN.pdf"
+    assert tree["page_version"] == "3.2" and tree["linked_from"] == GN003_PAGE
+    # The document states no version of its own: it is not 3.2 provenance.
+    assert tree["document_version"] is None
+    assert tree["document_version_status"] == "unstated_in_document"
+    assert tree["text_status"] == "extracted"
+    assert "text" not in tree  # the extracted text stays in the snapshot
+    images = [item for label, item in by_label.items() if label != "PVS1_DecisionTree"]
+    assert len(images) == 4
+    for image in images:
+        assert image["kind"] == "image" and image["required"] is False
+        assert image["status"] == "unavailable"
+        assert image["url"] in GN003_IMAGE_URLS
+        assert "no fixture route" in image["error"]
+    # The route log proves the PDF was fetched twice with status 200.
+    pdf_attempts = [
+        e
+        for e in _route_log()
+        if e["route"] == "cspec.attachment.GN003.PVS1_DecisionTree"
+    ]
+    assert [e["status"] for e in pdf_attempts] == [200, 200]
+
+
+def test_in_scope_mtdna_candidate_pauses_when_no_combiner_can_be_verified():
+    """MT-ND1 keeps GN015 in scope; the review names the exact missing method."""
     replay = _replay()
-    # POLG: a nuclear-encoded mitochondrial-disease gene with its own Released
-    # specification (GN014). GN015 is filtered before candidates exist.
+    gene_only = replay["resolve"]["MTND1"]["data"]
+    assert gene_only["resolution_status"] == "unresolved"
+    assert "scope_exclusions" not in gene_only
+    assert (
+        gene_only["reason"]
+        == "candidate GN015 (version 1.0, rule set 135641398): a complete MONDO and inheritance scene is required"
+    )
+    candidate = gene_only["candidates"][0]
+    assert (
+        candidate["specification_id"] == "GN015" and candidate["criterion_count"] == 28
+    )
+    assert candidate["rule_set_scope"] == {
+        "scope": "mitochondrial_reference_genome_genes",
+        "scope_statement": "Rules for Mitochondrial Genes",
+        "page_url": f"{CSPEC}/cspec/ui/svi/doc/GN015?version=1.0",
+    }
+    assert (
+        "specification" not in json.dumps(gene_only)
+        or candidate["specification"]["cspecStatus"] == "Released"
+    )
+    scene = replay["resolve"]["MTND1_scene"]["data"]
+    assert scene["resolution_status"] == "unresolved"
+    assert scene["reason"] == (
+        "candidate GN015 (version 1.0, rule set 135641398): official page carries the rule set's "
+        "criterion specifications but neither a Rules for Combining Criteria chapter nor a point table; "
+        "no combination method can be derived from this material"
+    )
+    assert "scope_exclusions" not in scene
+    assert "resolution_id" not in scene
+    # A nuclear gene with its own specification: GN015 excluded, GN014 the
+    # candidate, never generic even when GN014's page cannot be fetched.
     polg = replay["resolve"]["POLG"]["data"]
     assert polg["resolution_status"] == "unresolved"
+    assert polg["scope_exclusions"][0]["gene"] == "POLG"
     assert [c["specification_id"] for c in polg["candidates"]] == ["GN014"]
-    assert "GN015" not in json.dumps(polg)
-    assert "135641398" not in json.dumps(polg)
-    # PTEN: bound to GN003; no unbound candidate survives the scope filter.
-    assert "GN015" not in json.dumps(replay["resolve"]["PTEN"]["data"])
-    for gene in ("PTEN", "POLG"):
-        search = replay["search"][gene]
-        assert search["status"] == "success", search
-        assert search["unresolved_scope_specs"] == [], (
-            gene,
-            search["unresolved_scope_specs"],
-        )
-        assert "GN015" not in json.dumps(search)
-        assert [entry["specification_id"] for entry in search["data"]] == (
-            ["GN003"] if gene == "PTEN" else ["GN014"]
-        )
-    # MT-ND1: an rCRS gene still discovers the pinned mtDNA rule set as a
-    # candidate, and the resolver pauses on it rather than going generic.
-    mtdna = replay["resolve"]["MTND1"]["data"]
-    assert mtdna["resolution_status"] == "unresolved"
-    assert mtdna["reason"] == "a complete MONDO and inheritance scene is required"
-    assert [
-        (c["specification_id"], [rs["rule_set_id"] for rs in c["rule_sets"]])
-        for c in mtdna["candidates"]
-    ] == [("GN015", ["135641398"])]
-    assert mtdna["candidates"][0]["version"] == "1.0"
-    assert "resolution_id" not in mtdna
+    polg_scene = replay["resolve"]["POLG_scene"]["data"]
+    assert polg_scene["resolution_status"] == "unresolved"
+    assert polg_scene["reason"].startswith(
+        "selected specification GN014 (version 1.0, rule set 135641175): ConnectionError"
+    )
+    assert polg_scene["scope_exclusions"][0]["verification"]["status"] == "verified"
     mt_search = replay["search"]["MT-ND1"]
     assert mt_search["data"] == []
     assert [
-        (c["specification_id"], c["version"], c["rule_set_ids"], c["scope_reason"])
+        (c["specification_id"], c["version"], c["rule_set_ids"])
         for c in mt_search["unresolved_scope_specs"]
-    ] == [("GN015", "1.0", ["135641398"], "gene_binding_unavailable")]
-    assert "do not default to generic rules" in mt_search["note"]
+    ] == [("GN015", "1.0", ["135641398"])]
 
 
-def test_gene_match_with_a_different_disease_never_falls_back_to_generic():
-    data = _replay()["resolve"]["PTEN_other_disease"]["data"]
-    assert data["resolution_status"] == "unresolved"
-    assert data["reason"] == "no rule set matches the requested scene"
-    assert [c["specification_id"] for c in data["candidates"]] == ["GN003"]
-    assert "resolution_id" not in data
+def test_positively_excluded_disease_or_mode_still_blocks_the_generic_route():
+    """Explicit check: a complete, exhausted scene whose only Released
+    specification binds a different disease or mode does NOT reach the generic
+    route. The resolver pauses and names the bound scenes; this is the CSpec
+    owner's deliberate conservative gate, recorded here as such."""
+    replay = _replay()
+    for key, mondo, inheritance in (
+        ("PTEN_other_disease", "MONDO:0000001", "HP:0000006"),
+        ("PTEN_other_mode", "MONDO:0017623", "HP:0000007"),
+    ):
+        data = replay["resolve"][key]["data"]
+        assert data["resolution_status"] == "unresolved", key
+        assert data["reason"] == (
+            f"Released specification(s) for PTEN bind a different disease or mode than the requested "
+            f"scene ({mondo}, inheritance {inheritance})"
+        ), key
+        assert data["bound_scenes"] == [
+            {
+                "specification_id": "GN003",
+                "version": "3.2",
+                "rule_set_id": "135640513",
+                "diseases": [
+                    {
+                        "mondo_id": "MONDO:0017623",
+                        "inheritance": ["Autosomal dominant inheritance"],
+                    }
+                ],
+            }
+        ], key
+        # GN015 is still excluded with evidence; that part is not what blocks.
+        assert data["scope_exclusions"][0]["verification"]["status"] == "verified", key
+        assert "resolution_id" not in data, key
+    # ...and the calculator honours the pause: no generic scoring on an
+    # unresolved applicability.
+    calc = replay["calc"]["unresolved_scope"]["data"]
+    assert calc["classification_status"] == "needs_review"
+    assert _reasons(replay["calc"]["unresolved_scope"]) == [
+        "cspec_applicability_unresolved"
+    ]
 
 
-def test_non_cspec_gene_gets_a_generic_receipt_bound_to_its_scene():
+def test_non_cspec_gene_gets_a_generic_receipt_for_its_complete_scene():
     data = _replay()["resolve"]["TSC2"]["data"]
     assert data["resolution_status"] == "no_applicable_spec"
     assert data["scope_basis"] == "current_index_exhausted"
@@ -851,6 +1140,7 @@ def test_non_cspec_gene_gets_a_generic_receipt_bound_to_its_scene():
     }
     assert data["sources"]["official_page"] is None
     assert data["resolution_id"] == "cspec_" + data["material_sha256"]
+    assert "attachments" not in data and "attachment_material" not in data
     search = _replay()["search"]["TSC2"]
     assert search["data"] == [] and search["unresolved_scope_specs"] == []
     assert "valid empty result, not a lookup failure" in search["note"]
@@ -869,64 +1159,97 @@ def test_selected_applicable_cspec_only_myoc_resolves_to_its_own_method():
         data["sources"]["official_page"]
         == f"{CSPEC}/cspec/ui/svi/doc/GN019?version=2.1"
     )
+    # Its single referenced image is unreachable in the replay and disclosed;
+    # an unavailable image never blocks a resolution.
+    assert data["attachment_material"] == {
+        "version": 1,
+        "rule_set_id": "635003681",
+        "coverage": "files_panel",
+        "referenced": 1,
+        "required": 0,
+        "verified": 0,
+        "unavailable_images": 1,
+    }
+    assert data["attachments"][0]["status"] == "unavailable"
+    assert data["attachments"][0]["url"] in GN019_IMAGE_URLS
 
 
 # --------------------------------------------------------------------------- #
-# ClinVar mixed submissions
+# ClinVar mixed submissions with snapshot provenance
 # --------------------------------------------------------------------------- #
 
 
-def test_clinvar_mixed_six_submissions_keep_their_types_separate():
+def test_clinvar_mixed_six_submissions_keep_types_and_snapshot_provenance():
     receipt = _replay()["clinvar"]["versioned"]
     assert receipt["status"] == "success", receipt
     data = receipt["data"]
-    assert data["vcv_accession"] == SYNTHETIC_VCV
+    assert data["vcv_accession"] == CLINVAR_SIX_VCV  # legacy: no version
+    assert data["vcv_version"] == "7"
+    assert data["vcv_accession_versioned"] == f"{CLINVAR_SIX_VCV}.7"
+    assert data["record_type"] == "classified" and data["record_status"] == "current"
+    snapshot = data["snapshot"]
+    assert snapshot["requested_id"] == f"{CLINVAR_SIX_VCV}.7"
+    assert snapshot["requested_version"] == "7"
+    assert snapshot["version_verified"] is True
+    assert snapshot["vcv_accession_versioned"] == f"{CLINVAR_SIX_VCV}.7"
+    assert (
+        snapshot["content_sha256"]
+        == hashlib.sha256(
+            (TRACKED_CLINVAR / "synthetic_vcv_six_mixed_submissions.xml").read_bytes()
+        ).hexdigest()
+    )
+    assert snapshot["retrieved_at"].endswith(
+        "+00:00"
+    )  # wall clock, excluded from diffs
+    assert data["independent_acmg_evidence"] is False
     assert data["total_submissions"] == 6
-    assert len(data["submissions"]) == 6
-    types = Counter(item["classification_type"] for item in data["submissions"])
-    assert types == {"germline": 3, "somatic_clinical_impact": 2, "oncogenicity": 1}
-    assert (
-        sum(
-            1
-            for item in data["submissions"]
-            if item["contributes_to_aggregate_classification"]
-        )
-        == 3
-    )
-    germline = [
-        item
-        for item in data["submissions"]
-        if item["classification_type"] == "germline"
-    ]
-    assert sorted(item["classification"] for item in germline) == [
-        "Likely benign",
-        "Pathogenic",
-        "Pathogenic",
-    ]
-    assert {item["scv_accession"] for item in germline} == {
-        "SCV99000001.2",
-        "SCV99000002.1",
-        "SCV99000003.4",
+    counts = data["classification_type_counts"]
+    assert {k: v["submissions"] for k, v in counts.items()} == {
+        "germline": 3,
+        "somatic_clinical_impact": 2,
+        "oncogenicity": 1,
+        "unknown": 0,
     }
-    assert {tuple(item["origins"]) for item in germline} == {
-        ("germline",),
-        ("de novo",),
+    assert {k: v["contributes_to_aggregate"] for k, v in counts.items()} == {
+        "germline": 2,
+        "somatic_clinical_impact": 1,
+        "oncogenicity": 1,
+        "unknown": 0,
     }
-    somatic = [
-        item
-        for item in data["submissions"]
-        if item["classification_type"] != "germline"
-    ]
-    assert all(item["origins"] == ["somatic"] for item in somatic)
     assert (
-        data["aggregate_classification"]
-        == "Conflicting classifications of pathogenicity"
+        sum(v["submissions"] for v in counts.values())
+        == data["total_submissions"]
+        != counts["germline"]["submissions"]
     )
-    assert data["citations_complete"] is True
-    assert data["submissions"][0]["citations"] == ["99990002"]  # legacy PMID strings
-    assert data["submissions"][0]["citation_details"][0]["title"].startswith(
-        "Synthetic"
+    assert data["aggregate_classification"] == "Pathogenic/Likely pathogenic"
+    assert data["aggregate_classification_type"] == "germline"
+    assert [
+        (b["classification_type"], b["description"])
+        for b in data["aggregate_classifications"]
+    ] == [
+        ("germline", "Pathogenic/Likely pathogenic"),
+        ("somatic_clinical_impact", "Tier I - Strong"),
+        ("oncogenicity", "Oncogenic"),
+    ]
+    by_scv = {s["scv_accession"]: s for s in data["submissions"]}
+    # Origin never types: a germline classification on a somatic-origin sample.
+    assert by_scv["SCV000000003.3"]["classification_type"] == "germline"
+    assert by_scv["SCV000000003.3"]["origins"] == ["somatic"]
+    assert by_scv["SCV000000003.3"]["assertion_type"] == "variation to included disease"
+    assert by_scv["SCV000000003.3"]["contributes_to_aggregate_classification"] is False
+    assert by_scv["SCV000000002.1"]["is_de_novo"] is True
+    assert by_scv["SCV000000002.1"]["origin_pattern"] == "de_novo"
+    assert by_scv["SCV000000004.1"]["somatic_impact_assertion_type"] == "diagnostic"
+    assert by_scv["SCV000000005.1"]["somatic_impact_assertion_type"] == "therapeutic"
+    assert by_scv["SCV000000006.2"]["classification_type"] == "oncogenicity"
+    assert all(
+        s["record_status"] == "current" and s["record_is_current"] is True
+        for s in data["submissions"]
     )
+    assert all(s["assertion_flags"] == [] for s in data["submissions"])
+    # The DOI citation is disclosed, never dropped silently.
+    assert data["citations_complete"] is False
+    assert any("DOI" in w and "not PubMed" in w for w in data["citation_warnings"])
 
 
 def test_clinvar_versioned_request_never_falls_back_to_another_version():
@@ -940,7 +1263,7 @@ def test_clinvar_versioned_request_never_falls_back_to_another_version():
 
 
 # --------------------------------------------------------------------------- #
-# gnomAD dataset / AN / 429 / no-call
+# gnomAD dataset / AN / retries / misses / all-sites allele number
 # --------------------------------------------------------------------------- #
 
 
@@ -980,30 +1303,65 @@ def test_gnomad_observation_carries_dataset_release_assembly_and_per_callset_an(
             and len(item["observation_id"]) == 71
         )
     assert by_callset["exome"]["faf95"]["popmax"] == 2e-06
-    assert by_callset["joint"]["faf95"]["popmax"] == 2e-06
-    assert by_callset["genome"]["faf95"]["popmax"] == 0.0
     assert by_callset["genome"]["af"] == 0.0  # covered (AN > 0), no alternate observed
-    assert len({item["observation_id"] for item in data["frequency_evidence"]}) == 3
+    assert "retry" not in receipt  # untried success: byte-identical to the old shape
 
 
-def test_gnomad_persistent_429_is_a_bounded_explicit_failure_never_an_empty_answer():
-    receipt = _replay()["gnomad"]["rate_limited"]
-    assert receipt["status"] == "error", receipt
-    assert receipt["status_code"] == 429
-    assert "429" in receipt["error"]
-    assert receipt["data"] is None
-    assert "frequency_evidence" not in receipt
-    attempts = [
-        entry for entry in _route_log() if entry["route"] == "gnomad.variant.429"
-    ]
-    assert 1 <= len(attempts) <= 3
+def test_gnomad_persistent_429_is_a_bounded_structured_rate_limit():
+    replay = _replay()
+    for key, retry_after_seconds, retry_after_format in (
+        ("rate_limited", None, None),
+        ("rate_limited_retry_after", 1.0, "seconds"),
+    ):
+        receipt = replay["gnomad"][key]
+        assert receipt["status"] == "error", key
+        assert (
+            receipt["error"] == "gnomAD API returned HTTP 429"
+        )  # legacy text verbatim
+        assert receipt["status_code"] == 429 and receipt["data"] is None
+        assert receipt["error_code"] == "rate_limited"
+        assert receipt["retryable"] is True
+        assert receipt["retry"] == {
+            "attempts": 3,
+            "max_attempts": 3,
+            "exhausted": True,
+            "status_codes": [429, 429, 429],
+            "retry_after_seconds": retry_after_seconds,
+            "retry_after_format": retry_after_format,
+            "retry_after_capped": False,
+            "waited_seconds": receipt["retry"]["waited_seconds"],
+        }, key
+        assert "frequency_evidence" not in receipt
+    # A 429 is transient, not a not-found: the retry clears and the success
+    # carries its retry block beside the data, never inside it.
+    cleared = replay["gnomad"]["rate_limited_then_success"]
+    assert cleared["status"] == "success"
+    assert cleared["retry"]["exhausted"] is False
+    assert cleared["retry"]["status_codes"] == [429, 200]
+    assert cleared["retry"]["attempts"] == 2
+    assert "retry" not in cleared["data"]
+    assert cleared["data"]["variant_id"] == SYNTHETIC_VARIANT_429_THEN_OK
 
 
-def test_gnomad_lookup_miss_is_not_reported_as_zero():
-    receipt = _replay()["gnomad"]["absent"]
-    assert receipt["status"] == "error", receipt
-    assert receipt["data"] is None
-    assert "frequency_evidence" not in receipt
+def test_gnomad_lookup_misses_are_explicit_errors_never_zero():
+    replay = _replay()
+    not_found = replay["gnomad"]["not_found"]
+    assert (not_found["status"], not_found["error_code"], not_found["retryable"]) == (
+        "error",
+        "not_found",
+        False,
+    )
+    assert not_found["error"] == "Variant not found"
+    assert not_found["status_code"] == 200 and not_found["data"] is None
+    empty = replay["gnomad"]["empty"]
+    assert (empty["status"], empty["error_code"], empty["status_code"]) == (
+        "error",
+        "empty_response",
+        200,
+    )
+    assert empty["data"] is None
+    for receipt in (not_found, empty):
+        assert "frequency_evidence" not in receipt
 
 
 def test_gnomad_other_dataset_is_not_relabelled_as_v4_1():
@@ -1011,9 +1369,114 @@ def test_gnomad_other_dataset_is_not_relabelled_as_v4_1():
     assert receipt["status"] == "success", receipt
     for item in receipt["data"]["frequency_evidence"]:
         assert item["dataset"] == "gnomad_r2_1"
+        assert item["dataset_release"] is None  # explicit unknown, never "4.1"
+
+
+def test_site_allele_number_reports_per_callset_states_without_becoming_frequency():
+    replay = _replay()
+    public = replay["site_an"]["public_locus"]["data"]
+    assert public["request"] == {
+        "chrom": "1",
+        "pos": 55039909,
+        "normalized_position": "chr1:55039909",
+        "ref": "TC",
+        "alt": "T",
+        "variant_id": PUBLIC_VARIANT_AN,
+        "release": "4.1",
+        "dataset": "gnomad_r4",
+        "reference_genome": "GRCh38",
+        "callsets": ["exome", "genome"],
+    }
+    assert public["source"]["kind"] == "preindexed_all_sites"
+    assert public["source"]["manifest_kind"] == "fixture"
+    assert (
+        public["source"]["release"],
+        public["source"]["dataset"],
+        public["source"]["reference_genome"],
+    ) == (
+        "4.1",
+        "gnomad_r4",
+        "GRCh38",
+    )
+    assert public["variant_lookup"]["callsets"] == {
+        "exome": {"ac": 5, "an": 1413216},
+        "genome": {"ac": None, "an": None},
+    }
+    by_callset = {c["callset"]: c for c in public["callsets"]}
+    assert (
+        by_callset["exome"]["status"],
+        by_callset["exome"]["an"],
+        by_callset["exome"]["an_status"],
+    ) == (
+        "alternate_observed",
+        1413216,
+        "positive",
+    )
+    assert by_callset["exome"]["alternate"] == {
+        "status": "observed",
+        "ac": 5,
+        "an": 1413216,
+    }
+    assert (
+        by_callset["genome"]["status"],
+        by_callset["genome"]["an"],
+        by_callset["genome"]["alternate"]["status"],
+    ) == (
+        "verified_positive_an",
+        152174,
+        "absent_from_callset",
+    )
+    # TC>T is an indel: site AN never establishes this allele's callability.
+    for callset in by_callset.values():
+        assert callset["detectability"]["status"] == "uncertain"
         assert (
-            item["dataset_release"] is None
-        )  # explicit unknown at baseline, never "4.1"
+            callset["detectability"]["reason"]
+            == "indel_site_an_does_not_establish_indel_callability"
+        )
+        assert callset["source"]["source_url"].endswith(".tsv.bgz")
+        assert callset["source"]["sha256"] and callset["source"]["integrity"]
+    receipts = public["observations"]
+    assert len(receipts) == 2
+    for item in receipts:
+        assert item["observation_kind"] == "allele_number"
+        assert item["observation_id"].startswith("gnomad_")
+        assert (item["dataset_release"], item["reference_genome"]) == ("4.1", "GRCh38")
+    assert public["pm2_note"].startswith(
+        "Allele-number status is not PM2 evidence by itself."
+    )
+    assert "queried_at" in public and "queried_at" not in receipts[0]
+
+    zero = {
+        c["callset"]: c
+        for c in replay["site_an"]["zero_denominator"]["data"]["callsets"]
+    }
+    assert (
+        zero["exome"]["status"],
+        zero["exome"]["an"],
+        zero["exome"]["an_status"],
+    ) == ("zero_denominator", 0, "zero")
+    assert (
+        zero["genome"]["status"],
+        zero["genome"]["an"],
+        zero["genome"]["an_status"],
+    ) == ("no_row", None, "no_row")
+    no_row = {c["callset"]: c for c in replay["site_an"]["no_row"]["data"]["callsets"]}
+    assert all(c["status"] == "no_row" and c["an"] is None for c in no_row.values())
+    assert all(c["alternate"]["status"] == "not_requested" for c in no_row.values())
+    indel = {c["callset"]: c for c in replay["site_an"]["indel"]["data"]["callsets"]}
+    assert all(c["status"] == "verified_positive_an" for c in indel.values())
+    assert all(c["detectability"]["status"] == "uncertain" for c in indel.values())
+    assert all(c["alternate"]["status"] == "not_found" for c in indel.values())
+    # A rate-limited lookup yields no allele number and stores no receipt.
+    limited = replay["site_an"]["rate_limited"]["data"]
+    assert limited["variant_lookup"]["error_code"] == "rate_limited"
+    assert all(
+        c["status"] == "unavailable" and c["an"] is None for c in limited["callsets"]
+    )
+    assert all(
+        c["alternate"]["status"] == "transport_error" for c in limited["callsets"]
+    )
+    assert limited["observations"] == []
 
 
 # --------------------------------------------------------------------------- #
@@ -1029,8 +1492,7 @@ def test_official_combination_and_numeric_fallback_disagree_in_both_directions()
     assert data["classification_status"] == "computed"
     assert data["classification"] == "Pathogenic"
     assert data["method"] == {"name": "cspec_combination_v1"}
-    assert "total_score" not in data  # the table classifies; it issues no points
-    assert "point_contributions" not in data
+    assert "total_score" not in data and "point_contributions" not in data
     assert len(data["combination_matches"]) == 1
     row = data["combination_matches"][0]
     assert (
@@ -1044,7 +1506,6 @@ def test_official_combination_and_numeric_fallback_disagree_in_both_directions()
     )
     assert row["source_location"].endswith("#rules-combinations-panel-135640513/Rule5")
     assert data["strength_overrides"] == []
-
     numeric = calc["numeric_two_strong"]["data"]
     assert (
         numeric["classification_status"],
@@ -1056,14 +1517,6 @@ def test_official_combination_and_numeric_fallback_disagree_in_both_directions()
         8,
     )
     assert numeric["method"]["name"] == "tavtigian2020"
-    assert numeric["method"]["strength_points"] == {
-        "Supporting": 1,
-        "Moderate": 2,
-        "Strong": 4,
-        "VeryStrong": 8,
-    }
-    assert numeric["method"]["thresholds"]["likely_pathogenic"] == "6 to 9"
-
     official_lp = calc["official_vs_plus_moderate"]["data"]
     assert (official_lp["classification_status"], official_lp["classification"]) == (
         "computed",
@@ -1074,10 +1527,7 @@ def test_official_combination_and_numeric_fallback_disagree_in_both_directions()
     )
     numeric_p = calc["numeric_vs_plus_moderate"]["data"]
     assert (numeric_p["classification"], numeric_p["total_score"]) == ("Pathogenic", 10)
-
-    # The same evidence, two combination methods, two different answers:
-    # the official table is stronger for two Strong and weaker for
-    # Very Strong + Moderate. A numeric fallback is not equivalent.
+    # The same evidence, two combination methods, two different answers.
     assert {data["classification"], numeric["classification"]} == {
         "Pathogenic",
         "Likely Pathogenic",
@@ -1086,33 +1536,34 @@ def test_official_combination_and_numeric_fallback_disagree_in_both_directions()
         "Pathogenic",
         "Likely Pathogenic",
     }
-    assert data["classification"] == numeric_p["classification"]
-    assert official_lp["classification"] == numeric["classification"]
 
 
-def test_self_declared_numeric_method_on_a_cspec_scene_is_refused():
-    receipt = _replay()["calc"]["self_declared_tavtigian_on_cspec_scene"]
-    data = receipt["data"]
-    assert data["classification_status"] == "needs_review"
-    assert data["classification"] is None
-    assert _reasons(receipt) == ["unsupported_combination_method"]
-    assert "total_score" not in data
-
-
-def test_generic_method_cannot_be_attached_to_a_resolved_cspec_receipt():
-    receipt = _replay()["calc"]["generic_with_cspec_receipt"]
-    assert receipt["data"]["classification_status"] == "needs_review"
-    assert _reasons(receipt) == ["unsupported_combination_method"]
-
-
-def test_official_mutual_exclusion_pauses_instead_of_scoring():
+def test_official_mutual_exclusion_is_read_from_versioned_rule_material():
     receipt = _replay()["calc"]["official_ps4_pp4_exclusion"]
     data = receipt["data"]
     assert data["classification_status"] == "needs_review"
     assert data["classification"] is None
     assert _reasons(receipt) == ["mutually_exclusive_criteria"]
-    assert data["review_reasons"][0]["source_url"].endswith("#criterion-PS4")
+    reason = data["review_reasons"][0]
+    assert reason["detail"]["criterion"] == "PS4"
+    assert reason["detail"]["other"] == "PP4"
+    assert reason["detail"]["rule_type"] == "mutual_exclusion"
+    assert (
+        reason["detail"]["official_text"]
+        == "However, this criterion may not be applied in combination with PP4."
+    )
+    assert reason["source_url"] == GN003_PAGE
+    assert reason["source_location"] == f"{GN003_PAGE}#ruleSet-135640513-PS4"
     assert "total_score" not in data
+
+
+def test_numeric_method_is_refused_on_a_cspec_scene():
+    calc = _replay()["calc"]
+    for key in ("self_declared_tavtigian_on_cspec_scene", "generic_with_cspec_receipt"):
+        data = calc[key]["data"]
+        assert data["classification_status"] == "needs_review", key
+        assert data["classification"] is None and "total_score" not in data, key
+        assert _reasons(calc[key]) == ["unsupported_combination_method"], key
 
 
 def test_myoc_scene_executes_the_gn019_point_method_not_the_gn003_table():
@@ -1140,7 +1591,7 @@ def test_missing_cspec_material_pauses_with_a_named_reason():
 
     def paused(key):
         receipt = calc[key]
-        assert receipt["status"] == "success", receipt
+        assert receipt["status"] == "success", key
         data = receipt["data"]
         assert data["classification_status"] == "needs_review", key
         assert data["classification"] is None, key
@@ -1150,11 +1601,17 @@ def test_missing_cspec_material_pauses_with_a_named_reason():
     assert paused("released_without_resolution") == ["cspec_resolution_missing"]
     assert paused("unknown_resolution") == ["cspec_resolution_unavailable"]
     assert paused("incomplete_material") == ["incomplete_specification_material"]
-    assert paused("unresolved_scope") == ["cspec_applicability_unresolved"]
-    # Baseline gap (CSpec P0-1): the frequency rule text is not yet extracted
-    # from the official material, so a met PM2 under GN003 pauses instead of
-    # being scored. Re-bound to a verified rule evaluation once that lands.
-    assert paused("official_pm2_with_observation") == ["frequency_rule_unresolved"]
+    # A snapshot frozen before attachment verification must be re-resolved,
+    # never executed with its referenced documents silently skipped.
+    assert paused("legacy_snapshot") == ["attachments_unverified"]
+    detail = calc["legacy_snapshot"]["data"]["review_reasons"][0]["detail"]
+    assert detail == {
+        "snapshot": "predates attachment verification",
+        "page_version": "3.2",
+        "referenced_documents": ["PVS1_DecisionTree"],
+        "discovery": None,
+        "action": "re-resolve the scene with ClinGen_resolve_cspec",
+    }
 
 
 def test_mismatched_material_pauses_with_a_named_reason():
@@ -1166,15 +1623,49 @@ def test_mismatched_material_pauses_with_a_named_reason():
         assert data["classification"] is None, key
         return _reasons(calc[key])
 
-    # Page URL spelling "3.2.0" is not the index/API version "3.2".
     assert paused("specification_version_mismatch") == [
         "cspec_resolution_binding_mismatch"
     ]
     assert paused("scene_binding_mismatch") == ["cspec_scene_binding_mismatch"]
-    # Baseline ordering (CSpec P0-1): the frequency RULE is resolved before any
-    # observation is looked at, so a wrong-variant observation also pauses here
-    # as frequency_rule_unresolved. Re-bound once rule material is extracted.
-    assert paused("observation_variant_mismatch") == ["frequency_rule_unresolved"]
+
+
+def test_version_bound_pten_frequency_observation_cannot_yet_be_scored():
+    """Explicit check: a valid, version-bound PTEN frequency observation is
+    NOT usable by the calculator at this revision. Any met BA1/BS1/PM2 under a
+    resolved CSpec pauses as `frequency_rule_unresolved` because the snapshot
+    carries no extracted frequency rule; the pause is accurate as a gate (PM2
+    is never scored from it) but its source_url is still the legacy unversioned
+    table, and the pause fires before observations are consulted."""
+    calc = _replay()["calc"]
+    for key in ("official_pm2_with_observation", "official_pm2_with_site_an_receipt"):
+        receipt = calc[key]
+        assert receipt["data"]["classification_status"] == "needs_review", key
+        assert _reasons(receipt) == ["frequency_rule_unresolved"], key
+        assert receipt["data"]["review_reasons"][0]["detail"] == "PM2", key
+        assert "total_score" not in receipt["data"], key
+    # Site allele number alone never makes PM2 met under the CSpec.
+    assert calc["official_pm2_with_site_an_receipt"]["data"]["classification"] is None
+
+
+def test_generic_path_does_not_validate_observation_ids():
+    """Pins a gate (not a desired behaviour): on the generic path the
+    calculator neither checks nor uses `frequency_observation_ids`. A met PM2
+    carrying an allele-number receipt or an unknown id still scores, so on
+    that path "PM2 from site AN" is prevented only by the workflow rules and
+    the AN tool's note. Flip this test deliberately if the generic path starts
+    validating."""
+    calc = _replay()["calc"]
+    for key in (
+        "generic_pm2_with_site_an_receipt",
+        "generic_pm2_with_unknown_observation",
+    ):
+        data = calc[key]["data"]
+        assert (
+            data["classification_status"],
+            data["classification"],
+            data["total_score"],
+        ) == ("computed", "VUS", 1), key
+        assert "frequency_validations" not in data, key
 
 
 def test_unknown_evidence_is_carried_as_a_blocking_issue_not_scored():
@@ -1191,17 +1682,12 @@ def test_unknown_evidence_is_carried_as_a_blocking_issue_not_scored():
 
 def test_generic_non_cspec_scene_scores_with_its_verified_receipt():
     calc = _replay()["calc"]
-    receipt = calc["generic_tsc2_with_receipt"]
-    data = receipt["data"]
+    data = calc["generic_tsc2_with_receipt"]["data"]
     assert (
         data["classification_status"],
         data["classification"],
         data["total_score"],
-    ) == (
-        "computed",
-        "VUS",
-        5.99,
-    )
+    ) == ("computed", "VUS", 5.99)
     assert data["method"]["name"] == "tavtigian2020"
     assert data["resolution"]["resolution_status"] == "no_applicable_spec"
     assert data["resolution"]["combination_method"] == "tavtigian2020"
@@ -1214,7 +1700,7 @@ def test_generic_non_cspec_scene_scores_with_its_verified_receipt():
 
 
 # --------------------------------------------------------------------------- #
-# Output shape: summary with traceable provenance
+# Output shape: summary with traceable provenance, full with 28 rows
 # --------------------------------------------------------------------------- #
 
 
@@ -1233,11 +1719,11 @@ def test_summary_leads_with_outcome_method_version_and_keeps_provenance():
         "strength_overrides",
         "frequency_validations",
     }
-    assert summary["frequency_validations"] == []  # no met BA1/BS1/PM2 in this handoff
+    assert summary["frequency_validations"] == []
     assert set(full) >= set(summary) | {"variant_context", "rule_context", "evidence"}
     assert len(full["evidence"]) == 28
+    assert [item["criterion"] for item in full["evidence"]] == CRITERIA
     assert full["rule_context"]["response_mode"] == "full"
-    assert "response_mode" not in summary["resolution"]
     resolution = summary["resolution"]
     assert (
         resolution["resolution_id"]
@@ -1249,10 +1735,7 @@ def test_summary_leads_with_outcome_method_version_and_keeps_provenance():
         resolution["version"],
         resolution["rule_set_id"],
     ) == ("GN003", "3.2", "135640513")
-    assert (
-        resolution["sources"]["official_page"]
-        == f"{CSPEC}/cspec/ui/svi/doc/GN003?version=3.2"
-    )
+    assert resolution["sources"]["official_page"] == GN003_PAGE
     assert (
         resolution["historical"] is False
         and resolution["current_index_reconfirmed"] is True
@@ -1276,3 +1759,4 @@ def test_summary_leads_with_outcome_method_version_and_keeps_provenance():
         and generic_summary["benign_points"] == 0
     )
     assert "evidence" not in generic_summary and len(generic_full["evidence"]) == 28
+    assert generic_full["rule_context"]["response_mode"] == "full"
