@@ -19,6 +19,7 @@ from .cspec_points import build_gn019_point_material
 from .cspec_scope import (
     MITOCHONDRIAL_SCOPE,
     gene_in_scope,
+    rule_set_title,
     scope_class,
     verify_rule_set_scope,
 )
@@ -517,6 +518,21 @@ def _official_material(
             combination, error = build_gn019_point_material(
                 spec_id, version, rule_set_id, page_url, page_text
             )
+        elif (
+            panel is None
+            and rule_set_title(page_text, rule_set_id)[1] is None
+            and "rules for combining criteria"
+            not in page_visible_text(page_text).casefold()
+        ):
+            # The page renders the rule set and carries no table for
+            # combining its criteria in any form (the 2020 specifications do
+            # this): there is no official method to derive from this material.
+            return None, (
+                "official page carries the rule set's criterion "
+                "specifications but neither a Rules for Combining Criteria "
+                "chapter nor a point table; no combination method can be "
+                "derived from this material"
+            )
         else:
             combination, error = build_combination_material(
                 spec_id, version, rule_set_id, page_url, page_text
@@ -617,7 +633,7 @@ def _freeze(
                 {
                     "resolution_status": "unresolved",
                     "reason": "verified same-version public materials are required",
-                    "candidates": [entry] if entry else [],
+                    "candidates": [_candidate_receipt(entry)] if entry else [],
                     **(
                         {"scope_exclusions": scope_exclusions}
                         if scope_exclusions
@@ -639,7 +655,7 @@ def _freeze(
             {
                 "resolution_status": "unresolved",
                 "reason": f"criterion {criterion} is absent from the selected rule set",
-                "candidates": [entry] if entry else [],
+                "candidates": [_candidate_receipt(entry)] if entry else [],
                 **({"scope_exclusions": scope_exclusions} if scope_exclusions else {}),
             }
         )
@@ -755,12 +771,50 @@ def _historical_replay(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     return replay
 
 
+def _candidate_receipt(entry):
+    """A candidate as a receipt names it.
+
+    Identity, rule sets, gaps and scope are what a reviewer needs to see; the
+    specification's whole API detail (hundreds of kilobytes for a rule set with
+    many criteria) is not repeated into an unresolved receipt.
+    """
+    if not isinstance(entry, dict) or "rule_sets" not in entry:
+        return entry
+    detail = entry.get("specification") or {}
+    return {
+        "specification_id": entry.get("specification_id"),
+        "version": entry.get("version"),
+        "url": entry.get("url"),
+        "api_url": entry.get("api_url"),
+        "vcep": entry.get("vcep"),
+        "rule_sets": [
+            {
+                "rule_set_id": rule_set.get("rule_set_id"),
+                "genes": [
+                    gene.get("symbol") or gene.get("label")
+                    for gene in rule_set.get("genes") or []
+                ],
+            }
+            for rule_set in entry.get("rule_sets") or []
+        ],
+        "criterion_count": len(entry.get("criterion_modifications") or []),
+        "missing_materials": list(entry.get("missing_materials") or []),
+        "rule_set_scope": entry.get("rule_set_scope"),
+        "scope_basis": entry.get("scope_basis"),
+        "specification": {
+            "label": detail.get("label"),
+            "cspecStatus": detail.get("cspecStatus"),
+            "lastUpdated": detail.get("lastUpdated"),
+        },
+    }
+
+
 def _unresolved(reason, candidates, **extra):
     return _envelope(
         {
             "resolution_status": "unresolved",
             "reason": reason,
-            "candidates": candidates,
+            "candidates": [_candidate_receipt(item) for item in candidates],
             **extra,
         }
     )
@@ -850,8 +904,8 @@ def resolve_cspec(
         # listed so the reviewer sees exactly what differs.
         return _unresolved(
             f"Released specification(s) for {gene} bind a different disease or "
-            "mode than the requested scene ("
-            f"MONDO {scene['mondo_id']}, inheritance {scene['inheritance_id']})",
+            "mode than the requested scene "
+            f"({scene['mondo_id']}, inheritance {scene['inheritance_id']})",
             entries,
             bound_scenes=_bound_scenes(entries),
             **extra,
