@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  PUBLIC ClinVar record, trimmed. Source (read-only, keyless NCBI eutils efetch):
+    https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=clinvar&rettype=vcv&id=VCV004953512
+  VCV004953512 Version=1 (VariationID 4953512), one germline SCV (SCV007904582.1) with
+  <Origin>de novo</Origin> and <Assertion>variation to disease</Assertion>.
+  Raw response retrieved 2026-11-30 by the P0 recon pass; 16352 bytes;
+  sha256 of the raw response: 072a36d231b86340515c8e9b6c9531b6478bed21b5ee3486594f572a36ccb0ff
+  Trimmed (not edited): the archive-level <SimpleAllele> (gene/coordinates), <RCVList> and
+  <TraitMappingList> were removed, as was the whitespace-only padding line after the XML
+  declaration. Every retained line is byte-identical to the response.
+  Used only to pin the parser against a real NCBI shape; it is not a statement about any case.
+-->
+<ClinVarResult-Set><VariationArchive VariationID="4953512" VariationName="NM_001110792.2(MECP2):c.977_1004del (p.Ile326fs)" VariationType="Deletion" Accession="VCV004953512" Version="1" RecordType="classified" NumberOfSubmissions="1" NumberOfSubmitters="1" DateLastUpdated="2026-09-27" DateCreated="2026-09-22" MostRecentSubmission="2026-09-22">
+  <RecordStatus>current</RecordStatus>
+  <Species>Homo sapiens</Species>
+  <ClassifiedRecord>
+    <Classifications>
+      <GermlineClassification DateLastEvaluated="2024-10-14" NumberOfSubmissions="1" NumberOfSubmitters="1" DateCreated="2026-09-22" MostRecentSubmission="2026-09-22">
+        <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+        <Description>Likely pathogenic</Description>
+        <Explanation DataSource="ClinVar" Type="public">Likely pathogenic (1)</Explanation>
+        <ConditionList>
+          <TraitSet ID="55488" Type="Disease" ContributesToAggregateClassification="true">
+            <Trait ID="53644" Type="Disease">
+              <Name>
+                <ElementValue Type="Alternate">MECP2-related condition</ElementValue>
+              </Name>
+              <Name>
+                <ElementValue Type="Preferred">MECP2-related disorder</ElementValue>
+              </Name>
+              <Name>
+                <ElementValue Type="Alternate">MECP2-related disorders</ElementValue>
+              </Name>
+              <XRef ID="C5880921" DB="MedGen"/>
+            </Trait>
+          </TraitSet>
+        </ConditionList>
+      </GermlineClassification>
+    </Classifications>
+    <ClinicalAssertionList>
+      <ClinicalAssertion ID="14874486" SubmissionDate="2026-08-20" ContributesToAggregateClassification="true" DateLastUpdated="2026-09-22" DateCreated="2026-09-22">
+        <ClinVarSubmissionID localKey=":Chr.X_153296310_CAGGGGCTTCACCACTTCCTTGACCTCGA_C|MECP2-related disorders" submittedAssembly="GRCh37"/>
+        <ClinVarAccession Accession="SCV007904582" DateUpdated="2026-09-22" DateCreated="2026-09-22" Type="SCV" Version="1" SubmitterName="Blueprint Genetics" OrgID="500188" OrganizationCategory="laboratory"/>
+        <RecordStatus>current</RecordStatus>
+        <Classification DateLastEvaluated="2024-10-14">
+          <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+          <GermlineClassification>Likely pathogenic</GermlineClassification>
+        </Classification>
+        <Assertion>variation to disease</Assertion>
+        <AttributeSet>
+          <Attribute Type="AssertionMethod">ACMG Guidelines, 2015</Attribute>
+          <Citation>
+            <ID Source="PubMed">25741868</ID>
+          </Citation>
+        </AttributeSet>
+        <ObservedInList>
+          <ObservedIn>
+            <Sample>
+              <Origin>de novo</Origin>
+              <Species TaxonomyId="9606">human</Species>
+              <AffectedStatus>yes</AffectedStatus>
+            </Sample>
+            <Method>
+              <MethodType>clinical testing</MethodType>
+              <MethodAttribute>
+                <Attribute Type="TestName">Whole Exome Family</Attribute>
+              </MethodAttribute>
+            </Method>
+            <ObservedData>
+              <Attribute Type="VariantAlleles" integerValue="1"/>
+            </ObservedData>
+          </ObservedIn>
+        </ObservedInList>
+        <SimpleAllele>
+          <VariantType>Variation</VariantType>
+          <Location>
+            <SequenceLocation Assembly="GRCh37" Chr="X" alternateAllele="C" referenceAllele="CAGGGGCTTCACCACTTCCTTGACCTCGA" start="153296310" stop="153296338" variantLength="29"/>
+          </Location>
+        </SimpleAllele>
+        <TraitSet Type="Disease">
+          <Trait Type="Disease">
+            <Name>
+              <ElementValue Type="Preferred">MECP2-related disorders</ElementValue>
+            </Name>
+          </Trait>
+        </TraitSet>
+        <SubmissionNameList>
+          <SubmissionName>SUB16423224</SubmissionName>
+        </SubmissionNameList>
+      </ClinicalAssertion>
+    </ClinicalAssertionList>
+  </ClassifiedRecord>
+</VariationArchive>
+</ClinVarResult-Set>

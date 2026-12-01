@@ -1,0 +1,223 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  SYNTHETIC ClinVar VCV fixture with removed, malformed and mixed-origin
+  submissions plus a DeletedSCVList. No real variant, submitter or SCV.
+
+  Shapes follow the public VCV XML verified on 2026-11-30 (VCV000013961,
+  VCV004953512); the malformations are deliberately constructed edge cases,
+  not copies of real records.
+
+  Submissions:
+    A SCV000000101.2  germline, <RecordStatus>removed</RecordStatus>      -> not current, flagged
+    B SCV000000102.1  germline, NO RecordStatus element                   -> null status, flagged
+    C SCV000000103.1  NO Classification, NO ObservedInList               -> type null, origin not_provided
+    D SCV000000104.1  Classification with no type element                 -> type null, flagged
+    E SCV000000105.1  whitespace-only GermlineClassification              -> type null, flagged
+    F SCV000000106.1  GermlineClassification AND SomaticClinicalImpact     -> legacy first match + flagged
+    G (no accession)  germline, no Assertion, origins germline+somatic    -> mixed origin, flagged
+    H SCV000000108.1  germline, origins inherited + maternal + paternal   -> inherited
+    I SCV000000109.1  germline, origin "blood-derived" (unrecognized)     -> other
+    J SCV000000110.1  SomaticClinicalImpact WITHOUT ClinicalImpactAssertionType, origin not provided
+  DeletedSCVList: SCV000000099.1, SCV000000098.2 (never counted as submissions)
+
+  BEHAVIOR fixture only; no claim about any original report, case or variant.
+-->
+<ClinVarResult-Set>
+  <VariationArchive VariationID="2000000" VariationName="NM_000000.3(SYNTH):c.2T&gt;C (p.Phe1Leu)"
+      VariationType="single nucleotide variant" Accession="VCV0002000000" Version="1"
+      RecordType="classified" NumberOfSubmissions="10" NumberOfSubmitters="9"
+      DateLastUpdated="2026-09-09" DateCreated="2018-08-01" MostRecentSubmission="2026-09-01">
+    <RecordStatus>current</RecordStatus>
+    <ClassifiedRecord>
+      <Classifications>
+        <GermlineClassification DateLastEvaluated="2026-09-01" NumberOfSubmissions="6"
+            NumberOfSubmitters="5" DateCreated="2018-08-01" MostRecentSubmission="2026-09-01">
+          <ReviewStatus>criteria provided, multiple submitters, no conflicts</ReviewStatus>
+          <Description>Likely pathogenic</Description>
+          <Explanation DataSource="ClinVar" Type="public">Likely pathogenic (2)</Explanation>
+        </GermlineClassification>
+      </Classifications>
+      <ClinicalAssertionList>
+        <ClinicalAssertion ID="101" SubmissionDate="2019-05-05" ContributesToAggregateClassification="false"
+            DateLastUpdated="2024-01-10" DateCreated="2019-05-05">
+          <ClinVarAccession Accession="SCV000000101" DateUpdated="2024-01-10" DateCreated="2019-05-05" Type="SCV"
+              Version="2" SubmitterName="Synthetic Lab A" OrgID="500101" OrganizationCategory="laboratory"/>
+          <RecordStatus>removed</RecordStatus>
+          <Classification>
+            <ReviewStatus>no assertion criteria provided</ReviewStatus>
+            <GermlineClassification>Pathogenic</GermlineClassification>
+          </Classification>
+          <Assertion>variation to disease</Assertion>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>germline</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>yes</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="102" SubmissionDate="2020-06-06" ContributesToAggregateClassification="true"
+            DateLastUpdated="2026-09-01" DateCreated="2020-06-06">
+          <ClinVarAccession Accession="SCV000000102" DateUpdated="2026-09-01" DateCreated="2020-06-06" Type="SCV"
+              Version="1" SubmitterName="Synthetic Lab B" OrgID="500102" OrganizationCategory="laboratory"/>
+          <Classification DateLastEvaluated="2026-09-01">
+            <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+            <GermlineClassification>Likely pathogenic</GermlineClassification>
+          </Classification>
+          <Assertion>variation to disease</Assertion>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>germline</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>yes</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="103" SubmissionDate="2021-07-07" ContributesToAggregateClassification="false"
+            DateLastUpdated="2021-07-07" DateCreated="2021-07-07">
+          <ClinVarAccession Accession="SCV000000103" DateUpdated="2021-07-07" DateCreated="2021-07-07" Type="SCV"
+              Version="1" SubmitterName="Synthetic Lab C" OrgID="500103" OrganizationCategory="laboratory"/>
+          <RecordStatus>current</RecordStatus>
+          <Assertion>variation to disease</Assertion>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="104" SubmissionDate="2021-08-08" ContributesToAggregateClassification="false"
+            DateLastUpdated="2021-08-08" DateCreated="2021-08-08">
+          <ClinVarAccession Accession="SCV000000104" DateUpdated="2021-08-08" DateCreated="2021-08-08" Type="SCV"
+              Version="1" SubmitterName="Synthetic Lab D" OrgID="500104" OrganizationCategory="laboratory"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification>
+            <ReviewStatus>no assertion criteria provided</ReviewStatus>
+          </Classification>
+          <Assertion>variation to disease</Assertion>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>unknown</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>unknown</AffectedStatus></Sample>
+              <Method><MethodType>literature only</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="105" SubmissionDate="2021-09-09" ContributesToAggregateClassification="false"
+            DateLastUpdated="2021-09-09" DateCreated="2021-09-09">
+          <ClinVarAccession Accession="SCV000000105" DateUpdated="2021-09-09" DateCreated="2021-09-09" Type="SCV"
+              Version="1" SubmitterName="Synthetic Lab E" OrgID="500105" OrganizationCategory="laboratory"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification>
+            <ReviewStatus>no assertion criteria provided</ReviewStatus>
+            <GermlineClassification>   </GermlineClassification>
+          </Classification>
+          <Assertion>variation to disease</Assertion>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>germline</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>yes</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="106" SubmissionDate="2022-10-10" ContributesToAggregateClassification="false"
+            DateLastUpdated="2022-10-10" DateCreated="2022-10-10">
+          <ClinVarAccession Accession="SCV000000106" DateUpdated="2022-10-10" DateCreated="2022-10-10" Type="SCV"
+              Version="1" SubmitterName="Synthetic Lab F" OrgID="500106" OrganizationCategory="laboratory"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification>
+            <ReviewStatus>no assertion criteria provided</ReviewStatus>
+            <GermlineClassification>Pathogenic</GermlineClassification>
+            <SomaticClinicalImpact ClinicalImpactAssertionType="diagnostic"
+                ClinicalImpactClinicalSignificance="supports diagnosis">Tier I - Strong</SomaticClinicalImpact>
+          </Classification>
+          <Assertion>variation to disease</Assertion>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>germline</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>yes</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="107" SubmissionDate="2023-11-11" ContributesToAggregateClassification="false"
+            DateLastUpdated="2023-11-11" DateCreated="2023-11-11">
+          <RecordStatus>current</RecordStatus>
+          <Classification>
+            <ReviewStatus>no assertion criteria provided</ReviewStatus>
+            <GermlineClassification>Benign</GermlineClassification>
+          </Classification>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>germline</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>no</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+            <ObservedIn>
+              <Sample><Origin>somatic</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>yes</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="108" SubmissionDate="2024-12-12" ContributesToAggregateClassification="true"
+            DateLastUpdated="2024-12-12" DateCreated="2024-12-12">
+          <ClinVarAccession Accession="SCV000000108" DateUpdated="2024-12-12" DateCreated="2024-12-12" Type="SCV"
+              Version="1" SubmitterName="Synthetic Lab H" OrgID="500108" OrganizationCategory="laboratory"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification>
+            <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+            <GermlineClassification>Likely pathogenic</GermlineClassification>
+          </Classification>
+          <Assertion>variation to disease</Assertion>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>inherited</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>yes</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+            <ObservedIn>
+              <Sample><Origin>maternal</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>no</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+            <ObservedIn>
+              <Sample><Origin>paternal</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>no</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="109" SubmissionDate="2025-01-13" ContributesToAggregateClassification="false"
+            DateLastUpdated="2025-01-13" DateCreated="2025-01-13">
+          <ClinVarAccession Accession="SCV000000109" DateUpdated="2025-01-13" DateCreated="2025-01-13" Type="SCV"
+              Version="1" SubmitterName="Synthetic Lab I" OrgID="500109" OrganizationCategory="laboratory"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification>
+            <ReviewStatus>no assertion criteria provided</ReviewStatus>
+            <GermlineClassification>Pathogenic</GermlineClassification>
+          </Classification>
+          <Assertion>variation to disease</Assertion>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>blood-derived</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>yes</AffectedStatus></Sample>
+              <Method><MethodType>research</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="110" SubmissionDate="2026-02-14" ContributesToAggregateClassification="false"
+            DateLastUpdated="2026-02-14" DateCreated="2026-02-14">
+          <ClinVarAccession Accession="SCV000000110" DateUpdated="2026-02-14" DateCreated="2026-02-14" Type="SCV"
+              Version="1" SubmitterName="Synthetic Lab J" OrgID="500110" OrganizationCategory="laboratory"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification>
+            <ReviewStatus>no assertion criteria provided</ReviewStatus>
+            <SomaticClinicalImpact>Tier III - Uncertain significance</SomaticClinicalImpact>
+          </Classification>
+          <Assertion>variation to disease</Assertion>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>not provided</Origin><Species TaxonomyId="9606">human</Species><AffectedStatus>yes</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+      </ClinicalAssertionList>
+      <DeletedSCVList>
+        <SCV>
+          <Accession Version="1" DateDeleted="2024-03-03">SCV000000099</Accession>
+          <Description>Synthetic note: replaced by a newer submission from the same submitter.</Description>
+        </SCV>
+        <SCV>
+          <Accession Version="2" DateDeleted="2023-02-02">SCV000000098</Accession>
+          <Description>not specified</Description>
+        </SCV>
+      </DeletedSCVList>
+    </ClassifiedRecord>
+  </VariationArchive>
+</ClinVarResult-Set>

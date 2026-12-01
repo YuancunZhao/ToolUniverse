@@ -1,0 +1,245 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  SYNTHETIC ClinVar VCV fixture. No real variant, submitter, SCV, condition or
+  PMID (25741868 is the ACMG/AMP 2015 guideline, cited the way real records
+  cite it under AttributeSet/Attribute[@Type='AssertionMethod']).
+
+  Element order and attributes follow the public VCV XML shapes verified on
+  2026-11-30 against VCV000013961 (45 SCVs, all three classification types)
+  and VCV004953512 (Origin=de novo). One pattern is copied deliberately: on
+  VCV000013961 every "variation to included disease" assertion is a GERMLINE
+  classification on a SOMATIC-origin sample that does not contribute to the
+  aggregate (SCV000035248..250), i.e. origin and classification type are
+  independent axes.
+
+  Six submissions, mixed types:
+    1 germline  Pathogenic          contributes   origin germline   variation to disease
+    2 germline  Likely pathogenic   contributes   origin de novo    variation to disease
+    3 germline  Pathogenic          NOT contrib.  origin somatic    variation to included disease
+    4 somatic   Tier I - Strong     contributes   origin somatic    diagnostic      variation to disease
+    5 somatic   Tier II - Potential NOT contrib.  origin somatic    therapeutic     variation to included disease
+    6 oncogen.  Oncogenic           contributes   origin somatic    -              variation to included disease
+
+  This is a BEHAVIOR fixture for the submitted-records adapter. It makes no
+  claim about any original report, case or real variant.
+-->
+<ClinVarResult-Set>
+  <VariationArchive VariationID="1000000" VariationName="NM_000000.3(SYNTH):c.1A&gt;G (p.Met1Val)"
+      VariationType="single nucleotide variant" Accession="VCV001000000" Version="7"
+      RecordType="classified" NumberOfSubmissions="6" NumberOfSubmitters="6"
+      DateLastUpdated="2026-10-30" DateCreated="2019-01-02" MostRecentSubmission="2026-06-02">
+    <RecordStatus>current</RecordStatus>
+    <Species>Homo sapiens</Species>
+    <ClassifiedRecord>
+      <Classifications>
+        <GermlineClassification DateLastEvaluated="2026-10-15" NumberOfSubmissions="3"
+            NumberOfSubmitters="3" DateCreated="2019-01-02" MostRecentSubmission="2026-10-15">
+          <ReviewStatus>criteria provided, multiple submitters, no conflicts</ReviewStatus>
+          <Description>Pathogenic/Likely pathogenic</Description>
+          <Explanation DataSource="ClinVar" Type="public">Pathogenic (1); Likely pathogenic (1)</Explanation>
+        </GermlineClassification>
+        <SomaticClinicalImpact DateLastEvaluated="2026-06-02" NumberOfSubmissions="2"
+            NumberOfSubmitters="2" DateCreated="2026-06-02" MostRecentSubmission="2026-06-02">
+          <ReviewStatus>criteria provided, multiple submitters</ReviewStatus>
+          <Description>Tier I - Strong</Description>
+          <Explanation DataSource="ClinVar" Type="public">Tier I - Strong</Explanation>
+        </SomaticClinicalImpact>
+        <OncogenicityClassification DateLastEvaluated="2026-05-05" NumberOfSubmissions="1"
+            NumberOfSubmitters="1" DateCreated="2026-05-05" MostRecentSubmission="2026-05-05">
+          <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+          <Description>Oncogenic</Description>
+          <Explanation DataSource="ClinVar" Type="public">Oncogenic (1)</Explanation>
+        </OncogenicityClassification>
+      </Classifications>
+      <ClinicalAssertionList>
+        <ClinicalAssertion ID="1" SubmissionDate="2019-01-05" ContributesToAggregateClassification="true"
+            DateLastUpdated="2026-10-15" DateCreated="2019-01-10">
+          <ClinVarSubmissionID localKey="NM_000000.3:c.1A&gt;G|MedGen:C0000001" submittedAssembly="GRCh38"/>
+          <ClinVarAccession Accession="SCV000000001" DateUpdated="2026-10-15" DateCreated="2019-01-10" Type="SCV"
+              Version="2" SubmitterName="Synthetic Genetics Laboratory" OrgID="500001" OrganizationCategory="laboratory"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification DateLastEvaluated="2026-10-15">
+            <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+            <GermlineClassification>Pathogenic</GermlineClassification>
+            <Citation><ID Source="PubMed">10000001</ID></Citation>
+          </Classification>
+          <Assertion>variation to disease</Assertion>
+          <AttributeSet>
+            <Attribute Type="AssertionMethod">ACMG Guidelines, 2015</Attribute>
+            <Citation><ID Source="PubMed">25741868</ID></Citation>
+          </AttributeSet>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample>
+                <Origin>germline</Origin>
+                <Species TaxonomyId="9606">human</Species>
+                <AffectedStatus>yes</AffectedStatus>
+              </Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">Synthetic disorder 1</ElementValue></Name>
+            </Trait>
+          </TraitSet>
+          <SubmissionNameList><SubmissionName>SUB000001</SubmissionName></SubmissionNameList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="2" SubmissionDate="2020-02-06" ContributesToAggregateClassification="true"
+            DateLastUpdated="2026-10-15" DateCreated="2020-02-10">
+          <ClinVarSubmissionID localKey="NM_000000.3:c.1A&gt;G|MedGen:C0000001" submittedAssembly="GRCh38"/>
+          <ClinVarAccession Accession="SCV000000002" DateUpdated="2026-10-15" DateCreated="2020-02-10" Type="SCV"
+              Version="1" SubmitterName="Synthetic Diagnostic Clinic" OrgID="500002" OrganizationCategory="clinic"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification DateLastEvaluated="2026-10-15">
+            <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+            <GermlineClassification>Likely pathogenic</GermlineClassification>
+          </Classification>
+          <Assertion>variation to disease</Assertion>
+          <AttributeSet>
+            <Attribute Type="AssertionMethod">ACMG Guidelines, 2015</Attribute>
+          </AttributeSet>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample>
+                <Origin>de novo</Origin>
+                <Species TaxonomyId="9606">human</Species>
+                <AffectedStatus>yes</AffectedStatus>
+              </Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+              <ObservedData><Attribute Type="VariantAlleles" integerValue="1"/></ObservedData>
+            </ObservedIn>
+          </ObservedInList>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">Synthetic disorder 1</ElementValue></Name>
+            </Trait>
+          </TraitSet>
+          <SubmissionNameList><SubmissionName>SUB000002</SubmissionName></SubmissionNameList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="3" SubmissionDate="2021-03-08" ContributesToAggregateClassification="false"
+            DateLastUpdated="2021-03-08" DateCreated="2021-03-12">
+          <ClinVarSubmissionID localKey="NM_000000.3:c.1A&gt;G|MedGen:C0000002" submittedAssembly="GRCh38"/>
+          <ClinVarAccession Accession="SCV000000003" DateUpdated="2021-03-08" DateCreated="2021-03-12" Type="SCV"
+              Version="3" SubmitterName="Synthetic Curation Group" OrgID="500003" OrganizationCategory="resource"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification>
+            <ReviewStatus>no assertion criteria provided</ReviewStatus>
+            <GermlineClassification>Pathogenic</GermlineClassification>
+          </Classification>
+          <Assertion>variation to included disease</Assertion>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample>
+                <Origin>somatic</Origin>
+                <Species TaxonomyId="9606">human</Species>
+                <AffectedStatus>yes</AffectedStatus>
+              </Sample>
+              <Method><MethodType>curation</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">Synthetic neoplasm 2</ElementValue></Name>
+            </Trait>
+          </TraitSet>
+          <SubmissionNameList><SubmissionName>SUB000003</SubmissionName></SubmissionNameList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="4" SubmissionDate="2026-06-02" ContributesToAggregateClassification="true"
+            DateLastUpdated="2026-06-02" DateCreated="2026-06-02">
+          <ClinVarSubmissionID localKey="NM_000000.3:c.1A&gt;G|MedGen:C0000003|SomaticClinicalImpact" submittedAssembly="GRCh38"/>
+          <ClinVarAccession Accession="SCV000000004" DateUpdated="2026-06-02" DateCreated="2026-06-02" Type="SCV"
+              Version="1" SubmitterName="Synthetic Oncology Laboratory" OrgID="500004" OrganizationCategory="laboratory"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification DateLastEvaluated="2026-05-20">
+            <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+            <SomaticClinicalImpact ClinicalImpactAssertionType="diagnostic"
+                ClinicalImpactClinicalSignificance="supports diagnosis">Tier I - Strong</SomaticClinicalImpact>
+            <Citation><ID Source="PubMed">10000001</ID></Citation>
+            <Citation><ID Source="PubMed">10000002</ID></Citation>
+            <Citation><ID Source="DOI">10.0000/synthetic</ID></Citation>
+          </Classification>
+          <Assertion>variation to disease</Assertion>
+          <AttributeSet>
+            <Attribute Type="AssertionMethod">AMP/ASCO/CAP (Somatic) Guidelines, 2017</Attribute>
+          </AttributeSet>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample>
+                <Origin>somatic</Origin>
+                <Species TaxonomyId="9606">human</Species>
+                <AffectedStatus>yes</AffectedStatus>
+              </Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">Synthetic neoplasm 3</ElementValue></Name>
+            </Trait>
+          </TraitSet>
+          <SubmissionNameList><SubmissionName>SUB000004</SubmissionName></SubmissionNameList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="5" SubmissionDate="2026-06-02" ContributesToAggregateClassification="false"
+            DateLastUpdated="2026-06-02" DateCreated="2026-06-02">
+          <ClinVarSubmissionID localKey="NM_000000.3:c.1A&gt;G|MedGen:C0000004|SomaticClinicalImpact" submittedAssembly="GRCh38"/>
+          <ClinVarAccession Accession="SCV000000005" DateUpdated="2026-06-02" DateCreated="2026-06-02" Type="SCV"
+              Version="1" SubmitterName="Synthetic Cancer Consortium" OrgID="500005" OrganizationCategory="consortium"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification DateLastEvaluated="2026-04-11">
+            <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+            <SomaticClinicalImpact ClinicalImpactAssertionType="therapeutic"
+                ClinicalImpactClinicalSignificance="sensitivity/response"
+                DrugForTherapeuticAssertion="Syntheticinib;Syntheticmab">Tier II - Potential</SomaticClinicalImpact>
+          </Classification>
+          <Assertion>variation to included disease</Assertion>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample>
+                <Origin>somatic</Origin>
+                <Species TaxonomyId="9606">human</Species>
+                <AffectedStatus>yes</AffectedStatus>
+              </Sample>
+              <Method><MethodType>literature only</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">Synthetic neoplasm 4</ElementValue></Name>
+            </Trait>
+          </TraitSet>
+          <SubmissionNameList><SubmissionName>SUB000005</SubmissionName></SubmissionNameList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="6" SubmissionDate="2026-05-05" ContributesToAggregateClassification="true"
+            DateLastUpdated="2026-05-05" DateCreated="2026-05-05">
+          <ClinVarSubmissionID localKey="NM_000000.3:c.1A&gt;G|MedGen:C0000005|OncogenicityClassification" submittedAssembly="GRCh38"/>
+          <ClinVarAccession Accession="SCV000000006" DateUpdated="2026-05-05" DateCreated="2026-05-05" Type="SCV"
+              Version="2" SubmitterName="Synthetic Oncology Consortium" OrgID="500006" OrganizationCategory="consortium"/>
+          <RecordStatus>current</RecordStatus>
+          <Classification DateLastEvaluated="2026-04-01">
+            <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+            <OncogenicityClassification>Oncogenic</OncogenicityClassification>
+            <Citation><ID Source="PubMed">10000002</ID></Citation>
+          </Classification>
+          <Assertion>variation to included disease</Assertion>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample>
+                <Origin>somatic</Origin>
+                <Species TaxonomyId="9606">human</Species>
+                <AffectedStatus>yes</AffectedStatus>
+              </Sample>
+              <Method><MethodType>curation</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">Synthetic neoplasm 5</ElementValue></Name>
+            </Trait>
+          </TraitSet>
+          <SubmissionNameList><SubmissionName>SUB000006</SubmissionName></SubmissionNameList>
+        </ClinicalAssertion>
+      </ClinicalAssertionList>
+    </ClassifiedRecord>
+  </VariationArchive>
+</ClinVarResult-Set>
