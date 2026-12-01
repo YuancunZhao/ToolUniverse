@@ -1,0 +1,48 @@
+{
+  "callsets": {
+    "exome": {
+      "checkpoints": 7,
+      "columns": [
+        "locus",
+        "AN",
+        "outside_broad_capture_region",
+        "outside_ukb_capture_region",
+        "outside_broad_calling_region",
+        "outside_ukb_calling_region"
+      ],
+      "file": "gnomad.exomes.v4.1.allele_number_all_sites.tsv.bgz",
+      "index": "gnomad.exomes.v4.1.allele_number_all_sites.tsv.bgz.tui.tsv",
+      "official_md5_base64": null,
+      "official_size_bytes": 1149738480,
+      "prepared_at": "2026-12-01T00:00:00Z",
+      "rows": 17,
+      "sha256": "26e847b9f04ba1b49135c145215be2a48e79ee5cf0268dd33cb90db2690cd7d4",
+      "size_bytes": 692,
+      "source_url": "https://storage.googleapis.com/gcp-public-data--gnomad/release/4.1/tsv/exomes/gnomad.exomes.v4.1.allele_number_all_sites.tsv.bgz"
+    },
+    "genome": {
+      "checkpoints": 3,
+      "columns": [
+        "locus",
+        "AN"
+      ],
+      "file": "gnomad.genomes.v4.1.allele_number_all_sites.tsv.bgz",
+      "index": "gnomad.genomes.v4.1.allele_number_all_sites.tsv.bgz.tui.tsv",
+      "official_md5_base64": null,
+      "official_size_bytes": 12012641029,
+      "prepared_at": "2026-12-01T00:00:00Z",
+      "rows": 16,
+      "sha256": "22afa1125acdf06292921e836c2c49a5ceda83cff8bd0c84ee40d69d57b59208",
+      "size_bytes": 270,
+      "source_url": "https://storage.googleapis.com/gcp-public-data--gnomad/release/4.1/tsv/genomes/gnomad.genomes.v4.1.allele_number_all_sites.tsv.bgz"
+    }
+  },
+  "dataset": "gnomad_r4",
+  "format": "tooluniverse-gnomad-all-sites-v1",
+  "kind": "fixture",
+  "provider": "gnomAD",
+  "provider_url": "https://gnomad.broadinstitute.org",
+  "reference_genome": "GRCh38",
+  "release": "4.1",
+  "release_url": "https://gnomad.broadinstitute.org/news/2024-04-gnomad-v4-1/"
+}

@@ -2612,6 +2612,7 @@
   "gnomad_get_gene": "51b2ac04b13ac2faa8e6aa2d326086af",
   "gnomad_get_gene_constraints": "993cd46cdd047e1225975f388c09b44a",
   "gnomad_get_region": "45efdd273944da5057ea032794a5bf23",
+  "gnomad_get_site_allele_number": "8af4916251724cf64aba6d84eeea8d9f",
   "gnomad_get_sv_by_gene": "b1881145405f8625145bf4f87bdcadfc",
   "gnomad_get_sv_by_region": "d300ab87e3b5ee4c008f4a5dc33514df",
   "gnomad_get_sv_detail": "ebcab3ed93c435868b4078e7b3353b9f",

@@ -3287,6 +3287,7 @@ from .gnomad_get_constraint import gnomad_get_constraint
 from .gnomad_get_gene import gnomad_get_gene
 from .gnomad_get_gene_constraints import gnomad_get_gene_constraints
 from .gnomad_get_region import gnomad_get_region
+from .gnomad_get_site_allele_number import gnomad_get_site_allele_number
 from .gnomad_get_sv_by_gene import gnomad_get_sv_by_gene
 from .gnomad_get_sv_by_region import gnomad_get_sv_by_region
 from .gnomad_get_sv_detail import gnomad_get_sv_detail
@@ -6206,6 +6207,7 @@ __all__ = [
     "gnomad_get_gene",
     "gnomad_get_gene_constraints",
     "gnomad_get_region",
+    "gnomad_get_site_allele_number",
     "gnomad_get_sv_by_gene",
     "gnomad_get_sv_by_region",
     "gnomad_get_sv_detail",
