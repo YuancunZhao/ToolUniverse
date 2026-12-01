@@ -2,7 +2,7 @@
   {
     "type": "ClinVarSubmittedRecordsTool",
     "name": "ClinVar_get_submitted_records",
-    "description": "Retrieve the individual per-submitter assertions (SCV / ClinicalAssertion records) for a ClinVar variant. Unlike ClinVar_search_variants / ClinVar_get_variant_details / ClinVar_get_clinical_significance (which use esummary and return only the single AGGREGATE germline classification), this tool calls NCBI eutils efetch (rettype=vcv) and parses the full VariationArchive XML to expose every submitter's own classification, review status, condition and last-evaluated date. Use this when you need to see who classified a variant and how (e.g. to inspect conflicting interpretations behind a 'Conflicting classifications of pathogenicity' aggregate). Keyless NCBI endpoint. Each submission also carries whether ClinVar counted it in the aggregate classification (contributes_to_aggregate_classification), how the observation was collected, the allele origin and affected status, the assertion method and cited PubMed ids, and -- where the submitter gave them -- sex, age bounds and HPO clinical features. citations is the upstream-compatible PMID string list from Classification/Citation; citation_details preserves every supported source path with title backfilled by one batched PubMed esummary call; citations_complete=false plus citation_warnings disclose any incomplete part.",
+    "description": "Retrieve the individual per-submitter assertions (SCV / ClinicalAssertion records) for a ClinVar variant. Unlike ClinVar_search_variants / ClinVar_get_variant_details / ClinVar_get_clinical_significance (which use esummary and return only the single AGGREGATE germline classification), this tool calls NCBI eutils efetch (rettype=vcv) and parses the full VariationArchive XML to expose every submitter's own classification, review status, condition and last-evaluated date. Use this when you need to see who classified a variant and how (e.g. to inspect conflicting interpretations behind a 'Conflicting classifications of pathogenicity' aggregate). Keyless NCBI endpoint. Each submission also carries whether ClinVar counted it in the aggregate classification (contributes_to_aggregate_classification), how the observation was collected, the allele origin and affected status, the assertion method and cited PubMed ids, and -- where the submitter gave them -- sex, age bounds and HPO clinical features. citations is the upstream-compatible PMID string list from Classification/Citation; citation_details preserves every supported source path with title backfilled by one batched PubMed esummary call; citations_complete=false plus citation_warnings disclose any incomplete part. ClinVar represents three classification types -- germline, somatic clinical impact and oncogenicity -- and each SCV carries exactly one: classification_type is the ONLY thing that types a submission (sample origin never does, and total_submissions counts ALL types, not germline alone); classification_type_counts (always germline / somatic_clinical_impact / oncogenicity / unknown, each with submissions, current, contributes_to_aggregate) and aggregate_classifications (one entry per aggregate block with ClinVar's own counts and dates) sit beside the legacy aggregate_classification, whose aggregate_classification_type names which type it came from -- a somatic-only record is never a germline aggregate. Each submission also carries assertion_type (variation to disease / variation to included disease; distinct from assertion_method), record_status / record_is_current, date_created, the somatic somatic_impact_assertion_type / somatic_impact_clinical_significance / somatic_impact_drugs, a conservative origin roll-up beside the raw origins (origin_categories, origin_pattern incl mixed / unknown / not_provided, is_de_novo) and assertion_flags naming anything malformed or removed; deleted_submissions lists DeletedSCVList entries, never counted. Version and snapshot provenance: vcv_accession stays unversioned, vcv_version and vcv_accession_versioned carry the verified VCV version, and snapshot records requested vs served id, version_verified (null when unversioned), ClinVar dates, retrieved_at and a sha256 of the raw response. These are submitter assertions about the variant (ClinVar does not calculate them) -- not ACMG/AMP criterion evidence: independent_acmg_evidence is always false, so do not map submissions or contributes_to_aggregate_classification to ACMG/AMP codes or scores.",
     "parameter": {
       "type": "object",
       "properties": {
@@ -32,7 +32,49 @@
                 "string",
                 "null"
               ],
-              "description": "VCV accession for the variant."
+              "description": "VCV accession for the variant, WITHOUT its version (legacy field, unchanged)."
+            },
+            "vcv_version": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The VariationArchive @Version as served by ClinVar. On a versioned request this is the version that was verified against the response; null when the archive carries no Version attribute."
+            },
+            "vcv_accession_versioned": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Version-bound record identity, e.g. 'VCV000013961.143' (vcv_accession + '.' + vcv_version); null when no version is available."
+            },
+            "record_type": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "VariationArchive @RecordType, e.g. 'classified'."
+            },
+            "record_status": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Archive-level <RecordStatus> literal, e.g. 'current'; null when the element is missing (never assumed to be current)."
+            },
+            "date_created": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Date the ClinVar record was created (YYYY-MM-DD), as given by ClinVar."
+            },
+            "most_recent_submission": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Date of the most recent submission to this record, as given by ClinVar."
             },
             "name": {
               "type": [
@@ -46,18 +88,129 @@
                 "string",
                 "null"
               ],
-              "description": "Record-level aggregate germline classification description (e.g. 'Pathogenic', 'Conflicting classifications of pathogenicity')."
+              "description": "Legacy aggregate description: the FIRST aggregate block in ClinVar's order germline -> somatic clinical impact -> oncogenicity, so it is the germline aggregate whenever a germline block exists and otherwise the first other type present. Read it together with aggregate_classification_type; per-type values are in aggregate_classifications."
             },
             "aggregate_review_status": {
               "type": [
                 "string",
                 "null"
               ],
-              "description": "Record-level aggregate review status."
+              "description": "Review status of the block aggregate_classification came from."
+            },
+            "aggregate_classification_type": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Which classification type aggregate_classification / aggregate_review_status came from: 'germline', 'somatic_clinical_impact' or 'oncogenicity'; null when the record has no aggregate block. A somatic-only record is labelled somatic here and is never a germline aggregate."
+            },
+            "aggregate_classifications": {
+              "type": "array",
+              "description": "One entry per aggregate classification block present on the record, in ClinVar document order (a record has one, two or three). Counts and dates are the values ClinVar itself put on the block, not recomputed from the submissions.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "classification_type": {
+                    "type": "string",
+                    "description": "'germline', 'somatic_clinical_impact', 'oncogenicity', or 'unknown' for a block this adapter does not recognize (named in element)."
+                  },
+                  "element": {
+                    "type": "string",
+                    "description": "XML element the block was read from: 'GermlineClassification', 'SomaticClinicalImpact' or 'OncogenicityClassification' (the same tag is used at SCV and aggregate level)."
+                  },
+                  "description": {
+                    "type": ["string", "null"],
+                    "description": "Aggregate classification value, e.g. 'Pathogenic', 'Conflicting classifications of pathogenicity', 'Tier I - Strong', 'Oncogenic'."
+                  },
+                  "review_status": {
+                    "type": ["string", "null"],
+                    "description": "Aggregate review status, e.g. 'reviewed by expert panel'."
+                  },
+                  "explanation": {
+                    "type": ["string", "null"],
+                    "description": "ClinVar's Explanation text, e.g. 'Pathogenic (4); Likely pathogenic (1); Uncertain significance (1)'."
+                  },
+                  "date_last_evaluated": {
+                    "type": ["string", "null"]
+                  },
+                  "number_of_submissions": {
+                    "type": ["string", "null"],
+                    "description": "NumberOfSubmissions attribute ClinVar put on this block (a string, as served)."
+                  },
+                  "number_of_submitters": {
+                    "type": ["string", "null"]
+                  },
+                  "date_created": {
+                    "type": ["string", "null"]
+                  },
+                  "most_recent_submission": {
+                    "type": ["string", "null"]
+                  }
+                }
+              }
             },
             "total_submissions": {
               "type": "integer",
-              "description": "Number of per-submitter assertions parsed."
+              "description": "Number of per-submitter assertions parsed, over ALL classification types. Not a germline count: use classification_type_counts."
+            },
+            "classification_type_counts": {
+              "type": "object",
+              "description": "Per-type counts computed from each submission's classification_type alone (never from sample origin, never from total_submissions). Always four keys; a submission whose type is missing or unreadable is counted under 'unknown' and never under germline. Each entry: submissions = SCVs of that type; current = of those, record_status == 'current' (a missing status is not current); contributes_to_aggregate = of those, ClinVar's own aggregation flag is true.",
+              "properties": {
+                "germline": {
+                  "type": "object",
+                  "description": "Submissions whose classification_type is 'germline'.",
+                  "properties": {
+                    "submissions": {"type": "integer"},
+                    "current": {"type": "integer"},
+                    "contributes_to_aggregate": {"type": "integer"}
+                  },
+                  "required": ["submissions", "current", "contributes_to_aggregate"]
+                },
+                "somatic_clinical_impact": {
+                  "type": "object",
+                  "description": "Submissions whose classification_type is 'somatic_clinical_impact'.",
+                  "properties": {
+                    "submissions": {"type": "integer"},
+                    "current": {"type": "integer"},
+                    "contributes_to_aggregate": {"type": "integer"}
+                  },
+                  "required": ["submissions", "current", "contributes_to_aggregate"]
+                },
+                "oncogenicity": {
+                  "type": "object",
+                  "description": "Submissions whose classification_type is 'oncogenicity'.",
+                  "properties": {
+                    "submissions": {"type": "integer"},
+                    "current": {"type": "integer"},
+                    "contributes_to_aggregate": {"type": "integer"}
+                  },
+                  "required": ["submissions", "current", "contributes_to_aggregate"]
+                },
+                "unknown": {
+                  "type": "object",
+                  "description": "Submissions with no usable classification_type (missing, blank, or unrecognized element); see assertion_flags. Never selected as germline.",
+                  "properties": {
+                    "submissions": {"type": "integer"},
+                    "current": {"type": "integer"},
+                    "contributes_to_aggregate": {"type": "integer"}
+                  },
+                  "required": ["submissions", "current", "contributes_to_aggregate"]
+                }
+              },
+              "required": ["germline", "somatic_clinical_impact", "oncogenicity", "unknown"]
+            },
+            "deleted_submissions": {
+              "type": "array",
+              "description": "SCVs ClinVar has already removed from the record (DeletedSCVList), each with its deletion date. Listed for traceability only: they are not submissions and are never counted in total_submissions or classification_type_counts.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scv_accession": {"type": ["string", "null"], "description": "Deleted SCV accession with version, e.g. 'SCV001192822.1'."},
+                  "date_deleted": {"type": ["string", "null"]},
+                  "description": {"type": ["string", "null"], "description": "ClinVar's note on why it was deleted ('not specified' when ClinVar gives none)."}
+                }
+              }
             },
             "submissions": {
               "type": "array",
@@ -84,7 +237,7 @@
                       "string",
                       "null"
                     ],
-                    "description": "Which classification axis the value belongs to: 'germline', 'somatic_clinical_impact', or 'oncogenicity'."
+                    "description": "Which classification axis the value belongs to: 'germline', 'somatic_clinical_impact', or 'oncogenicity'. Null when the classification is missing, blank or unrecognized (see assertion_flags); such a submission is counted under classification_type_counts.unknown and never as germline. This field alone types a submission -- origins never does."
                   },
                   "review_status": {
                     "type": [
@@ -277,6 +430,78 @@
                       "null"
                     ],
                     "description": "Number of families reported with the variant, when given."
+                  },
+                  "assertion_type": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Text of the SCV's <Assertion> element: 'variation to disease' or 'variation to included disease'. This is what is being asserted; assertion_method is the guideline used and is a different field. Null when the element is missing."
+                  },
+                  "record_status": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The SCV's <RecordStatus> literal, e.g. 'current', 'replaced', 'removed'. Null when the element is missing -- never assumed to be current."
+                  },
+                  "record_is_current": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ],
+                    "description": "True only when record_status == 'current'; false for any other status; null when record_status is missing."
+                  },
+                  "date_created": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "ClinicalAssertion @DateCreated, when given."
+                  },
+                  "somatic_impact_assertion_type": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "For somatic clinical impact only: SomaticClinicalImpact@ClinicalImpactAssertionType -- 'therapeutic', 'diagnostic' or 'prognostic'. Null for other classification types and when the attribute is missing."
+                  },
+                  "somatic_impact_clinical_significance": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "For somatic clinical impact only: SomaticClinicalImpact@ClinicalImpactClinicalSignificance, e.g. 'supports diagnosis', 'sensitivity/response', 'poor outcome'."
+                  },
+                  "somatic_impact_drugs": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "For therapeutic somatic clinical impact only: SomaticClinicalImpact@DrugForTherapeuticAssertion, as submitted (e.g. 'Dabrafenib;Trametinib')."
+                  },
+                  "origin_categories": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": ["de_novo", "germline", "inherited", "other", "somatic", "unknown"]
+                    },
+                    "description": "Conservative buckets derived from the raw origins list, sorted and unique: germline, somatic, de_novo, inherited (inherited / maternal / paternal / biparental), unknown (unknown / not provided / unspecified), other (any unrecognized literal, which stays visible in origins). de_novo and inherited are deliberately NOT folded into germline."
+                  },
+                  "origin_pattern": {
+                    "type": "string",
+                    "description": "Single summary of origin_categories: the one category when there is exactly one; 'mixed' when several (e.g. germline and somatic observations in one SCV -- surfaced, not unioned); 'not_provided' when no Origin element exists at all (distinct from an explicit 'unknown'). Origin is what the submitter observed; it never types or re-types a classification."
+                  },
+                  "is_de_novo": {
+                    "type": "boolean",
+                    "description": "True when any raw origin is 'de novo'. This is a submitter's observation of a sample, not a PS2/PM6 assertion (no parentage confirmation is carried)."
+                  },
+                  "assertion_flags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Explicit malformations or caveats on this SCV, empty when clean: classification_missing (no Classification element), classification_element_missing (no type element), classification_text_empty (type element present but blank), multiple_classification_elements (more than one type element; legacy fields keep the first match), unrecognized_classification_element:<tag> (a type this adapter does not know; counted under 'unknown'), somatic_impact_assertion_type_missing, record_status_missing, record_status_not_current, clinvar_accession_missing, assertion_type_missing."
                   }
                 }
               }
@@ -291,6 +516,30 @@
                 "type": "string"
               },
               "description": "Present only when something in citation handling was imperfect (non-PubMed citation ids skipped, title fetch failures, unresolved titles). Citations never replace or drop the variant/submission details."
+            },
+            "snapshot": {
+              "type": "object",
+              "description": "Version and snapshot identity of what was returned: what was requested, what ClinVar served, whether the version was pinned, ClinVar's own dates, the fetch clock and a hash of the raw response bytes. Cite vcv_accession_versioned (or vcv_accession + vcv_version) plus content_sha256 to name this snapshot.",
+              "properties": {
+                "vcv_accession": {"type": ["string", "null"], "description": "VCV accession served, without version."},
+                "vcv_version": {"type": ["string", "null"], "description": "@Version served."},
+                "vcv_accession_versioned": {"type": ["string", "null"], "description": "vcv_accession + '.' + vcv_version; null when no version is available."},
+                "requested_id": {"type": ["string", "null"], "description": "The normalized id actually sent to NCBI (versioned when the caller gave a version)."},
+                "requested_version": {"type": ["string", "null"], "description": "Version the caller pinned; null for an unversioned (latest) request."},
+                "version_verified": {"type": ["boolean", "null"], "description": "True when a versioned request was served exactly that Version (a mismatch is a hard error and never reaches this payload); null when the request was unversioned, i.e. the latest record was served and no version was checked."},
+                "record_type": {"type": ["string", "null"]},
+                "record_status": {"type": ["string", "null"]},
+                "date_created": {"type": ["string", "null"]},
+                "date_last_updated": {"type": ["string", "null"]},
+                "most_recent_submission": {"type": ["string", "null"]},
+                "retrieved_at": {"type": ["string", "null"], "description": "UTC ISO timestamp of this fetch (second precision). A ToolUniverse clock value, not a ClinVar date; it differs between identical calls."},
+                "content_sha256": {"type": ["string", "null"], "description": "SHA-256 hex digest of the raw efetch response bytes; null when no raw bytes were available to the parser."}
+              }
+            },
+            "independent_acmg_evidence": {
+              "type": "boolean",
+              "const": false,
+              "description": "Always false. Submissions are external submitters' assertions about the variant (ClinVar does not calculate them); they are not ACMG/AMP criterion evidence and must not be mapped to PS/PM/PP/BS/BP codes or scored. contributes_to_aggregate_classification is ClinVar's own aggregation flag, not an evidence weight."
             }
           },
           "required": [
