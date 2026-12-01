@@ -1,0 +1,187 @@
+{
+ "@context": "https://cspec.genome.network/cspec/api/context/SequenceVariantInterpretation",
+ "data": [
+  {
+   "@id": "https://cspec.genome.network/cspec/api/SequenceVariantInterpretation/id/GN003",
+   "affiliation": {
+    "@id": "https://cspec.genome.network/cspec/api/Organization/id/50012",
+    "@type": "Organization",
+    "label": "PTEN Variant Curation Expert Panel",
+    "url": "http://clinicalgenome.org/affiliation/50012"
+   },
+   "ruleSets": [
+    {
+     "@id": "https://cspec.genome.network/cspec/api/RuleSet/id/135640513",
+     "@type": "RuleSet",
+     "genes": [
+      {
+       "@id": "https://www.genenames.org/tools/search/#!/?query=PTEN",
+       "@type": "Gene",
+       "diseases": [
+        {
+         "@id": "http://purl.obolibrary.org/obo/MONDO_0017623",
+         "@type": "Disease",
+         "label": "MONDO:0017623",
+         "modeOfInheritance": [
+          {
+           "@id": "https://hpo.jax.org/app/browse/term/HP:0000006",
+           "@label": "Autosomal dominant inheritance",
+           "@type": "Mode of inheritance"
+          }
+         ]
+        }
+       ],
+       "label": "PTEN"
+      }
+     ]
+    }
+   ],
+   "status": "Released",
+   "url": "https://cspec.genome.network/cspec/ui/svi/doc/GN003",
+   "version": "3.2"
+  },
+  {
+   "@id": "https://cspec.genome.network/cspec/api/SequenceVariantInterpretation/id/GN014",
+   "affiliation": {
+    "@id": "https://cspec.genome.network/cspec/api/Organization/id/50027",
+    "@type": "Organization",
+    "label": "Mitochondrial Diseases Variant Curation Expert Panel",
+    "url": "http://clinicalgenome.org/affiliation/50027"
+   },
+   "ruleSets": [
+    {
+     "@id": "https://cspec.genome.network/cspec/api/RuleSet/id/135641173",
+     "@type": "RuleSet",
+     "genes": [
+      {
+       "@id": "https://www.genenames.org/tools/search/#!/?query=SLC19A3",
+       "@type": "Gene",
+       "diseases": [
+        {
+         "@id": "http://purl.obolibrary.org/obo/MONDO_0011841",
+         "@type": "Disease",
+         "label": "MONDO:0011841"
+        }
+       ],
+       "label": "SLC19A3"
+      }
+     ]
+    },
+    {
+     "@id": "https://cspec.genome.network/cspec/api/RuleSet/id/135641176",
+     "@type": "RuleSet",
+     "genes": [
+      {
+       "@id": "https://www.genenames.org/tools/search/#!/?query=ETHE1",
+       "@type": "Gene",
+       "diseases": [
+        {
+         "@id": "http://purl.obolibrary.org/obo/MONDO_0011229",
+         "@type": "Disease",
+         "label": "MONDO:0011229"
+        }
+       ],
+       "label": "ETHE1"
+      }
+     ]
+    },
+    {
+     "@id": "https://cspec.genome.network/cspec/api/RuleSet/id/135641175",
+     "@type": "RuleSet",
+     "genes": [
+      {
+       "@id": "https://www.genenames.org/tools/search/#!/?query=POLG",
+       "@type": "Gene",
+       "diseases": [
+        {
+         "@id": "http://purl.obolibrary.org/obo/MONDO_0044970",
+         "@type": "Disease",
+         "label": "MONDO:0044970"
+        }
+       ],
+       "label": "POLG"
+      }
+     ]
+    },
+    {
+     "@id": "https://cspec.genome.network/cspec/api/RuleSet/id/135641174",
+     "@type": "RuleSet",
+     "genes": [
+      {
+       "@id": "https://www.genenames.org/tools/search/#!/?query=PDHA1",
+       "@type": "Gene",
+       "diseases": [
+        {
+         "@id": "http://purl.obolibrary.org/obo/MONDO_0019169",
+         "@type": "Disease",
+         "label": "MONDO:0019169"
+        }
+       ],
+       "label": "PDHA1"
+      }
+     ]
+    }
+   ],
+   "status": "Released",
+   "url": "https://cspec.genome.network/cspec/ui/svi/doc/GN014",
+   "version": "1.0"
+  },
+  {
+   "@id": "https://cspec.genome.network/cspec/api/SequenceVariantInterpretation/id/GN015",
+   "affiliation": {
+    "@id": "https://cspec.genome.network/cspec/api/Organization/id/50027",
+    "@type": "Organization",
+    "label": "Mitochondrial Diseases Variant Curation Expert Panel",
+    "url": "http://clinicalgenome.org/affiliation/50027"
+   },
+   "ruleSets": [
+    {
+     "@id": "https://cspec.genome.network/cspec/api/RuleSet/id/135641398",
+     "@type": "RuleSet"
+    }
+   ],
+   "status": "Released",
+   "url": "https://cspec.genome.network/cspec/ui/svi/doc/GN015",
+   "version": "1.0"
+  },
+  {
+   "@id": "https://cspec.genome.network/cspec/api/SequenceVariantInterpretation/id/GN019",
+   "affiliation": {
+    "@id": "https://cspec.genome.network/cspec/api/Organization/id/50053",
+    "@type": "Organization",
+    "label": "Glaucoma Variant Curation Expert Panel",
+    "url": "https://clinicalgenome.org/affiliation/50053"
+   },
+   "ruleSets": [
+    {
+     "@id": "https://cspec.genome.network/cspec/api/RuleSet/id/635003681",
+     "@type": "RuleSet",
+     "genes": [
+      {
+       "@id": "https://www.genenames.org/tools/search/#!/?query=MYOC",
+       "@type": "Gene",
+       "diseases": [
+        {
+         "@id": "http://purl.obolibrary.org/obo/MONDO_0005338",
+         "@type": "Disease",
+         "label": "MONDO:0005338",
+         "modeOfInheritance": [
+          {
+           "@id": "https://hpo.jax.org/app/browse/term/HP:0000006",
+           "@label": "Autosomal dominant inheritance",
+           "@type": "Mode of inheritance"
+          }
+         ]
+        }
+       ],
+       "label": "MYOC"
+      }
+     ]
+    }
+   ],
+   "status": "Released",
+   "url": "https://cspec.genome.network/cspec/ui/svi/doc/GN019",
+   "version": "2.1"
+  }
+ ]
+}

@@ -1,0 +1,2493 @@
+{
+  "data": {
+    "entContent": {
+      "approvedOn": "2020-04-30T05:00:00.000Z",
+      "description": "This document contains one of the two sets of ACMG/AMP specifications from the ClinGen Mitochondrial Disease Nuclear and Mitochondrial Variant Curation Expert Panel",
+      "doi": {
+        "authors": [
+          {
+            "affiliations": [
+              {
+                "name": "National Institutes of Health (NIH)"
+              }
+            ],
+            "person_or_org": {
+              "name": "The Clinical Genome Resource (ClinGen)",
+              "type": "organizational"
+            },
+            "role": {
+              "id": "rightsholder"
+            }
+          },
+          {
+            "affiliations": [
+              {
+                "name": "The Clinical Genome Resource (ClinGen)"
+              }
+            ],
+            "person_or_org": {
+              "name": "Mitochondrial Diseases Variant Curation Expert Panel",
+              "type": "organizational"
+            },
+            "role": {
+              "id": "researchgroup"
+            }
+          }
+        ],
+        "conceptDoi": "10.5281/zenodo.21421543",
+        "docDoi": "10.5281/zenodo.21421544",
+        "keywords": [
+          {
+            "subject": "human"
+          },
+          {
+            "subject": "biology"
+          },
+          {
+            "subject": "genomics"
+          },
+          {
+            "subject": "variant"
+          },
+          {
+            "subject": "variant classification"
+          },
+          {
+            "subject": "clingen"
+          },
+          {
+            "subject": "disease"
+          },
+          {
+            "subject": "standards"
+          }
+        ]
+      },
+      "namespace": "GN015",
+      "shortTitle": "Mitochondrial Disease Nuclear and Mitochondrial Variant Interpretation Guidelines mtDNA",
+      "specificationSource": "https://www.clinicalgenome.org/affiliation/50027/docs/assertion-criteria",
+      "states": [
+        {
+          "current": true,
+          "event": {
+            "name": "cspec-released",
+            "prevState": "Approved For Release",
+            "timeStamp": "2020-04-30T05:00:00.000Z"
+          },
+          "name": "Released"
+        }
+      ],
+      "tagNameSpaces": [
+        "015"
+      ],
+      "title": "ClinGen Mitochondrial Disease Nuclear and Mitochondrial Expert Panel Specifications to the ACMG/AMP Variant Interpretation Guidelines Version 1.0",
+      "version": "1.0"
+    },
+    "entId": "GN015",
+    "entType": "SequenceVariantInterpretation",
+    "ld": {
+      "Assertion": [
+        {
+          "entContent": {
+            "curationActivity": "Variant Pathogenicity",
+            "label": "Likely Pathogenic",
+            "sepioId": "LN:LA26332-9"
+          },
+          "entType": "Assertion",
+          "ldhId": "135642237",
+          "ldhIri": "https://cspec.genome.network/cspec/Assertion/id/135642237",
+          "modified": null,
+          "rev": "_inf5Alm--B"
+        },
+        {
+          "entContent": {
+            "curationActivity": "Variant Pathogenicity",
+            "label": "Pathogenic",
+            "sepioId": "LN:LA6668-3"
+          },
+          "entType": "Assertion",
+          "ldhId": "135642233",
+          "ldhIri": "https://cspec.genome.network/cspec/Assertion/id/135642233",
+          "modified": null,
+          "rev": "_inf5Alm--_"
+        },
+        {
+          "entContent": {
+            "curationActivity": "Variant Pathogenicity",
+            "label": "Likely Benign",
+            "sepioId": "LN:LA26334-5"
+          },
+          "entType": "Assertion",
+          "ldhId": "135642232",
+          "ldhIri": "https://cspec.genome.network/cspec/Assertion/id/135642232",
+          "modified": null,
+          "rev": "_inf5Ale---"
+        },
+        {
+          "entContent": {
+            "curationActivity": "Variant Pathogenicity",
+            "label": "Benign",
+            "sepioId": "LN:LA6675-8"
+          },
+          "entType": "Assertion",
+          "ldhId": "135642236",
+          "ldhIri": "https://cspec.genome.network/cspec/Assertion/id/135642236",
+          "modified": null,
+          "rev": "_inf5Alm--A"
+        },
+        {
+          "entContent": {
+            "curationActivity": "Variant Pathogenicity",
+            "label": "Uncertain Significance - Insufficient Evidence",
+            "sepioId": "LN:LA26333-7"
+          },
+          "entType": "Assertion",
+          "ldhId": "135642235",
+          "ldhIri": "https://cspec.genome.network/cspec/Assertion/id/135642235",
+          "modified": null,
+          "rev": "_inf5Ale--_"
+        },
+        {
+          "entContent": {
+            "curationActivity": "Variant Pathogenicity",
+            "label": "Uncertain Significance",
+            "sepioId": "LN:LA26333-7"
+          },
+          "entType": "Assertion",
+          "ldhId": "135642234",
+          "ldhIri": "https://cspec.genome.network/cspec/Assertion/id/135642234",
+          "modified": null,
+          "rev": "_inf5Ale--A"
+        },
+        {
+          "entContent": {
+            "curationActivity": "Variant Pathogenicity",
+            "label": "Uncertain Significance - Conflicting Evidence",
+            "sepioId": "LN:LA26333-7"
+          },
+          "entType": "Assertion",
+          "ldhId": "135642231",
+          "ldhIri": "https://cspec.genome.network/cspec/Assertion/id/135642231",
+          "modified": null,
+          "rev": "_inf5Ale--_"
+        }
+      ],
+      "CriteriaCode": [
+        {
+          "entContent": {
+            "_uniqueProp": "015_PM2_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Moderate",
+            "evidenceCategory": "Population Data",
+            "geneType": "mitochondrial",
+            "label": "PM2",
+            "ns": "015",
+            "originalACMGSummary": "Absent from controls (or at extremely low frequency if recessive) in Exome Sequencing Project, 1000 Genomes or Exome Aggregation Consortium.\nCaveat: Population data for indels may be poorly called by next generation sequencing.",
+            "sepioID": "SEPIO-CG:99028",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0231",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0044",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0013",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0011",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0030",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "Frequency <0.00002 (0.002%, 1/50,000) from controls",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638274",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638274",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apu--W"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BP7_mitochondrial",
+            "additionalComments": "Mitochondrial genes do not undergo splicing. Conservation is included in predictor algorithms used in PP3 and BP4, so conservation will be incorporated in this criterion.",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Supporting",
+            "evidenceCategory": "Computational And Predictive Data",
+            "geneClass": [
+              "mRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "BP7",
+            "ns": "015",
+            "originalACMGSummary": "A synonymous variant for which splicing prediction algorithms predict no impact to the splice consensus sequence nor the creation of a new splice site AND the nucleotide is not highly conserved.",
+            "sepioID": "SEPIO-CG:99049",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0221",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000325",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0219",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0065",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0220",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000699",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0079",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "A synonymous (silent) variant.",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638271",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638271",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Ap2--e"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PS2_mitochondrial",
+            "additionalComments": "Older sequencing techniques such as Sanger sequencing cannot reliably detect heteroplasmy levels below 30-50%. Current NGS techniques can typically detect heteroplasmy levels as low as 1.5%. It is recommended to test several tissues in the mother to fully assess for the presence and level of the mtDNA variant in question. Utilize ClinGen SVI recommendation for applying these criteria (https://clinicalgenome.org/site/assets/files/3461/ svi_proposal_for_de_novo_criteria_v1_0.pdf), the mitochondrial genome would best fit with Table 1 “phenotypic consistency” category of “phenotype consistent with gene but not highly specific.”",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Strong",
+            "evidenceCategory": "De novo Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "PS2",
+            "ns": "015",
+            "originalACMGSummary": "De novo (both maternity and paternity confirmed) in a patient with the disease and no family history.\nNote: Confirmation of paternity only is insufficient. Egg donation, surrogate motherhood, errors in embryo transfer, etc. can contribute to non-maternity.",
+            "sepioID": "SEPIO-CG:99024",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0241",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0016",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "De novo (maternity confirmed or identical full mtDNA sequence) in a patient with the disease and no family history; with weighting per ClinGen SVI guidance",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0051",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "De novo (maternity confirmed or identical full mtDNA sequence) in a patient with the disease and no family history; with weighting per ClinGen SVI guidance",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "004",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "De novo (maternity confirmed or identical full mtDNA sequence) in a patient with the disease and no family history; with weighting per ClinGen SVI guidance",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0043",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "De novo (maternity confirmed or identical full mtDNA sequence) in a patient with the disease and no family history; with weighting per ClinGen SVI guidance",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638260",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638260",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apy--e"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PM5_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Moderate",
+            "evidenceCategory": "Computational And Predictive Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "PM5",
+            "ns": "015",
+            "originalACMGSummary": "Novel missense change at an amino acid residue where a different missense change determined to be pathogenic has been seen before.\nExample: Arg156His is pathogenic; now you observe Arg156Cys.\nCaveat: Beware of changes that impact splicing rather than at the amino acid/protein level.",
+            "sepioID": "SEPIO-CG:99031",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0234",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0047",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0056",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "008",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "Applied per original ACMG/AMP guidelines (protein-coding genes)",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0048",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "Same nucleotide position as previously established pathogenic variant in a rRNA/tRNA",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638254",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638254",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apu--V"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BS3_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Strong",
+            "evidenceCategory": "Functional Data",
+            "geneType": "mitochondrial",
+            "label": "BS3",
+            "ns": "015",
+            "originalACMGSummary": "Well-established in vitro or in vivo functional studies show no damaging effect on protein function or splicing.",
+            "sepioID": "SEPIO-CG:99041",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0226",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000325",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0225",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0072",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0100",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0001327",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0085",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "No evidence of functional effect in cybrid studies or single fiber analysis is present (no statistically significant difference from control; mean values of <2 SD from control mean, or 50% enzyme activity compared to controls).",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638253",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638253",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apm--C"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PM3_mitochondrial",
+            "additionalComments": "mtDNA variants are maternally inherited and not inherited in an autosomal recessive manner.",
+            "applicability": "Not Applicable for this VCEP",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Moderate",
+            "evidenceCategory": "Allelic Data",
+            "geneType": "mitochondrial",
+            "label": "PM3",
+            "ns": "015",
+            "originalACMGSummary": "For recessive disorders, detected in trans with a pathogenic variant\nNote: This requires testing of parents (or offspring) to determine phase.",
+            "sepioID": "SEPIO-CG:99029",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0232",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0038",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0058",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "007",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0027",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638250",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638250",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apy--d"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BP6_mitochondrial",
+            "additionalComments": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+            "applicability": "Not Applicable for this VCEP",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Supporting",
+            "evidenceCategory": "Other Database",
+            "gene": [],
+            "instructionsToUse": "",
+            "label": "BP6",
+            "ns": "015",
+            "originalACMGSummary": "Reputable source recently reports variant as benign, but the evidence is not available to the laboratory to perform an independent evaluation.",
+            "references": [
+              {
+                "id": "29543229",
+                "source": "PubMed",
+                "url": "https://pubmed.ncbi.nlm.nih.gov/29543229"
+              }
+            ],
+            "sepioID": "SEPIO-CG:99048",
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "instructionsToUse": "",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000325",
+                "text": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "instructionsToUse": "",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "instructionsToUse": "",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "instructionsToUse": "",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "instructionsToUse": "",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000326",
+                "text": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "638433255",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/638433255",
+          "modified": "2022-01-19T20:31:33.145Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apm--g"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PP3_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Supporting",
+            "evidenceCategory": "Computational And Predictive Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "PP3",
+            "ns": "015",
+            "originalACMGSummary": "Multiple lines of computational evidence support a deleterious effect on the gene or gene product (conservation, evolutionary, splicing impact, etc.).\nCaveat: As many in silico algorithms use the same or very similar input for their predictions, each algorithm should not be counted as an independent criterion. PP3 can be used only once in any evaluation of a variant.",
+            "sepioID": "SEPIO-CG:99035",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0238",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0024",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0019",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0025",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0062",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "Multiple lines of computational evidence support a deleterious effect on the gene or gene product (conservation, evolutionary, etc)",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638270",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638270",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apy--b"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BP5_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Supporting",
+            "evidenceCategory": "Other Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "BP5",
+            "ns": "015",
+            "originalACMGSummary": "Variant found in a case with an alternate molecular basis for disease.",
+            "sepioID": "SEPIO-CG:99047",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0218",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000325",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0216",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0073",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0217",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000699",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0078",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "Mitochondrial DNA variant found in a case with a nuclear DNA-related disease",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638267",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638267",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apy--a"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PVS1_mitochondrial",
+            "additionalComments": "Nonsense mediated decay is not known to occur for mtDNA, however ClinGen SVI PVS1 guidelines (Abou Tayoun et al., 2018) will be utilized when applicable (see figure).",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Very Strong",
+            "evidenceCategory": "Computational And Predictive Data",
+            "geneClass": [
+              "mRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "PVS1",
+            "ns": "015",
+            "originalACMGSummary": "Null variant (nonsense, frameshift, canonical +/−1 or 2 splice sites, initiation codon, single or multi-exon deletion) in a gene where loss of function (LOF) is a known mechanism of disease.\nCaveats:\n * Beware of genes where LOF is not a known disease mechanism (e.g. GFAP, MYH7).\n * Use caution interpreting LOF variants at the extreme 3’ end of a gene.\n * Use caution with splice variants that are predicted to lead to exon skipping but leave the remainder of the protein intact.\n * Use caution in the presence of multiple transcripts.",
+            "sepioID": "SEPIO-CG:99022",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0245",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0017",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "Large heteroplasmic mtDNA deletions, where at least one gene is completely deleted",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0020",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "Assessment of small deletions, nonsense, and frameshift variants in protein-coding genes should follow established guidelines (Abou Tayoun et al., 2018)",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0026",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "Assessment of small deletions, nonsense, and frameshift variants in protein-coding genes should follow established guidelines (Abou Tayoun et al., 2018)",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "001",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "Assessment of small deletions, nonsense, and frameshift variants in protein-coding genes should follow established guidelines (Abou Tayoun et al., 2018)",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638266",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638266",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apq--B"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PS4_mitochondrial",
+            "additionalComments": "Individuals are defined as affected if they:\n* meet diagnostic criteria for one of the classic mitochondrial disease clinical syndromes (MELAS, MERRF, MIDD, NARP, Pearson, KSS, CPEO, CPEO plus, Leigh, Alpers, LHON, primary lactic acidosis).\n OR \n* have 1 “red flag” feature with 2 or more nonspecific features (see tables in Haas et al., 2007)\n OR \n* have 3 or more nonspecific features with lab abnormalities (see table in Haas et al., 2008).",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Strong",
+            "evidenceCategory": "Population Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "PS4",
+            "ns": "015",
+            "originalACMGSummary": "The prevalence of the variant in affected individuals is significantly increased compared to the prevalence in controls.\nNote 1: Relative risk (RR) or odds ratio (OR), as obtained from case-control studies, is >5.0 and the confidence interval around the estimate of RR or OR does not include 1.0. See manuscript for detailed guidance.\nNote 2: In instances of very rare variants where case-control studies may not reach statistical significance, the prior observation of the variant in multiple unrelated patients with the same phenotype, and its absence in controls, may be used as moderate level of evidence.",
+            "sepioID": "SEPIO-CG:99026",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0243",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0029",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0053",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "Variant present in ≥16 unrelated probands",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0057",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "Variant present in ≥4 unrelated probands",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0032",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "Variant present in 2 unrelated probands in different top-level haplogroups",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638265",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638265",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Ap2--d"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BP4_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Supporting",
+            "evidenceCategory": "Computational And Predictive Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "BP4",
+            "ns": "015",
+            "originalACMGSummary": "Multiple lines of computational evidence suggest no impact on gene or gene product (conservation, evolutionary, splicing impact, etc)\nCaveat: As many in silico algorithms use the same or very similar input for their predictions, each algorithm cannot be counted as an independent criterion. BP4 can be used only once in any evaluation of a variant.",
+            "sepioID": "SEPIO-CG:99046",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0215",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000325",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0213",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0066",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0214",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000699",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0080",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "Multiple lines of computational evidence suggest no impact on gene or gene product (conservation, evolutionary, etc)",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638263",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638263",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apa--M"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BP2_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Supporting",
+            "evidenceCategory": "Allelic Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "BP2",
+            "ns": "015",
+            "originalACMGSummary": "Observed in trans with a pathogenic variant for a fully penetrant dominant gene/disorder or observed in cis with a pathogenic variant in any inheritance pattern.",
+            "sepioID": "SEPIO-CG:99044",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0209",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000325",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0207",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0068",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0208",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000699",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0084",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "Other mtDNA variant is observed in individual’s mtDNA that has previously been confirmed to be pathogenic",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638259",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638259",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apy--Z"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PS1_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Strong",
+            "evidenceCategory": "Computational And Predictive Data",
+            "geneClass": [
+              "mRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "PS1",
+            "ns": "015",
+            "originalACMGSummary": "Same amino acid change as a previously established pathogenic variant regardless of nucleotide change.\nExample: Val->Leu caused by either G>C or G>T in the same codon.\nCaveat: Beware of changes that impact splicing rather than at the amino acid/protein level.",
+            "sepioID": "SEPIO-CG:99023",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0240",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0021",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0050",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "Applied per original ACMG/AMP guidelines",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0046",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0036",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638258",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638258",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apm--F"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BP1_mitochondrial",
+            "additionalComments": "Most variants in protein-coding mtDNA genes are not truncating, but rather missense variants. Even if truncating variants were more common, this would not preclude missense variants from also causing a loss of protein function.",
+            "applicability": "Not Applicable for this VCEP",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Supporting",
+            "evidenceCategory": "Computational And Predictive Data",
+            "geneType": "mitochondrial",
+            "label": "BP1",
+            "ns": "015",
+            "originalACMGSummary": "Missense variant in a gene for which primarily truncating variants are known to cause disease.",
+            "sepioID": "SEPIO-CG:99043",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0206",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000325",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0204",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0075",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0205",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000699",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0082",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638255",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638255",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Ap2--D"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BS2_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Strong",
+            "evidenceCategory": "Population Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "BS2",
+            "ns": "015",
+            "originalACMGSummary": "Observed in a healthy adult individual for a recessive (homozygous), dominant (heterozygous), or X-linked (hemizygous) disorder, with full penetrance expected at an early age.",
+            "sepioID": "SEPIO-CG:99040",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0091",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000357",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0224",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0069",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "Observed at a higher heteroplasmy in a healthy adult individual, especially in healthy maternal family members, than in same tissue tested in an affected individual",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0098",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000699",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0076",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "Observed at a higher heteroplasmy in a healthy adult individual, especially in healthy maternal family members, than in different tissue(s) tested in an affected individual",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638251",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638251",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apu--Q"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BS1_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Strong",
+            "evidenceCategory": "Population Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "BS1",
+            "ns": "015",
+            "originalACMGSummary": "Allele frequency is greater than expected for disorder.",
+            "sepioID": "SEPIO-CG:99039",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0090",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000325",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0222",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0070",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "Allele frequency 0.005 - 0.0099 (0.5% - 0.99%)",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0223",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000699",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0086",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638249",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638249",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apu--U"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PP5_mitochondrial",
+            "additionalComments": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+            "applicability": "Not Applicable for this VCEP",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Supporting",
+            "evidenceCategory": "Other Database",
+            "gene": [],
+            "instructionsToUse": "",
+            "label": "PP5",
+            "ns": "015",
+            "originalACMGSummary": "Reputable source recently reports variant as pathogenic, but the evidence is not available to the laboratory to perform an independent evaluation.",
+            "references": [
+              {
+                "id": "29543229",
+                "source": "PubMed",
+                "url": "https://pubmed.ncbi.nlm.nih.gov/29543229"
+              }
+            ],
+            "sepioID": "SEPIO-CG:99049",
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "instructionsToUse": "",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "instructionsToUse": "",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "instructionsToUse": "",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "instructionsToUse": "",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "instructionsToUse": "",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "This criterion is not for use as recommended by the ClinGen Sequence Variant Interpretation VCEP Review Committee.",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "638433256",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/638433256",
+          "modified": "2022-01-19T20:31:33.145Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apy--X"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PP4_mitochondrial",
+            "additionalComments": "Other causes of ETC enzyme deficiency must be excluded, to the best of current ability, by comprehensive mtDNA and nDNA sequencing. Nuclear DNA genes including ETC complex subunits, assembly factors, and translation components should be thoroughly evaluated with no pathogenic or likely pathogenic variants (present in trans if autosomal recessive inheritance) that could be causative detected. See Supplemental file for list of genes.",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Supporting",
+            "evidenceCategory": "Other Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "PP4",
+            "ns": "015",
+            "originalACMGSummary": "Patient’s phenotype or family history is highly specific for a disease with a single genetic etiology.",
+            "sepioID": "SEPIO-CG:99036",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0239",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "002",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "005",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0018",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0063",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "Decreased ETC enzyme activity (<20%) performed in a CLIA-approved (or equivalently-certified) laboratory in muscle, liver, and/or fibroblasts (for fibroblasts, must be seen in multiple unrelated probands and/or assayed in different individuals).",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638272",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638272",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Ape--k"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BA1_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Stand Alone",
+            "evidenceCategory": "Population Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "BA1",
+            "ns": "015",
+            "originalACMGSummary": "Allele frequency is above 5% in Exome Sequencing Project, 1000 Genomes or Exome Aggregation Consortium.",
+            "sepioID": "SEPIO-CG:99038",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0087",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000325",
+                "text": "Top-level haplogroup defining variants in individuals that are members of that same top-level haplogroup OR Allele frequency > 0.01 (1%)",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0201",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0202",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0203",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000699",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0089",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638268",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638268",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apa--N"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PP1_mitochondrial",
+            "additionalComments": "Variant must not only segregate in maternal family members, but the level of heteroplasmy must also segregate with disease manifestations, where those individuals with more mild symptoms or appearing to be healthy have lower to undetectable levels of the variant and those more severely affected individuals and/or tissues have higher levels of the variant.\nThis criterion cannot be applied when a variant is present at homoplasmy in multiple family members.",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Supporting",
+            "evidenceCategory": "Segregation Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "PP1",
+            "ns": "015",
+            "originalACMGSummary": "Co-segregation with disease in multiple affected family members in a gene definitively known to cause the disease.\nNote: May be used as stronger evidence with increasing segregation data.",
+            "sepioID": "SEPIO-CG:99033",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0236",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0042",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0023",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0040",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "Co-segregation with disease in 5+ maternal family members and level of heteroplasmy segregating with disease manifestations",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0060",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "Co-segregation with disease in 2-4 maternal family members and level of heteroplasmy segregating with disease manifestations",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638264",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638264",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Ap2--c"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BP3_mitochondrial",
+            "additionalComments": "There are a few locations in the mtDNA genome where indels within a repetitive region are observed outside of two common locations: one is in the hypervariable region 1 (around position 16,189) and the other in hypervariable region 2 (around position 310). These indels are well-known benign findings.",
+            "applicability": "Not Applicable for this VCEP",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Supporting",
+            "evidenceCategory": "Computational And Predictive Data",
+            "geneType": "mitochondrial",
+            "label": "BP3",
+            "ns": "015",
+            "originalACMGSummary": "In frame-deletions/insertions in a repetitive region without a known function.",
+            "sepioID": "SEPIO-CG:99045",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0212",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000325",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0210",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0074",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0211",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000699",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0081",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638261",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638261",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Ape--j"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_BS4_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Benign",
+            "defaultStrength": "Benign Strong",
+            "evidenceCategory": "Segregation Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "BS4",
+            "ns": "015",
+            "originalACMGSummary": "Lack of segregation in affected members of a family.\nCaveat: The presence of phenocopies for common phenotypes (i.e. cancer, epilepsy) can mimic lack of segregation among affected individuals. Also, families may have more than one pathogenic variant contributing to an autosomal dominant disorder, further confounding an apparent lack of segregation.",
+            "sepioID": "SEPIO-CG:99042",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0229",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "SEPIO:0000325",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0227",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0071",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000328",
+                "text": "Lack of segregation in affected members of a family and/or segregation of disease in paternal family members",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0228",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000699",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0077",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000327",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638256",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638256",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apm--D"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PM1_mitochondrial",
+            "additionalComments": "",
+            "applicability": "Not Applicable for this VCEP",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Moderate",
+            "evidenceCategory": "Functional Data",
+            "geneType": "mitochondrial",
+            "label": "PM1",
+            "ns": "015",
+            "originalACMGSummary": "Located in a mutational hot spot and/or critical and well-established functional domain (e.g. active site of an enzyme) without benign variation.",
+            "sepioID": "SEPIO-CG:99027",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0230",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0015",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0028",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "006",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0054",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638273",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638273",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apy--f"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PP2_mitochondrial",
+            "additionalComments": "mtDNA exhibits lack of recombination and a relatively high mutation rate (due to lack of histones or other protective structures) that allows for mtDNA variants to accumulate over time.",
+            "applicability": "Not Applicable for this VCEP",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Supporting",
+            "evidenceCategory": "Functional Data",
+            "geneType": "mitochondrial",
+            "label": "PP2",
+            "ns": "015",
+            "originalACMGSummary": "Missense variant in a gene that has a low rate of benign missense variation and where missense variants are a common mechanism of disease.",
+            "sepioID": "SEPIO-CG:99034",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0237",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0049",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0033",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0034",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0061",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638269",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638269",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apq--C"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PS3_mitochondrial",
+            "additionalComments": "The following criteria should be met to apply:\n* a biochemical deficiency must be observed in patient cell line with mtDNA variant in question.\n* whether the biochemical deficiency is transferred to mutant cybrids (in the case of enzymatic deficiency, <20% activity of control or a decrease in activity that is >2 standard deviations from control mean.\n* whether cybrid cells carry high mutant load (minimal 60%).\n * if studies have been reproduced and are consistent.",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Strong",
+            "evidenceCategory": "Functional Data",
+            "geneType": "mitochondrial",
+            "label": "PS3",
+            "ns": "015",
+            "originalACMGSummary": "Well-established in vitro or in vivo functional studies supportive of a damaging effect on the gene or gene product.\nNote: Functional studies that have been validated and shown to be reproducible and robust in a clinical diagnostic laboratory setting are considered the most well-established.",
+            "sepioID": "SEPIO-CG:99025",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0242",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0031",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0052",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0039",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0045",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "Functional validation is present in cybrid studies or single fiber analysis",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638262",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638262",
+          "modified": "2022-01-19T20:33:35.120Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apq--A"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PM6_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Moderate",
+            "evidenceCategory": "De novo Data",
+            "geneClass": [
+              "mRNA",
+              "tRNA",
+              "rRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "PM6",
+            "ns": "015",
+            "originalACMGSummary": "Assumed de novo, but without confirmation of paternity and maternity.",
+            "sepioID": "SEPIO-CG:99032",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0235",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0014",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "Assumed de novo, but without confirmation of maternity (maternal testing done by targeted variant analysis and/or targeted gene sequencing)",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0037",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "Assumed de novo, but without confirmation of maternity (maternal testing done by targeted variant analysis and/or targeted gene sequencing)",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "0010",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "Assumed de novo, but without confirmation of maternity (maternal testing done by targeted variant analysis and/or targeted gene sequencing)",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable as originally described",
+                "id": "0022",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "Assumed de novo, but without confirmation of maternity (maternal testing done by targeted variant analysis and/or targeted gene sequencing)",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638257",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638257",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apm--E"
+        },
+        {
+          "entContent": {
+            "_uniqueProp": "015_PM4_mitochondrial",
+            "additionalComments": "",
+            "baseStrength": "Pathogenic",
+            "defaultStrength": "Pathogenic Moderate",
+            "evidenceCategory": "Computational And Predictive Data",
+            "geneClass": [
+              "mRNA"
+            ],
+            "geneType": "mitochondrial",
+            "label": "PM4",
+            "ns": "015",
+            "originalACMGSummary": "Protein length changes due to in-frame deletions/insertions in a non-repeat region or stop-loss variants.",
+            "sepioID": "SEPIO-CG:99030",
+            "specificationType": [],
+            "strengthDescriptor": [
+              {
+                "applicability": "Not applicable",
+                "id": "0233",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Stand Alone",
+                "strengthSepioID": "",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0012",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Very Strong",
+                "strengthSepioID": "SEPIO:0000220",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0035",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Strong",
+                "strengthSepioID": "SEPIO:0000330",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Applicable with VCEP specification",
+                "id": "009",
+                "instructionsToUse": "",
+                "status": "approved",
+                "strength": "Moderate",
+                "strengthSepioID": "SEPIO:0000216",
+                "text": "Applied per original ACMG/AMP guidelines",
+                "type": "EvidenceLineStrength"
+              },
+              {
+                "applicability": "Not applicable",
+                "id": "0059",
+                "instructionsToUse": "",
+                "status": "not approved",
+                "strength": "Supporting",
+                "strengthSepioID": "SEPIO:0000329",
+                "text": "",
+                "type": "EvidenceLineStrength"
+              }
+            ]
+          },
+          "entType": "CriteriaCode",
+          "ldhId": "135638252",
+          "ldhIri": "https://cspec.genome.network/cspec/CriteriaCode/id/135638252",
+          "modified": "2021-11-05T21:07:13.444Z",
+          "modifier": "genbadmin",
+          "rev": "_inf5Apm--B"
+        }
+      ],
+      "EvidenceCategory": [
+        {
+          "entContent": {
+            "label": "Functional Data",
+            "sepioId": ""
+          },
+          "entType": "EvidenceCategory",
+          "ldhId": "135642491",
+          "ldhIri": "https://cspec.genome.network/cspec/EvidenceCategory/id/135642491",
+          "modified": null,
+          "rev": "_inf5Asi--B"
+        },
+        {
+          "entContent": {
+            "label": "Computational And Predictive Data",
+            "sepioId": ""
+          },
+          "entType": "EvidenceCategory",
+          "ldhId": "135642487",
+          "ldhIri": "https://cspec.genome.network/cspec/EvidenceCategory/id/135642487",
+          "modified": null,
+          "rev": "_inf5Asi--_"
+        },
+        {
+          "entContent": {
+            "label": "Segregation Data",
+            "sepioId": ""
+          },
+          "entType": "EvidenceCategory",
+          "ldhId": "135642485",
+          "ldhIri": "https://cspec.genome.network/cspec/EvidenceCategory/id/135642485",
+          "modified": null,
+          "rev": "_inf5Asi---"
+        },
+        {
+          "entContent": {
+            "label": "Other Data",
+            "sepioId": ""
+          },
+          "entType": "EvidenceCategory",
+          "ldhId": "135642490",
+          "ldhIri": "https://cspec.genome.network/cspec/EvidenceCategory/id/135642490",
+          "modified": null,
+          "rev": "_inf5Asm--r"
+        },
+        {
+          "entContent": {
+            "label": "Other Database",
+            "sepioId": ""
+          },
+          "entType": "EvidenceCategory",
+          "ldhId": "135642489",
+          "ldhIri": "https://cspec.genome.network/cspec/EvidenceCategory/id/135642489",
+          "modified": null,
+          "rev": "_inf5Asm--o"
+        },
+        {
+          "entContent": {
+            "label": "Allelic Data",
+            "sepioId": ""
+          },
+          "entType": "EvidenceCategory",
+          "ldhId": "135642488",
+          "ldhIri": "https://cspec.genome.network/cspec/EvidenceCategory/id/135642488",
+          "modified": null,
+          "rev": "_inf5Asi--A"
+        },
+        {
+          "entContent": {
+            "label": "Population Data",
+            "sepioId": ""
+          },
+          "entType": "EvidenceCategory",
+          "ldhId": "135642486",
+          "ldhIri": "https://cspec.genome.network/cspec/EvidenceCategory/id/135642486",
+          "modified": null,
+          "rev": "_inf5AsS--_"
+        },
+        {
+          "entContent": {
+            "label": "De novo Data",
+            "sepioId": ""
+          },
+          "entType": "EvidenceCategory",
+          "ldhId": "135642492",
+          "ldhIri": "https://cspec.genome.network/cspec/EvidenceCategory/id/135642492",
+          "modified": null,
+          "rev": "_inf5Asm--t"
+        }
+      ],
+      "RuleSet": [
+        {
+          "entContent": {
+            "_uniqueProp": "015_mitochondrial",
+            "geneType": "mitochondrial",
+            "ns": "015"
+          },
+          "entType": "RuleSet",
+          "ldhId": "135641398",
+          "ldhIri": "https://cspec.genome.network/cspec/RuleSet/id/135641398",
+          "modified": "2023-01-27T21:39:11.248Z",
+          "modifier": "cspecAdministrator",
+          "rev": "_inf5BHW--I"
+        }
+      ]
+    },
+    "ldFor": {
+      "Organization": [
+        {
+          "entContent": {
+            "approval": {
+              "step1": {
+                "approved": true
+              },
+              "step2": {
+                "approved": true
+              },
+              "step3": {
+                "approved": true
+              },
+              "step4": {
+                "approvalDate": "2020-05-08T00:00:00.000Z",
+                "approved": true
+              }
+            },
+            "curationActivity": "Variant Pathogenicity",
+            "fullBaseName": "Mitochondrial Diseases",
+            "shortBaseName": "Mito Disease",
+            "shortTitle": "Mitochondrial Diseases VCEP",
+            "title": "Mitochondrial Diseases Variant Curation Expert Panel",
+            "type": "Variant Curation Expert Panel"
+          },
+          "entId": "50027",
+          "entIri": "http://clinicalgenome.org/affiliation/50027",
+          "entType": "Organization",
+          "ldhId": "135637647",
+          "ldhIri": "https://cspec.genome.network/cspec/Organization/id/135637647",
+          "modified": "2023-04-07T14:55:06.014Z",
+          "modifier": "cspecAdministrator",
+          "rev": "_inf5B-2--A"
+        }
+      ],
+      "SequenceVariantInterpretation": [
+        {
+          "entContent": {
+            "approvedOn": "03-05-2015",
+            "description": "ACMG ISV guidelines 2015",
+            "namespace": "GN001",
+            "notes": "",
+            "references": [
+              {
+                "source": "PubMed",
+                "url": "https://pubmed.ncbi.nlm.nih.gov/25741868"
+              }
+            ],
+            "shortTitle": "ACMG 2015-Guidelines",
+            "specificationSource": "https://www.acmg.net/docs/Standards_Guidelines_for_the_Interpretation_of_Sequence_Variants.pdf",
+            "tagNameSpaces": [
+              "001"
+            ],
+            "title": "Standards and guidelines for the interpretation of sequence variants: a joint consensus recommendation of the American College of Medical Genetics and Genomics and the Association for Molecular Pathology",
+            "version": "1.0.0"
+          },
+          "entId": "GN001",
+          "entType": "SequenceVariantInterpretation",
+          "ldhId": "135637585",
+          "ldhIri": "https://cspec.genome.network/cspec/SequenceVariantInterpretation/id/135637585",
+          "modified": "2022-08-18T15:51:43.074Z",
+          "modifier": "cspecAdministrator",
+          "rev": "_inf5BXe---"
+        }
+      ]
+    },
+    "ldhId": "135637588",
+    "ldhIri": "https://cspec.genome.network/cspec/SequenceVariantInterpretation/id/135637588",
+    "modified": "2026-07-20T17:44:19.954Z",
+    "modifier": "cspecAdministrator",
+    "rev": "_l2Ae7Nu---"
+  },
+  "metadata": {
+    "rendered": {
+      "by": "https://cspec.genome.network/cspec/srvc",
+      "when": "2026-12-01T02:35:56.357Z"
+    }
+  },
+  "status": {
+    "code": 200,
+    "name": "OK"
+  }
+}

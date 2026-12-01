@@ -1,0 +1,6 @@
+# Exact bytes are bound by SHA-256 in manifest.json: no EOL conversion.
+# Pages and the PDF are not reviewable as text diffs; JSON/XML are.
+*.html -text -diff
+*.pdf -text -diff
+*.json -text
+*.xml -text
