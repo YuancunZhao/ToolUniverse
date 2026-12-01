@@ -282,3 +282,69 @@ def test_svi_reference_carries_both_regional_calibrations_and_provenance():
     assert "requires independent evidence for PM1" in " ".join(
         (SPECIALIST / "SKILL.md").read_text().split()
     )
+
+
+def test_skill_has_no_default_gene_or_specification_logic():
+    """PTEN/GN003 is acceptance material only; nothing in the skill defaults to it."""
+    text = (SPECIALIST / "SKILL.md").read_text() + (
+        SPECIALIST / "SVI_REFERENCE.md"
+    ).read_text()
+    flat = text.casefold()
+    for forbidden in ("PTEN", "GN003", "mondo:0017623", "135640513"):
+        assert forbidden.casefold() not in flat, forbidden
+    assert "the specification the resolver selected" in " ".join(text.split())
+    assert "Never carry a specification over from an example" in " ".join(text.split())
+
+
+def test_truncated_tool_results_are_read_from_the_full_result_file():
+    """Compact mode delivers oversized receipts as a preview plus a file handle."""
+    text = " ".join((SPECIALIST / "SKILL.md").read_text().split())
+    for marker in (
+        "`_truncated: true`",
+        "`_full_result_file`",
+        "`_preview`",
+        "is a preview, not the receipt",
+    ):
+        assert marker in text, marker
+    traps = text.split("## Traps", 1)[1].split("## Fixed Pipeline", 1)[0]
+    assert "_full_result_file" in traps  # front-loaded, not buried
+
+
+def test_generic_receipt_needs_the_complete_scene_at_resolve_time():
+    """A gene-only no_applicable_spec receipt cannot bind the calculator."""
+    text = " ".join((SPECIALIST / "SKILL.md").read_text().split())
+    assert "generic ACMG/AMP 2015 + ClinGen SVI" in text
+    assert "even when no specification is expected" in text
+    assert "`cspec_scene_binding_mismatch`" in text
+    assert "`unresolved` and `lookup_failed` are stops" in text
+
+
+def test_clinvar_submissions_are_typed_and_never_acmg_evidence():
+    text = " ".join((SPECIALIST / "SKILL.md").read_text().split())
+    for marker in (
+        "`ClinVar_get_submitted_records`",
+        "`classification_type`",
+        "`contributes_to_aggregate_classification`",
+        "`somatic_clinical_impact`",
+        "`oncogenicity`",
+        "`vcv_version`",
+        "never by sample origin",
+        "someone else's assertion",
+    ):
+        assert marker in text, marker
+    wiring = text.split("## Tool Wiring", 1)[1].split("## Standing Rules", 1)[0]
+    assert "`ClinVar_get_submitted_records`" in wiring
+
+
+def test_gnomad_failures_and_allele_number_are_not_absence_evidence():
+    text = " ".join((SPECIALIST / "SKILL.md").read_text().split())
+    for marker in (
+        "HTTP 429",
+        "is an unknown, never an absence",
+        "lookup miss is not a zero",
+        "`dataset_release`",
+        "per-callset allele number",
+        "site interpretability",
+        "Never mark a frequency criterion `met` on a failed or rate-limited lookup",
+    ):
+        assert marker in text, marker
