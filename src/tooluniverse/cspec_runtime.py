@@ -9,7 +9,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from .cspec_combination import build_combination_material, page_visible_text
+from .cspec_combination import (
+    build_combination_material,
+    official_combination_panel,
+    page_visible_text,
+)
 from .cspec_material import fetch_attachment, resolve_attachments
 from .cspec_points import build_gn019_point_material
 from .cspec_scope import (
@@ -500,7 +504,16 @@ def _official_material(
                     None,
                     "assertion method is not bound to the same specification version",
                 )
-        if spec_id == "GN019":
+        # The method follows the official panel the rule set's page carries.
+        # A point table goes to the verified point builder, which pins the
+        # identity and values it was verified against and refuses any other.
+        panel = official_combination_panel(page_text, rule_set_id)
+        if panel == "both":
+            return None, (
+                "official rule set carries both a point table and a "
+                "combination table; the combination method cannot be selected"
+            )
+        if panel == "points":
             combination, error = build_gn019_point_material(
                 spec_id, version, rule_set_id, page_url, page_text
             )
