@@ -339,12 +339,48 @@ def test_clinvar_submissions_are_typed_and_never_acmg_evidence():
 def test_gnomad_failures_and_allele_number_are_not_absence_evidence():
     text = " ".join((SPECIALIST / "SKILL.md").read_text().split())
     for marker in (
-        "HTTP 429",
+        "`error_code`",
         "is an unknown, never an absence",
         "lookup miss is not a zero",
         "`dataset_release`",
-        "per-callset allele number",
+        "whether the locus was callable",
         "site interpretability",
         "Never mark a frequency criterion `met` on a failed or rate-limited lookup",
     ):
         assert marker in text, marker
+
+
+def test_skill_names_structured_gnomad_outcomes_and_the_site_allele_number_tool():
+    """The gnomAD series reports error_code/retry; the agent must read them."""
+    text = " ".join((SPECIALIST / "SKILL.md").read_text().split())
+    for marker in (
+        "`error_code`",
+        "`rate_limited`",
+        "`transport_error`",
+        "retry later, never absence",
+        "`not_found`",
+        "`gnomad_get_site_allele_number`",
+        "`zero_denominator`",
+        "`no_row`",
+        "`pm2_note`",
+        "never PM2 evidence by itself",
+    ):
+        assert marker in text, marker
+    wiring = text.split("## Tool Wiring", 1)[1].split("## Standing Rules", 1)[0]
+    assert "`gnomad_get_site_allele_number`" in wiring
+
+
+def test_skill_reads_resolver_scope_exclusions_bound_scenes_and_attachments():
+    text = " ".join((SPECIALIST / "SKILL.md").read_text().split())
+    for marker in (
+        "`scope_exclusions`",
+        "`bound_scenes`",
+        "`attachments`",
+        "`attachment_material`",
+        "`attachments_unverified`",
+        "`ClinGen_search_cspec` can embed a whole specification detail",
+        "`frequency_rule_unresolved`",
+    ):
+        assert marker in text, marker
+    # A wrong-scene pause is review, never a licence for the generic path.
+    assert "review, not the generic path" in text
