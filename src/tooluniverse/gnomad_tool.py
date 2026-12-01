@@ -8,12 +8,17 @@ using GraphQL.
 
 import hashlib
 import json
+import random
 import re
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Any, Dict, Optional, Tuple
+
 import requests
-from typing import Dict, Any, Optional, Tuple
+
 from .base_tool import BaseTool
 from .frequency_evidence import store_frequency_observation
-from .http_utils import request_with_retry
 from .tool_registry import register_tool
 
 
@@ -196,6 +201,92 @@ def payload_reference_genome(payload: Any) -> Optional[str]:
     return None
 
 
+# --- Rate limits and transient failures ---------------------------------------
+#
+# gnomAD's browser API answers a burst of requests with HTTP 429, an HTML body
+# and no Retry-After (observed live 2026-11-30; the same query returned 200 a
+# moment later). Before this block existed every gnomAD tool made one attempt
+# and reported "gnomAD API returned HTTP 429". That is a safe unknown, but it
+# is also an unhelpful one: the caller cannot tell a transient rate limit from
+# a rejected query, and nothing retried. The retry is bounded (three attempts)
+# and every outcome names what happened, so a rate limit can never be mistaken
+# for "no variant" or "no data".
+GNOMAD_MAX_ATTEMPTS = 3
+GNOMAD_BACKOFF_SECONDS = 0.5
+GNOMAD_MAX_RETRY_AFTER_SECONDS = 30.0
+GNOMAD_RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+_TRANSIENT_EXCEPTIONS = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+)
+_NOT_FOUND_MESSAGE = "Variant not found"
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def parse_retry_after(
+    value: Any, now: Optional[datetime] = None
+) -> Tuple[Optional[float], Optional[str]]:
+    """Seconds to wait per a ``Retry-After`` header, and which syntax it used.
+
+    RFC 9110 allows either delay-seconds or an HTTP-date. Returns
+    ``(seconds, "seconds" | "http_date")``, with seconds clamped at zero (a
+    date in the past asks for no wait), or ``(None, None)`` when the header is
+    absent or cannot be read.
+    """
+    if value is None:
+        return None, None
+    text = str(value).strip()
+    if not text:
+        return None, None
+    try:
+        return max(0.0, float(text)), "seconds"
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError):
+        return None, None
+    if when is None:
+        return None, None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    current = now or _utcnow()
+    return max(0.0, (when - current).total_seconds()), "http_date"
+
+
+def _retry_decision(response: Any, attempt: int) -> Dict[str, Any]:
+    """How long to wait before the next attempt, and on what basis.
+
+    A readable ``Retry-After`` is honoured but capped: the sleep happens outside
+    the per-request timeout, so a server asking for an hour must not hold the
+    caller for an hour. ``retry_after_capped`` records that the wait was cut.
+    Without a usable header the wait is the exponential backoff, as before.
+    """
+    try:
+        header = (getattr(response, "headers", None) or {}).get("Retry-After")
+    except Exception:  # noqa: BLE001 - never raise from an error path
+        header = None
+    seconds, kind = parse_retry_after(header)
+    decision: Dict[str, Any] = {
+        "retry_after_seconds": seconds,
+        "retry_after_format": kind,
+        "retry_after_capped": False,
+    }
+    if kind is None:
+        wait = GNOMAD_BACKOFF_SECONDS * (2**attempt)
+    else:
+        decision["retry_after_capped"] = seconds > GNOMAD_MAX_RETRY_AFTER_SECONDS
+        wait = min(seconds, GNOMAD_MAX_RETRY_AFTER_SECONDS)
+    # A little jitter so retried clients do not return in lockstep.
+    decision["waited_seconds"] = wait + random.uniform(
+        0.0, GNOMAD_BACKOFF_SECONDS * 0.25
+    )
+    return decision
+
+
 class gnomADGraphQLTool(BaseTool):
     """Base class for gnomAD GraphQL API tools."""
 
@@ -204,7 +295,9 @@ class gnomADGraphQLTool(BaseTool):
         self.endpoint_url = "https://gnomad.broadinstitute.org/api"
         # Prefer JSON-driven query definitions. Support both legacy top-level
         # `query_schema` and `fields.query_schema`.
-        fields_cfg = tool_config.get("fields", {}) or {}
+        fields_cfg = tool_config.get("fields", {})
+        if not isinstance(fields_cfg, dict):  # pragma: no cover - defensive
+            fields_cfg = {}
         self.query_schema = tool_config.get("query_schema") or fields_cfg.get(
             "query_schema", ""
         )
@@ -217,9 +310,154 @@ class gnomADGraphQLTool(BaseTool):
             }
         )
         self.timeout = 30
+        self.max_attempts = GNOMAD_MAX_ATTEMPTS
 
     def _post(self, payload, use_retry=False):
         return self.session.post(self.endpoint_url, json=payload, timeout=self.timeout)
+
+    def _send(self, payload, use_retry=False):
+        """POST once, retrying rate limits and transient failures a bounded number of times.
+
+        Returns ``(response, retry)`` on any HTTP status. When the attempts run
+        out on a connection error or timeout the exception is returned in place
+        of the response, so the caller reports a transport failure rather than
+        an empty answer. ``use_retry`` is accepted for backwards compatibility:
+        the bounded policy now applies to every call, opt-in or not.
+        """
+        attempts = max(1, int(self.max_attempts))
+        retry: Dict[str, Any] = {
+            "attempts": 0,
+            "max_attempts": attempts,
+            "exhausted": False,
+            "status_codes": [],
+            "retry_after_seconds": None,
+            "retry_after_format": None,
+            "retry_after_capped": False,
+            "waited_seconds": None,
+        }
+        for attempt in range(attempts):
+            retry["attempts"] = attempt + 1
+            try:
+                response = self._post(payload, use_retry=use_retry)
+            except requests.exceptions.RequestException as exc:
+                # Only a dropped connection or a timeout is worth another
+                # attempt; a malformed URL fails the same way every time.
+                transient = isinstance(exc, _TRANSIENT_EXCEPTIONS)
+                retry["status_codes"].append(None)
+                if transient and attempt < attempts - 1:
+                    retry.update(_retry_decision(None, attempt))
+                    time.sleep(retry["waited_seconds"])
+                    continue
+                retry["exhausted"] = transient
+                return exc, retry
+            code = getattr(response, "status_code", None)
+            retry["status_codes"].append(code)
+            if code not in GNOMAD_RETRY_STATUSES:
+                return response, retry
+            if attempt == attempts - 1:
+                retry["exhausted"] = True
+                return response, retry
+            retry.update(_retry_decision(response, attempt))
+            time.sleep(retry["waited_seconds"])
+        return None, retry  # pragma: no cover - unreachable
+
+    @staticmethod
+    def _error(
+        message,
+        *,
+        url,
+        status_code,
+        detail=None,
+        error_code,
+        retryable=False,
+        retry=None,
+    ):
+        error: Dict[str, Any] = {
+            "status": "error",
+            "error": message,
+            "url": url,
+            "status_code": status_code,
+            "detail": detail,
+            "data": None,
+            "error_code": error_code,
+            "retryable": retryable,
+        }
+        if retry is not None:
+            error["retry"] = retry
+        return error
+
+    def _parse(self, response, retry, retried):
+        """Turn one HTTP response into the tool envelope, never an empty success."""
+        status_code = getattr(response, "status_code", None)
+        url = getattr(response, "url", self.endpoint_url)
+        try:
+            response.raise_for_status()
+            result = response.json()
+        except requests.exceptions.HTTPError as e:
+            resp = getattr(e, "response", None)
+            code = getattr(resp, "status_code", None)
+            if code == 429:
+                error_code = "rate_limited"
+            elif code in GNOMAD_RETRY_STATUSES:
+                error_code = "upstream_unavailable"
+            else:
+                error_code = "http_error"
+            return self._error(
+                f"gnomAD API returned HTTP {code}",
+                url=getattr(resp, "url", self.endpoint_url),
+                status_code=code,
+                detail=(getattr(resp, "text", "") or "")[:500] or None,
+                error_code=error_code,
+                retryable=code in GNOMAD_RETRY_STATUSES,
+                retry=retry if retried else None,
+            )
+        except (requests.exceptions.RequestException, ValueError) as e:
+            # A non-JSON body (an HTML error page served with 200, a truncated
+            # response) is not an empty answer; it is a response we could not
+            # read, and is reported as such.
+            return self._error(
+                f"gnomAD GraphQL request failed: {str(e)}",
+                url=url,
+                status_code=status_code,
+                error_code="invalid_response",
+                retry=retry if retried else None,
+            )
+
+        # GraphQL errors are returned with HTTP 200; surface them to users.
+        errors = result.get("errors") if isinstance(result, dict) else None
+        if errors:
+            first = errors[0] if isinstance(errors, list) and errors else None
+            msg = first.get("message") if isinstance(first, dict) else None
+            msg = msg or "gnomAD GraphQL query returned errors"
+            return self._error(
+                msg,
+                url=url,
+                status_code=status_code,
+                detail=errors[:3],
+                error_code="not_found"
+                if msg == _NOT_FOUND_MESSAGE
+                else "graphql_error",
+                retry=retry if retried else None,
+            )
+
+        data = result.get("data") if isinstance(result, dict) else None
+        if not data or not isinstance(data, dict) or all(not v for v in data.values()):
+            return self._error(
+                "No data returned from gnomAD API",
+                url=url,
+                status_code=status_code,
+                error_code="empty_response",
+                retry=retry if retried else None,
+            )
+
+        success: Dict[str, Any] = {
+            "status": "success",
+            "data": data,
+            "url": url,
+        }
+        if retried:
+            success["retry"] = retry
+        return success
 
     def run(
         self,
@@ -228,76 +466,30 @@ class gnomADGraphQLTool(BaseTool):
         use_retry=False,
     ) -> Dict[str, Any]:
         """Execute GraphQL query with given arguments."""
-        try:
-            response = self._post(
-                {"query": query_schema or self.query_schema, "variables": arguments},
-                use_retry=use_retry,
+        payload = {"query": query_schema or self.query_schema, "variables": arguments}
+        response, retry = self._send(payload, use_retry=use_retry)
+        retried = retry["attempts"] > 1
+
+        if isinstance(response, BaseException):
+            transient = isinstance(response, _TRANSIENT_EXCEPTIONS)
+            return self._error(
+                f"gnomAD GraphQL request failed: {str(response)}",
+                url=self.endpoint_url,
+                status_code=None,
+                error_code="transport_error",
+                retryable=transient,
+                retry=retry if retried else None,
             )
-            status_code = getattr(response, "status_code", None)
-            response.raise_for_status()
-            result = response.json()
-
-            # GraphQL errors are returned with HTTP 200; surface them to users.
-            errors = result.get("errors")
-            if errors:
-                first = errors[0] if isinstance(errors, list) and errors else None
-                msg = first.get("message") if isinstance(first, dict) else None
-                msg = msg or "gnomAD GraphQL query returned errors"
-                return {
-                    "status": "error",
-                    "error": msg,
-                    "url": getattr(response, "url", self.endpoint_url),
-                    "status_code": status_code,
-                    "detail": errors[:3],
-                    "data": None,
-                }
-
-            data = result.get("data")
-            if not data or all(not v for v in data.values()):
-                return {
-                    "status": "error",
-                    "error": "No data returned from gnomAD API",
-                    "url": getattr(response, "url", self.endpoint_url),
-                    "status_code": status_code,
-                    "data": None,
-                }
-
-            return {
-                "status": "success",
-                "data": data,
-                "url": getattr(response, "url", self.endpoint_url),
-            }
-
-        except requests.exceptions.HTTPError as e:
-            resp = getattr(e, "response", None)
-            return {
-                "status": "error",
-                "error": (
-                    f"gnomAD API returned HTTP {getattr(resp, 'status_code', None)}"
-                ),
-                "url": getattr(resp, "url", self.endpoint_url),
-                "status_code": getattr(resp, "status_code", None),
-                "detail": (getattr(resp, "text", "") or "")[:500] or None,
-                "data": None,
-            }
-        except (requests.exceptions.RequestException, ValueError) as e:
-            return {
-                "status": "error",
-                "error": f"gnomAD GraphQL request failed: {str(e)}",
-                "url": self.endpoint_url,
-                "status_code": None,
-                "detail": None,
-                "data": None,
-            }
-        except Exception as e:
-            return {
-                "status": "error",
-                "error": f"gnomAD GraphQL request failed: {str(e)}",
-                "url": self.endpoint_url,
-                "status_code": None,
-                "detail": None,
-                "data": None,
-            }
+        try:
+            return self._parse(response, retry, retried)
+        except Exception as e:  # noqa: BLE001 - the envelope is the contract
+            return self._error(
+                f"gnomAD GraphQL request failed: {str(e)}",
+                url=self.endpoint_url,
+                status_code=None,
+                error_code="internal_error",
+                retry=retry if retried else None,
+            )
 
 
 @register_tool("gnomADGraphQLQueryTool")
@@ -426,17 +618,6 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
                 "exome { ac an populations { id ac an } } } }"
             )
 
-    def _post(self, payload, use_retry=False):
-        if use_retry:
-            return request_with_retry(
-                self.session,
-                "POST",
-                self.endpoint_url,
-                json=payload,
-                timeout=self.timeout,
-            )
-        return super()._post(payload)
-
     @staticmethod
     def _observation_id(value):
         canonical = json.dumps(value, sort_keys=True, separators=(",", ":"))
@@ -548,7 +729,11 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
                 "status": "error",
                 "error": f"No variant found for variant_id '{variant_id}' in dataset '{dataset}'",
                 "url": result.get("url"),
+                "status_code": 200,
+                "detail": None,
                 "data": None,
+                "error_code": "not_found",
+                "retryable": False,
             }
 
         data = {
@@ -577,11 +762,14 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
                 observation for observation in observations if observation is not None
             ]
 
-        return {
+        response = {
             "status": "success",
             "data": data,
             "url": result.get("url"),
         }
+        if "retry" in result:
+            response["retry"] = result["retry"]
+        return response
 
 
 @register_tool("gnomADGetGeneConstraints")
