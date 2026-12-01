@@ -1,5 +1,8 @@
 """CSpec-aware gnomAD frequency observations and rule evaluation."""
 
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+
 import pytest
 import requests
 
@@ -7,7 +10,7 @@ from tooluniverse.frequency_evidence import (
     evaluate_frequency_rule,
     parse_frequency_rule,
 )
-from tooluniverse.gnomad_tool import gnomADGetVariantPopulations
+from tooluniverse.gnomad_tool import gnomADGetVariantPopulations, gnomADGraphQLQueryTool
 
 pytestmark = pytest.mark.unit
 
@@ -27,14 +30,24 @@ TOOL_CONFIG = {
     },
 }
 
+# Exact body observed live on 2026-11-30: HTTP 429, text/html, no Retry-After.
+GNOMAD_429_BODY = (
+    '<!doctype html><meta charset="utf-8"><meta name=viewport '
+    'content="width=device-width, initial-scale=1"><title>429</title>'
+    "429 Too Many Requests"
+)
+FIXED_NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+
 
 class _Response:
-    def __init__(self, payload, status_code=200, retry_after=None):
+    def __init__(self, payload, status_code=200, retry_after=None, text=""):
         self.payload = payload
         self.status_code = status_code
         self.url = "https://gnomad.broadinstitute.org/api"
-        self.text = "rate limited" if status_code == 429 else ""
+        self.text = text
         self.headers = {}
+        if status_code == 429:
+            self.headers["Content-Type"] = "text/html; charset=UTF-8"
         if retry_after is not None:
             self.headers["Retry-After"] = retry_after
 
@@ -86,11 +99,44 @@ def _joint(ac=0, an=0):
     }
 
 
+def _good_response():
+    return _Response(_payload(_joint(), {"popmax": 0.0, "popmax_population": "nfe"}))
+
+
 def _tool(response):
     tool = gnomADGetVariantPopulations(TOOL_CONFIG)
     tool.session.post = lambda *_args, **_kwargs: response
-    tool.session.request = lambda *_args, **_kwargs: response
+    tool.session.request = lambda *_args, **_kwargs: response  # never the network
     return tool
+
+
+def _scripted(scripts, monkeypatch, sleeps=None, config=TOOL_CONFIG):
+    """A tool whose transport replays ``scripts``; exceptions are raised.
+
+    The last item repeats, so a one-item list is a persistent condition.
+    ``sleeps`` collects every backoff instead of sleeping.
+    """
+    tool = gnomADGetVariantPopulations(config)
+    calls = []
+
+    def post(*_args, **_kwargs):
+        item = scripts[min(len(calls), len(scripts) - 1)]
+        calls.append(item)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    tool.session.post = post
+    tool.session.request = post  # never the network
+    monkeypatch.setattr(
+        "tooluniverse.gnomad_tool.time.sleep",
+        sleeps.append if sleeps is not None else (lambda _seconds: None),
+    )
+    return tool, calls
+
+
+def _http_date(seconds_from_now):
+    return format_datetime(FIXED_NOW + timedelta(seconds=seconds_from_now), usegmt=True)
 
 
 def test_legacy_response_has_no_frequency_evidence():
@@ -129,42 +175,276 @@ def test_opt_in_observation_binds_official_fields_and_real_zero():
     assert observation["filters"] == []
 
 
-def test_429_retry_after_is_honoured(monkeypatch):
-    payload = _payload(_joint(), {"popmax": 0.0, "popmax_population": "nfe"})
-    responses = [_Response({}, 429, "0.01"), _Response(payload)]
-    tool = gnomADGetVariantPopulations(TOOL_CONFIG)
-    calls = []
-
-    def request(*_args, **_kwargs):
-        calls.append(1)
-        return responses[len(calls) - 1]
-
-    tool.session.request = request
+def test_429_retry_after_seconds_is_honoured(monkeypatch):
     sleeps = []
-    monkeypatch.setattr("tooluniverse.http_utils.time.sleep", sleeps.append)
+    tool, calls = _scripted(
+        [_Response({}, 429, "0.01"), _good_response()], monkeypatch, sleeps
+    )
 
     result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
 
     assert result["status"] == "success"
     assert len(calls) == 2
-    assert sleeps and sleeps[0] >= 0.01
+    assert 0.01 <= sleeps[0] < 0.01 + 0.125  # the header, plus at most the jitter
+    assert result["retry"]["attempts"] == 2
+    assert result["retry"]["status_codes"] == [429, 200]
+    assert result["retry"]["retry_after_seconds"] == 0.01
+    assert result["retry"]["retry_after_format"] == "seconds"
+    assert result["retry"]["retry_after_capped"] is False
+    assert result["retry"]["exhausted"] is False
+    assert "retry" not in result["data"]  # the payload is unchanged by the retry
 
 
-def test_429_exhaustion_is_an_error(monkeypatch):
-    tool = gnomADGetVariantPopulations(TOOL_CONFIG)
-    calls = []
+def test_429_retry_after_http_date_is_parsed_and_capped(monkeypatch):
+    monkeypatch.setattr("tooluniverse.gnomad_tool._utcnow", lambda: FIXED_NOW)
+    sleeps = []
+    tool, calls = _scripted(
+        [_Response({}, 429, _http_date(120)), _good_response()], monkeypatch, sleeps
+    )
 
-    def request(*_args, **_kwargs):
-        calls.append(1)
-        return _Response({}, 429, "0")
+    result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
 
-    tool.session.request = request
-    monkeypatch.setattr("tooluniverse.http_utils.time.sleep", lambda _seconds: None)
+    assert result["status"] == "success"
+    assert len(calls) == 2
+    assert 30.0 <= sleeps[0] < 30.0 + 0.125  # 120 s asked, 30 s cap honoured
+    retry = result["retry"]
+    assert retry["retry_after_seconds"] == 120.0
+    assert retry["retry_after_format"] == "http_date"
+    assert retry["retry_after_capped"] is True
+
+
+def test_429_http_date_within_cap_waits_exactly_the_advertised_time(monkeypatch):
+    monkeypatch.setattr("tooluniverse.gnomad_tool._utcnow", lambda: FIXED_NOW)
+    sleeps = []
+    tool, _calls = _scripted(
+        [_Response({}, 429, _http_date(5)), _good_response()], monkeypatch, sleeps
+    )
+
+    result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
+
+    assert result["status"] == "success"
+    assert 5.0 <= sleeps[0] < 5.0 + 0.125
+    assert result["retry"]["retry_after_capped"] is False
+    assert result["retry"]["retry_after_seconds"] == 5.0
+
+
+def test_429_without_retry_after_uses_bounded_backoff(monkeypatch):
+    sleeps = []
+    tool, calls = _scripted(
+        [_Response({}, 429, text=GNOMAD_429_BODY), _good_response()],
+        monkeypatch,
+        sleeps,
+    )
+
+    result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
+
+    assert result["status"] == "success"
+    assert len(calls) == 2
+    assert 0.5 <= sleeps[0] < 0.5 + 0.125
+    assert result["retry"]["retry_after_format"] is None
+    assert result["retry"]["retry_after_seconds"] is None
+    assert result["retry"]["retry_after_capped"] is False
+
+
+def test_persistent_429_is_a_structured_rate_limit_never_not_found(monkeypatch):
+    # The legacy default path (no include_frequency_evidence) retries too.
+    tool, calls = _scripted([_Response({}, 429, text=GNOMAD_429_BODY)], monkeypatch)
+
+    result = tool.run({"variant_id": "1-100-A-G"})
+
+    assert result["status"] == "error"
+    assert len(calls) == 3
+    # Existing fields are kept verbatim ...
+    assert result["error"] == "gnomAD API returned HTTP 429"
+    assert result["status_code"] == 429
+    assert result["url"] == "https://gnomad.broadinstitute.org/api"
+    assert result["detail"] == GNOMAD_429_BODY
+    assert result["data"] is None
+    # ... and the structured outcome is added.
+    assert result["error_code"] == "rate_limited"
+    assert result["retryable"] is True
+    assert result["retry"] == {
+        "attempts": 3,
+        "max_attempts": 3,
+        "exhausted": True,
+        "status_codes": [429, 429, 429],
+        "retry_after_seconds": None,
+        "retry_after_format": None,
+        "retry_after_capped": False,
+        "waited_seconds": result["retry"]["waited_seconds"],
+    }
+    assert "No variant found" not in result["error"]
+    assert "No data returned" not in result["error"]
+
+
+def test_429_exhaustion_with_retry_after_keeps_the_last_header(monkeypatch):
+    sleeps = []
+    tool, calls = _scripted([_Response({}, 429, "0")], monkeypatch, sleeps)
 
     result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
 
     assert result["status"] == "error"
     assert len(calls) == 3
+    assert len(sleeps) == 2
+    assert result["retry"]["exhausted"] is True
+    assert result["retry"]["retry_after_seconds"] == 0.0
+    assert result["retry"]["retry_after_format"] == "seconds"
+
+
+def test_unparseable_or_past_retry_after_never_blocks(monkeypatch):
+    monkeypatch.setattr("tooluniverse.gnomad_tool._utcnow", lambda: FIXED_NOW)
+    for header, fmt in (
+        ("soon", None),
+        (format_datetime(FIXED_NOW - timedelta(days=1), usegmt=True), "http_date"),
+    ):
+        sleeps = []
+        tool, _calls = _scripted(
+            [_Response({}, 429, header), _good_response()], monkeypatch, sleeps
+        )
+
+        result = tool.run(
+            {"variant_id": "1-100-A-G", "include_frequency_evidence": True}
+        )
+
+        assert result["status"] == "success"
+        assert sleeps[0] < 1.0 + 0.125
+        assert result["retry"]["retry_after_format"] is fmt
+        if fmt == "http_date":
+            assert result["retry"]["retry_after_seconds"] == 0.0  # clamped at now
+            assert sleeps[0] < 0.125
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        requests.exceptions.ConnectionError("connection refused"),
+        requests.exceptions.ConnectTimeout("connect timed out"),
+        requests.exceptions.ReadTimeout("read timed out"),
+    ],
+)
+def test_network_failure_is_retried_then_reported_as_transport(exc, monkeypatch):
+    tool, calls = _scripted([exc], monkeypatch)
+
+    result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
+
+    assert result["status"] == "error"
+    assert len(calls) == 3
+    assert result["error_code"] == "transport_error"
+    assert result["status_code"] is None
+    assert result["data"] is None
+    assert result["retryable"] is True
+    assert result["retry"] == {
+        "attempts": 3,
+        "max_attempts": 3,
+        "exhausted": True,
+        "status_codes": [None, None, None],
+        "retry_after_seconds": None,
+        "retry_after_format": None,
+        "retry_after_capped": False,
+        "waited_seconds": result["retry"]["waited_seconds"],
+    }
+    assert "No variant found" not in result["error"]
+    assert "No data returned" not in result["error"]
+
+
+def test_network_failure_then_success_discloses_the_retry(monkeypatch):
+    tool, calls = _scripted(
+        [requests.exceptions.ConnectionError("reset"), _good_response()], monkeypatch
+    )
+
+    result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
+
+    assert result["status"] == "success"
+    assert len(calls) == 2
+    assert result["retry"]["attempts"] == 2
+    assert result["retry"]["status_codes"] == [None, 200]
+    assert result["retry"]["exhausted"] is False
+
+
+def test_unretried_success_keeps_the_legacy_shape():
+    result = _tool(_good_response()).run({"variant_id": "1-100-A-G"})
+
+    assert result == {
+        "status": "success",
+        "data": result["data"],
+        "url": "https://gnomad.broadinstitute.org/api",
+    }
+
+
+def test_graphql_not_found_is_not_a_rate_limit(monkeypatch):
+    payload = {"errors": [{"message": "Variant not found"}], "data": {"variant": None}}
+    tool, calls = _scripted([_Response(payload)], monkeypatch)
+
+    result = tool.run({"variant_id": "1-55039910-A-G"})
+
+    assert result["status"] == "error"
+    assert len(calls) == 1  # a real not-found is final, not retried
+    assert result["error"] == "Variant not found"
+    assert result["status_code"] == 200
+    assert result["data"] is None
+    assert result["error_code"] == "not_found"
+    assert result["retryable"] is False
+    assert "retry" not in result
+
+
+def test_other_graphql_errors_are_labelled(monkeypatch):
+    payload = {"errors": [{"message": "bad query"}], "data": None}
+    tool, _calls = _scripted([_Response(payload)], monkeypatch)
+
+    result = tool.run({"variant_id": "1-100-A-G"})
+
+    assert result["error_code"] == "graphql_error"
+    assert result["retryable"] is False
+
+
+@pytest.mark.parametrize(
+    "status,expected_code,retried",
+    [
+        (404, "http_error", False),
+        (400, "http_error", False),
+        (503, "upstream_unavailable", True),
+    ],
+)
+def test_http_statuses_are_classified(status, expected_code, retried, monkeypatch):
+    tool, calls = _scripted([_Response({}, status, text="x")], monkeypatch)
+
+    result = tool.run({"variant_id": "1-100-A-G"})
+
+    assert result["status"] == "error"
+    assert len(calls) == (3 if retried else 1)
+    assert result["error_code"] == expected_code
+    assert result["retryable"] is retried
+    assert ("retry" in result) is retried
+
+
+def test_default_gnomad_tools_share_the_bounded_retry(monkeypatch):
+    config = {
+        "name": "gnomad_get_variant",
+        "fields": {
+            "query_schema": "query($variantId: String!, $dataset: DatasetId!) { variant(variantId: $variantId, dataset: $dataset) { variant_id } }",
+            "variable_map": {"variant_id": "variantId", "dataset": "dataset"},
+            "default_variables": {"dataset": "gnomad_r3"},
+        },
+    }
+    calls = []
+
+    def post(_self, url, json=None, timeout=None):  # noqa: ARG001
+        calls.append(json["query"])
+        return (
+            _Response({}, 429, text=GNOMAD_429_BODY)
+            if len(calls) == 1
+            else _Response({"data": {"variant": {"variant_id": "1-100-A-G"}}})
+        )
+
+    monkeypatch.setattr(requests.Session, "post", post)
+    monkeypatch.setattr("tooluniverse.gnomad_tool.time.sleep", lambda _seconds: None)
+
+    result = gnomADGraphQLQueryTool(config).run({"variant_id": "1-100-A-G"})
+
+    assert result["status"] == "success"
+    assert len(calls) == 2
+    assert result["retry"]["status_codes"] == [429, 200]
+    assert result["data"]["dataset"] == "gnomad_r3"
 
 
 def test_joint_grpmax_faf95_does_not_accept_single_layer_substitute():
@@ -375,22 +655,15 @@ def test_founder_exclusion_is_not_met_and_unknown_founder_is_unresolved():
 
 
 def test_frequency_opt_in_is_request_local_on_shared_tool_instance():
-    response = _Response(
-        _payload(_joint(), {"popmax": 0.0, "popmax_population": "nfe"})
-    )
+    response = _good_response()
     tool = gnomADGetVariantPopulations(TOOL_CONFIG)
     calls = []
 
     def post(*_args, **kwargs):
-        calls.append(("post", kwargs["json"]["query"]))
-        return response
-
-    def request(*_args, **kwargs):
-        calls.append(("request", kwargs["json"]["query"]))
+        calls.append(kwargs["json"]["query"])
         return response
 
     tool.session.post = post
-    tool.session.request = request
     original_query = tool.query_schema
 
     enhanced = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
@@ -399,8 +672,7 @@ def test_frequency_opt_in_is_request_local_on_shared_tool_instance():
     assert enhanced["status"] == legacy["status"] == "success"
     assert "frequency_evidence" in enhanced["data"]
     assert "frequency_evidence" not in legacy["data"]
-    assert calls[0][0] == "request"
-    assert " joint {" in calls[0][1]
-    assert calls[1] == ("post", original_query)
+    assert " joint {" in calls[0]
+    assert calls[1] == original_query
     assert tool.query_schema == original_query
     assert not hasattr(tool, "_include_frequency_evidence")

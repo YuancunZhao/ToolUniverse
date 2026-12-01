@@ -699,7 +699,7 @@
   {
     "type": "gnomADGetVariantPopulations",
     "name": "gnomad_get_variant_populations",
-    "description": "Get per-ancestry (population-stratified) allele frequencies for a variant from gnomAD by `variant_id` (format like '1-55051215-G-GA'). Unlike `gnomad_get_variant` (aggregate AF only), this returns per-ancestry rows (`amr`, `nfe`, `fin`, `afr`, `eas`, `sas`, `asj`, `ami`, `mid`, `remaining`, plus `_XX`/`_XY` sex splits) with computed `af = ac / an` (af is null when an = 0), separated into `genome` and `exome` callsets. `dataset` defaults to `gnomad_r4`. Use `gnomad_search_variants` to find a `variant_id` from an rsID. `gnomad_r4` carries both genomes and exomes; `gnomad_r3` is genomes-only, so selecting it makes `exome` null for every variant (a property of the callset, not of the variant) and the response says so in `dataset_note`. Defaults deliberately differ across this gnomAD family: gnomad_get_variant, gnomad_search_variants and gnomad_get_region default to `gnomad_r3` while gnomad_get_variant_populations and gnomad_get_constraint default to `gnomad_r4`, so gnomad_get_variant and gnomad_get_variant_populations report different numbers for the same variant unless you pass the same `dataset` to both. Every response echoes `dataset` and `reference_genome` (gnomad_r2_1* and exac = GRCh37; gnomad_r3* and gnomad_r4* = GRCh38) so the callset that answered is never a guess.",
+    "description": "Get per-ancestry (population-stratified) allele frequencies for a variant from gnomAD by `variant_id` (format like '1-55051215-G-GA'). Unlike `gnomad_get_variant` (aggregate AF only), this returns per-ancestry rows (`amr`, `nfe`, `fin`, `afr`, `eas`, `sas`, `asj`, `ami`, `mid`, `remaining`, plus `_XX`/`_XY` sex splits) with computed `af = ac / an` (af is null when an = 0), separated into `genome` and `exome` callsets. `dataset` defaults to `gnomad_r4`. Use `gnomad_search_variants` to find a `variant_id` from an rsID. `gnomad_r4` carries both genomes and exomes; `gnomad_r3` is genomes-only, so selecting it makes `exome` null for every variant (a property of the callset, not of the variant) and the response says so in `dataset_note`. Defaults deliberately differ across this gnomAD family: gnomad_get_variant, gnomad_search_variants and gnomad_get_region default to `gnomad_r3` while gnomad_get_variant_populations and gnomad_get_constraint default to `gnomad_r4`, so gnomad_get_variant and gnomad_get_variant_populations report different numbers for the same variant unless you pass the same `dataset` to both. Every response echoes `dataset` and `reference_genome` (gnomad_r2_1* and exac = GRCh37; gnomad_r3* and gnomad_r4* = GRCh38) so the callset that answered is never a guess. Rate limits are retried a bounded number of times honouring Retry-After; an exhausted retry returns `error_code='rate_limited'` with `retryable=true` and a `retry` block, and a network failure returns `error_code='transport_error'`. Neither means the variant is absent.",
     "parameter": {
       "type": "object",
       "properties": {
@@ -903,6 +903,38 @@
           "properties": {
             "error": {
               "type": "string"
+            },
+            "status_code": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "detail": {},
+            "data": {
+              "type": "null"
+            },
+            "error_code": {
+              "type": "string",
+              "enum": [
+                "rate_limited",
+                "upstream_unavailable",
+                "transport_error",
+                "http_error",
+                "invalid_response",
+                "graphql_error",
+                "not_found",
+                "empty_response",
+                "internal_error"
+              ],
+              "description": "Added by the bounded-retry transport. `rate_limited` (HTTP 429 after 3 attempts) and `transport_error` are unknowns about the variant, never evidence it is absent; retry later. `not_found` is gnomAD's own 'Variant not found'."
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "retry": {
+              "type": "object",
+              "description": "Present when more than one attempt was made: attempts, max_attempts, exhausted, status_codes, retry_after_seconds/format/capped, waited_seconds."
             }
           },
           "required": [
