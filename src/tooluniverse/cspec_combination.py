@@ -8,7 +8,21 @@ from urllib.parse import parse_qs, urlparse
 
 from bs4 import BeautifulSoup
 
+from .cspec_rules import apply_criterion_rules, build_criterion_rules
 
+__all__ = [
+    "COMBINATION_SOURCES",
+    "build_combination_material",
+    "build_criterion_rules",
+    "combination_source",
+    "execute_combination_rules",
+    "page_visible_text",
+    "verified_combination_rows",
+]
+
+
+# Page links used by the frequency-rule code when it has no snapshot page to
+# cite. Unversioned on purpose: they name a document, not a release.
 COMBINATION_SOURCES = {
     "GN094": "https://cspec.clinicalgenome.org/cspec/ui/svi/doc/GN094",
     "GN003": "https://cspec.clinicalgenome.org/cspec/ui/svi/doc/GN003",
@@ -254,6 +268,9 @@ def build_combination_material(
                 None,
                 "official page version does not exactly match the Released index",
             )
+    criterion_rules = build_criterion_rules(
+        page_text, spec_id, version, rule_set_id, page_url
+    )
     if rows is not None:
         return (
             {
@@ -266,6 +283,7 @@ def build_combination_material(
                 "text": chapter_text,
                 "sha256": hashlib.sha256(chapter_text.encode("utf-8")).hexdigest(),
                 "rows": rows,
+                "criterion_rules": criterion_rules,
             },
             None,
         )
@@ -330,6 +348,9 @@ def build_combination_material(
             "text": chapter_text,
             "sha256": hashlib.sha256(chapter_text.encode("utf-8")).hexdigest(),
             "rows": rows,
+            "criterion_rules": build_criterion_rules(
+                page_text, spec_id, version, rule_set_id, page_url
+            ),
         },
         None,
     )
@@ -388,20 +409,53 @@ def _matching_rows(evidence: Dict[str, Dict[str, Any]], rows):
     return matched
 
 
-def _review(reason: str, detail: str, source_url: str):
+def _review(reason: str, detail: Any, source_url: str, source_location: str = None):
+    reason_data = {"reason": reason, "detail": detail, "source_url": source_url}
+    if source_location:
+        reason_data["source_location"] = source_location
     return {
         "classification_status": "needs_review",
         "classification": None,
-        "review_reasons": [
-            {"reason": reason, "detail": detail, "source_url": source_url}
-        ],
+        "review_reasons": [reason_data],
     }
+
+
+def verified_criterion_rules(
+    snapshot: Dict[str, Any],
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Rule material re-read from the stored page and checked against the copy
+    the snapshot froze.
+
+    A snapshot written before rule material was frozen carries no copy; the
+    page it stores is enough to read the rules again, so such a snapshot keeps
+    the verification it never had instead of silently skipping a rule. A copy
+    that differs from what the page yields is damage and pauses.
+    """
+    response = snapshot.get("response") or {}
+    material = snapshot.get("public_material") or {}
+    page = material.get("official_page") or {}
+    combination = material.get("combination") or {}
+    rebuilt = build_criterion_rules(
+        page.get("text") or "",
+        response.get("spec_id"),
+        response.get("version"),
+        response.get("rule_set_id"),
+        page.get("url") or "",
+    )
+    frozen = combination.get("criterion_rules")
+    if frozen is not None and frozen != rebuilt:
+        return None, {
+            "reason": "criterion_rules_mismatch",
+            "detail": "the frozen rule material does not match the stored page",
+            "source_url": page.get("url"),
+        }
+    return rebuilt, None
 
 
 def execute_combination_rules(
     evidence: Dict[str, Dict[str, Any]], snapshot: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Execute only rows extracted from this exact verified public snapshot."""
+    """Execute only rows and rules read from this exact verified snapshot."""
     rows, error = verified_combination_rows(snapshot)
     if error:
         return _review(
@@ -409,45 +463,35 @@ def execute_combination_rules(
             error,
             (snapshot.get("response") or {}).get("sources", {}).get("official_page"),
         )
-    response = snapshot["response"]
-    spec_id = response["spec_id"]
     page = snapshot["public_material"]["official_page"]
-    page_text = page_visible_text(page["text"])
     page_url = page["url"]
-    if spec_id == "GN003" and all(
-        evidence.get(code, {}).get("status") == "met" for code in ("PS4", "PP4")
-    ):
-        exclusion = "this criterion may not be applied in combination with pp4."
-        if exclusion not in page_text.casefold():
+    rule_material, error = verified_criterion_rules(snapshot)
+    if error:
+        return _review(error["reason"], error["detail"], page_url)
+    effective, overrides = dict(evidence), []
+    if rule_material["coverage"] != "criterion_dom":
+        # A page without the rule set's criterion text cannot show whether
+        # it regulates how criteria combine. With fewer than two met criteria
+        # no such rule can bite; otherwise the snapshot is re-resolved.
+        met = sorted(
+            code for code, record in evidence.items() if record.get("status") == "met"
+        )
+        if len(met) >= 2:
             return _review(
-                "mutual_exclusion_unresolved",
-                "PTEN PS4/PP4 exclusion is absent from this exact public material",
+                "criterion_rules_unverified",
+                {
+                    "met_criteria": met,
+                    "explanation": "the stored page does not carry the rule set's "
+                    "criterion text, so cross-criterion rules cannot be checked",
+                    "action": "re-resolve the scene with ClinGen_resolve_cspec",
+                },
                 page_url,
             )
-        return _review(
-            "mutually_exclusive_criteria",
-            "PTEN PS4 and PP4 cannot both be applied",
-            f"{page_url}#criterion-PS4",
-        )
-
-    effective = dict(evidence)
-    overrides = []
-    if spec_id == "GN003" and effective.get("BS1", {}).get("status") == "met":
-        if effective.get("BS2", {}).get("status") == "met":
-            downgrade = "if bs1 is also applied, this criteria will be applied at the supporting evidence level"
-            if downgrade not in page_text.casefold():
-                return _review(
-                    "strength_override_unresolved",
-                    "PTEN BS1/BS2 downgrade is absent from this exact public material",
-                    page_url,
-                )
-            effective["BS2"] = dict(effective["BS2"], strength="Supporting")
-            overrides.append(
-                {
-                    "criterion": "BS2",
-                    "applied_strength": "Supporting",
-                    "source_url": f"{page_url}#criterion-BS2",
-                }
+    else:
+        effective, overrides, pause = apply_criterion_rules(evidence, rule_material)
+        if pause:
+            return _review(
+                pause["reason"], pause["detail"], page_url, pause["source_location"]
             )
 
     matched = _matching_rows(effective, rows)

@@ -1473,3 +1473,445 @@ def test_verified_attachments_leave_the_official_combination_unchanged(
         "534f526de8d90be2dc1fbe3317f11c4c214387b42c51bcdb2a79f825ab052a21"
     )
     assert "attachments" not in result["data"]
+
+
+# --------------------------------------------------------------------------- #
+# P0 (2026-12-01): cross-criterion rules are executed from versioned rule
+# material, by grammar, with no branch keyed on a specification or gene name.
+# --------------------------------------------------------------------------- #
+GN003_PAGE = "https://cspec.clinicalgenome.org/cspec/ui/svi/doc/GN003?version=3.2"
+GN094_PAGE = "https://cspec.clinicalgenome.org/cspec/ui/svi/doc/GN094?version=1.3"
+
+
+def _met_evidence(*pairs):
+    evidence = [_ev(code) for code in CRITERIA]
+    for code, strength in pairs:
+        evidence[CRITERIA.index(code)] = _ev(code, "met", strength)
+    return evidence
+
+
+def _bs1_evidence(tmp_path, *others):
+    """BS1 at Supporting backed by a verified observation, plus `others`."""
+    observation = store_frequency_observation(
+        {
+            "variant_id": "1-100-A-G",
+            "reference_genome": "GRCh38",
+            "dataset": "gnomad_r4",
+            "dataset_release": "4.1",
+            "callset": "joint",
+            "faf95": {"popmax": 0.0001},
+        }
+    )
+    evidence = _met_evidence(*others)
+    evidence[CRITERIA.index("BS1")] = _ev(
+        "BS1", "met", "Supporting", frequency_observation_ids=[observation]
+    )
+    return evidence
+
+
+def _reasons(result):
+    return [reason["reason"] for reason in result["data"]["review_reasons"]]
+
+
+def test_mutual_exclusion_is_executed_from_versioned_rule_material(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    result = _run_with_snapshot(
+        tmp_path,
+        monkeypatch,
+        "GN003",
+        evidence=_met_evidence(("PS4", "Supporting"), ("PP4", "Supporting")),
+    )
+
+    data = result["data"]
+    assert data["classification_status"] == "needs_review"
+    reason = data["review_reasons"][0]
+    assert reason["reason"] == "mutually_exclusive_criteria"
+    assert (reason["detail"]["criterion"], reason["detail"]["other"]) == ("PS4", "PP4")
+    assert reason["detail"]["rule_type"] == "mutual_exclusion"
+    assert (
+        reason["detail"]["official_text"]
+        == "However, this criterion may not be applied in combination with PP4."
+    )
+    assert reason["source_location"] == f"{GN003_PAGE}#ruleSet-135640513-PS4"
+    assert reason["source_url"] == GN003_PAGE
+    assert "total_score" not in data
+
+
+def test_conditional_exclusion_pauses_only_when_its_condition_is_met(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+
+    alone = _run_with_snapshot(
+        tmp_path, monkeypatch, "GN003", evidence=_met_evidence(("PS4", "Supporting"))
+    )
+    with_bs1 = _run_with_snapshot(
+        tmp_path,
+        monkeypatch,
+        "GN003",
+        evidence=_bs1_evidence(tmp_path, ("PS4", "Supporting")),
+    )
+
+    assert "mutually_exclusive_criteria" not in _reasons(alone)
+    assert _reasons(with_bs1) == ["mutually_exclusive_criteria"]
+    detail = with_bs1["data"]["review_reasons"][0]["detail"]
+    assert (detail["criterion"], detail["other"]) == ("PS4", "BS1")
+    assert detail["official_text"] == (
+        "PTEN EP Specifications: This criterion may not be applied if BS1 applies."
+    )
+
+
+def test_strength_override_is_applied_and_traced_to_its_sentence(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+
+    result = _run_with_snapshot(
+        tmp_path,
+        monkeypatch,
+        "GN003",
+        evidence=_bs1_evidence(tmp_path, ("BS2", "Strong")),
+    )
+
+    data = result["data"]
+    assert data["classification_status"] == "computed", data
+    # BS2 at Strong with BS1 at Supporting satisfies no official row; at the
+    # Supporting level the page prescribes, the two-Supporting benign row does.
+    assert data["classification"] == "Likely Benign"
+    assert data["strength_overrides"] == [
+        {
+            "criterion": "BS2",
+            "applied_strength": "Supporting",
+            "when": {"criterion": "BS1", "status": "met"},
+            "official_text": data["strength_overrides"][0]["official_text"],
+            "source_location": f"{GN003_PAGE}#ruleSet-135640513-BS2",
+            "source_url": GN003_PAGE,
+        }
+    ]
+    assert data["strength_overrides"][0]["official_text"].startswith(
+        "If BS1 is also applied, this criteria will be applied at the "
+        "supporting evidence level"
+    )
+    assert "total_score" not in data
+
+
+def test_override_does_not_apply_when_its_condition_is_not_met(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    result = _run_with_snapshot(
+        tmp_path, monkeypatch, "GN003", evidence=_met_evidence(("BS2", "Strong"))
+    )
+
+    assert result["data"].get("strength_overrides", []) == []
+
+
+def test_gn094_conditional_exclusion_comes_from_its_own_material(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+
+    strong = _run_with_snapshot(
+        tmp_path,
+        monkeypatch,
+        "GN094",
+        evidence=_met_evidence(("PM5", "Strong"), ("PM1", "Moderate")),
+    )
+    moderate = _run_with_snapshot(
+        tmp_path,
+        monkeypatch,
+        "GN094",
+        evidence=_met_evidence(("PM5", "Moderate"), ("PM1", "Moderate")),
+    )
+
+    assert _reasons(strong) == ["mutually_exclusive_criteria"]
+    detail = strong["data"]["review_reasons"][0]["detail"]
+    assert (detail["criterion"], detail["other"], detail["other_strength"]) == (
+        "PM1",
+        "PM5",
+        "Strong",
+    )
+    assert detail["official_text"].endswith(
+        "PM1 may not be applied if PM5_Strong is applied to avoid overweighting."
+    )
+    assert strong["data"]["review_reasons"][0]["source_location"].endswith(
+        "#ruleSet-1532496151-PM5"
+    )
+    # PM5 at Moderate is not the condition the sentence names.
+    assert "mutually_exclusive_criteria" not in _reasons(moderate)
+
+
+def test_unparsed_constraint_pauses_when_the_regulated_criterion_is_met(
+    tmp_path, monkeypatch
+):
+    # "only PS4 OR PM3 can be applied to a single case" has no supported
+    # grammar. It is not guessed: with both met the classification pauses and
+    # quotes the sentence; with PM3 not met it cannot change the outcome.
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    both = _run_with_snapshot(
+        tmp_path,
+        monkeypatch,
+        "GN094",
+        evidence=_met_evidence(("PS4", "Supporting"), ("PM3", "Moderate")),
+    )
+    one = _run_with_snapshot(
+        tmp_path, monkeypatch, "GN094", evidence=_met_evidence(("PS4", "Supporting"))
+    )
+
+    assert _reasons(both) == ["criterion_rule_unresolved"]
+    detail = both["data"]["review_reasons"][0]["detail"]
+    assert detail["criterion"] == "PS4"
+    assert detail["regulates"] == ["PM3"]
+    assert "only PS4 OR PM3 can be applied to a single case" in detail["official_text"]
+    assert both["data"]["review_reasons"][0]["source_location"].endswith(
+        "#ruleSet-1532496151-PS4"
+    )
+    assert "criterion_rule_unresolved" not in _reasons(one)
+
+
+def test_unparsed_double_counting_condition_pauses_for_gn003(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    result = _run_with_snapshot(
+        tmp_path,
+        monkeypatch,
+        "GN003",
+        evidence=_met_evidence(("PM6", "Strong"), ("PS4", "Supporting")),
+    )
+
+    assert _reasons(result) == ["criterion_rule_unresolved"]
+    assert (
+        "will not be counted towards PS4"
+        in (result["data"]["review_reasons"][0]["detail"]["official_text"])
+    )
+
+
+def test_one_specifications_rules_never_apply_under_another(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    result = _run_with_snapshot(
+        tmp_path,
+        monkeypatch,
+        "GN094",
+        evidence=_met_evidence(("PS4", "Supporting"), ("PP4", "Supporting")),
+    )
+
+    # GN094's page carries no PS4/PP4 exclusion; GN003's never leaks in.
+    assert "mutually_exclusive_criteria" not in _reasons(result)
+
+
+def test_the_same_grammar_under_another_identity_is_handled_identically(
+    tmp_path, monkeypatch
+):
+    # The real GN003 bytes relabelled as GN777 / 9.9 / rule set 777000: the
+    # executor must treat them exactly as it treats GN003, because nothing in
+    # it knows a specification's name.
+    page = (
+        (Path(__file__).resolve().parents[1] / "fixtures" / "cspec" / "GN003-3.2.html")
+        .read_text()
+        .replace("GN003", "GN777")
+        .replace("135640513", "777000")
+        .replace('<span class="value">3.2</span>', '<span class="value">9.9</span>')
+    )
+    page_url = "https://cspec.clinicalgenome.org/cspec/ui/svi/doc/GN777?version=9.9"
+    combination, error = build_combination_material(
+        "GN777", "9.9", "777000", page_url, page
+    )
+    assert error is None
+    context = _variant_context("GN777")
+    scene = {
+        "gene": context["gene"],
+        "mondo_id": context["disease"],
+        "inheritance_id": "HP:0000006",
+        "criterion": None,
+    }
+    identity = {"spec_id": "GN777", "version": "9.9", "rule_set_id": "777000"}
+    material = {
+        "identity": identity,
+        "scene": scene,
+        "resolution_status": "resolved",
+        "official_page": {
+            "url": page_url,
+            "text": page,
+            "sha256": hashlib.sha256(page.encode()).hexdigest(),
+        },
+        "assertion_method": {"url": "https://cspec.example/assertion", "text": "x"},
+        "combination": combination,
+    }
+    material.update(
+        attachment_block(
+            page, "777000", page_url, "9.9", {GN003_PDF_URL: real_decision_tree()}
+        )
+    )
+    canonical = json.dumps(
+        material, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    digest = hashlib.sha256(canonical.encode()).hexdigest()
+    resolution_id = f"cspec_{digest}"
+    (tmp_path / f"{resolution_id}.json").write_text(
+        json.dumps(
+            {
+                "resolution_id": resolution_id,
+                "material_sha256": digest,
+                "scene": scene,
+                "response": {
+                    **identity,
+                    "resolution_status": "resolved",
+                    "resolution_id": resolution_id,
+                    "combination_method": "cspec_combination_v1",
+                    "historical": False,
+                    "current_index_reconfirmed": True,
+                    "scene": scene,
+                    "sources": {"official_page": page_url},
+                    "material_sha256": digest,
+                },
+                "public_material": material,
+            }
+        )
+    )
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    arguments = _arguments(
+        spec_id="GN777",
+        resolution_id=resolution_id,
+        variant_context=context,
+        evidence=_met_evidence(("PS4", "Supporting"), ("PP4", "Supporting")),
+    )
+    arguments["rule_context"]["specification"]["version"] = "9.9"
+    excluded = _tool().run(arguments)
+
+    reason = excluded["data"]["review_reasons"][0]
+    assert reason["reason"] == "mutually_exclusive_criteria"
+    assert reason["source_location"] == f"{page_url}#ruleSet-777000-PS4"
+    assert (
+        "may not be applied in combination with PP4"
+        in reason["detail"]["official_text"]
+    )
+
+
+def test_legacy_text_snapshot_never_executes_without_its_material_checks(
+    tmp_path, monkeypatch
+):
+    # A snapshot frozen from a text rendering predates both the attachment
+    # and the rule checks the current runtime performs. It pauses and asks
+    # for a re-resolution instead of executing without either.
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    result = _run_with_snapshot(
+        tmp_path,
+        monkeypatch,
+        "GN003",
+        legacy_material=True,
+        evidence=_met_evidence(("PS4", "Supporting"), ("PP4", "Supporting")),
+    )
+
+    assert _reasons(result) == ["attachments_unverified"]
+    assert "total_score" not in result["data"]
+
+
+def test_rule_guard_on_a_page_without_criterion_text():
+    # The executor's own guard, reached on its own: a page that has the
+    # combination table but not the criterion text cannot show that no
+    # cross-criterion rule applies, so two met criteria are not executed.
+    from tooluniverse.cspec_combination import execute_combination_rules
+
+    page = (
+        Path(__file__).resolve().parents[1]
+        / "fixtures"
+        / "cspec"
+        / "GN003_page_fragment.txt"
+    ).read_text()
+    combination, error = build_combination_material(
+        "GN003", "3.2", "135640513", GN003_PAGE, page
+    )
+    assert error is None
+    snapshot = {
+        "response": {
+            "spec_id": "GN003",
+            "version": "3.2",
+            "rule_set_id": "135640513",
+            "sources": {"official_page": GN003_PAGE},
+        },
+        "public_material": {
+            "official_page": {"url": GN003_PAGE, "text": page},
+            "combination": combination,
+        },
+    }
+
+    def run(pairs):
+        records = {record["criterion"]: record for record in _met_evidence(*pairs)}
+        return execute_combination_rules(records, snapshot)
+
+    both = run((("PS4", "Supporting"), ("PP4", "Supporting")))
+    one = run((("PS4", "Supporting"),))
+
+    assert both["review_reasons"][0]["reason"] == "criterion_rules_unverified"
+    assert both["review_reasons"][0]["detail"]["met_criteria"] == ["PP4", "PS4"]
+    assert "re-resolve" in both["review_reasons"][0]["detail"]["action"]
+    assert both["review_reasons"][0]["source_url"] == GN003_PAGE
+    assert one["review_reasons"][0]["reason"] != "criterion_rules_unverified"
+
+
+def test_legacy_html_snapshot_keeps_verifying_the_rules(tmp_path, monkeypatch):
+    # A snapshot frozen before rule material was stored still carries the
+    # page; the rules are read again from it, so a previously active rule
+    # is not silently skipped.
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    current = _snapshot(tmp_path, "GN003")
+
+    def drop_rules(material):
+        del material["combination"]["criterion_rules"]
+
+    legacy = rewrite_snapshot(tmp_path, current, drop_rules)
+    result = _tool().run(
+        _arguments(
+            spec_id="GN003",
+            resolution_id=legacy,
+            evidence=_met_evidence(("PS4", "Supporting"), ("PP4", "Supporting")),
+        )
+    )
+
+    assert _reasons(result) == ["mutually_exclusive_criteria"]
+    assert result["data"]["review_reasons"][0]["source_location"].endswith(
+        "#ruleSet-135640513-PS4"
+    )
+
+
+def test_rule_material_that_disagrees_with_its_page_pauses(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    current = _snapshot(tmp_path, "GN003")
+
+    def tamper(material):
+        material["combination"]["criterion_rules"]["rules"] = []
+
+    damaged = rewrite_snapshot(tmp_path, current, tamper)
+    result = _tool().run(
+        _arguments(
+            spec_id="GN003",
+            resolution_id=damaged,
+            evidence=_met_evidence(("PS4", "Supporting"), ("PP4", "Supporting")),
+        )
+    )
+
+    assert _reasons(result) == ["criterion_rules_mismatch"]
+
+
+def test_summary_output_keeps_rule_pauses_and_overrides(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+    paused = _run_with_snapshot(
+        tmp_path,
+        monkeypatch,
+        "GN003",
+        response_mode="summary",
+        evidence=_met_evidence(("PS4", "Supporting"), ("PP4", "Supporting")),
+    )
+    overridden = _run_with_snapshot(
+        tmp_path,
+        monkeypatch,
+        "GN003",
+        response_mode="summary",
+        evidence=_bs1_evidence(tmp_path, ("BS2", "Strong")),
+    )
+
+    assert paused["data"]["review_reasons"][0]["source_location"].endswith(
+        "#ruleSet-135640513-PS4"
+    )
+    assert "evidence" not in paused["data"]
+    assert overridden["data"]["strength_overrides"][0]["source_location"].endswith(
+        "#ruleSet-135640513-BS2"
+    )

@@ -21,8 +21,6 @@ from urllib.parse import parse_qs, urlparse
 
 from bs4 import BeautifulSoup
 
-from .cspec_combination import page_visible_text
-
 
 MITOCHONDRIAL_SCOPE = "mitochondrial_reference_genome_genes"
 
@@ -76,7 +74,10 @@ def page_displayed_version(page_text: str) -> Tuple[Optional[str], Optional[str]
             if not shown:
                 return None, "official page version container is empty"
             return shown, None
-        page_text = page_visible_text(page_text)
+        # This module is a leaf (the rule and material readers import it),
+        # so the visible text is extracted here rather than pulled from the
+        # combination module, which imports them.
+        page_text = BeautifulSoup(page_text, "html.parser").get_text(" ", strip=True)
     tokens = re.findall(
         r"\bVersion\s*:\s*([0-9]+(?:\.[0-9]+)*)", page_text, re.IGNORECASE
     )
