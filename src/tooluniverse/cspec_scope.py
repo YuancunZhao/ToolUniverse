@@ -41,11 +41,23 @@ def scope_class(statement: Any) -> Optional[str]:
     return SCOPE_STATEMENTS.get(" ".join(statement.split()))
 
 
+_TAG = re.compile(r"</?[A-Za-z][^>]*>")
+
+
+def has_markup(text: Any) -> bool:
+    """True for a page that carries HTML tags.
+
+    Rule text itself contains ``<`` and ``>`` (``p<0.05``, ``odds ratio >2``),
+    so their mere presence says nothing about markup.
+    """
+    return isinstance(text, str) and _TAG.search(text) is not None
+
+
 def page_displayed_version(page_text: str) -> Tuple[Optional[str], Optional[str]]:
     """Version a document page displays, read the way the provider renders it."""
     if not isinstance(page_text, str) or not page_text.strip():
         return None, "official page is empty"
-    if "<" in page_text and ">" in page_text:
+    if has_markup(page_text):
         containers = BeautifulSoup(page_text, "html.parser").select(
             "span.prop-value.version"
         )
@@ -77,7 +89,7 @@ def rule_set_title(
     page_text: str, rule_set_id: str
 ) -> Tuple[Optional[str], Optional[str]]:
     """Panel title of one rule-set container on a document page."""
-    if "<" not in page_text or ">" not in page_text:
+    if not has_markup(page_text):
         return None, "official page has no rule-set container markup"
     soup = BeautifulSoup(page_text, "html.parser")
     containers = soup.find_all(id=f"ruleSet-{rule_set_id}")
@@ -154,7 +166,7 @@ def verify_rule_set_scope(
             None,
             f"official page displays version {shown!r}, not the requested {version!r}",
         )
-    if "<" in page_text and ">" in page_text:
+    if has_markup(page_text):
         title, error = rule_set_title(page_text, rule_set_id)
     else:
         title, error = text_scope_statement(page_text)

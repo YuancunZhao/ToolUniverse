@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 from .cspec_combination import build_combination_material, page_visible_text
+from .cspec_material import fetch_attachment, resolve_attachments
 from .cspec_points import build_gn019_point_material
 from .cspec_scope import (
     MITOCHONDRIAL_SCOPE,
@@ -509,23 +510,37 @@ def _official_material(
             )
         if error:
             return None, error
-        attachments = []
+        # Documents the rule set's own Files & Images panel references are
+        # rule material: they must be traceable and available, or the rule
+        # set cannot be executed from this material.
+        referenced, error = resolve_attachments(
+            tool, page_text, rule_set_id, page_url, version
+        )
+        if error:
+            return None, f"referenced rule material cannot be verified: {error}"
+        attachments = referenced["attachments"]
+        # Attachments declared by the API itself (absent in the live detail
+        # response) are documents too, and go through the same bounded fetch.
         for attachment in (entry.get("specification") or {}).get("attachments") or []:
             attachment_url = (
                 attachment.get("url") if isinstance(attachment, dict) else attachment
             )
             if not isinstance(attachment_url, str) or not attachment_url.strip():
                 return None, "an official attachment has no usable URL"
-            attachment_text = _fetch_text(tool, attachment_url)
-            attachments.append(
+            record, error = fetch_attachment(
+                tool,
                 {
+                    "label": "API attachment",
+                    "kind": "file",
+                    "required": True,
                     "url": attachment_url,
-                    "text": attachment_text,
-                    "sha256": hashlib.sha256(
-                        attachment_text.encode("utf-8")
-                    ).hexdigest(),
-                }
+                    "page_version": version,
+                    "linked_from": entry.get("api_url"),
+                },
             )
+            if record is None:
+                return None, f"referenced rule material cannot be verified: {error}"
+            attachments.append(record)
         return (
             {
                 "official_page": {
@@ -541,6 +556,7 @@ def _official_material(
                     ).hexdigest(),
                 },
                 "attachments": attachments,
+                "attachment_material": referenced["attachment_material"],
                 "combination": combination,
             },
             None,
@@ -646,6 +662,14 @@ def _freeze(
     }
     if scope_exclusions:
         data["scope_exclusions"] = scope_exclusions
+    if "attachment_material" in material:
+        # The short receipt carries every attachment's provenance; the bounded
+        # extracted text stays in the snapshot.
+        data["attachment_material"] = material["attachment_material"]
+        data["attachments"] = [
+            {key: value for key, value in item.items() if key != "text"}
+            for item in material.get("attachments") or []
+        ]
     if criterion:
         data["criteria"] = criteria
     directory = _cache_dir()

@@ -4,6 +4,7 @@ import hashlib
 from typing import Any, Dict, List, Optional
 
 from .cspec_combination import COMBINATION_SOURCES, execute_combination_rules
+from .cspec_material import attachment_material_status, discover_attachments
 from .cspec_points import GN019_METHOD, execute_gn019_points
 from .cspec_runtime import _inheritance, _mondo, load_cspec_snapshot
 from .frequency_evidence import (
@@ -22,6 +23,24 @@ def _review(reason: str, detail: Any, spec_id: str = None) -> Dict[str, Any]:
         "classification": None,
         "review_reasons": [reason_data],
     }
+
+
+def _snapshot_review(
+    snapshot: Dict[str, Any], reason: str, detail: Any
+) -> Dict[str, Any]:
+    """A review pause that cites the snapshot's own version-bound page.
+
+    The page the snapshot was frozen from is the proof reference a reviewer
+    can open; a generic, unversioned catalogue link is not.
+    """
+    response = snapshot.get("response") or {}
+    source_url = (response.get("sources") or {}).get("official_page") or (
+        (snapshot.get("public_material") or {}).get("official_page") or {}
+    ).get("url")
+    data = _review(reason, detail, response.get("spec_id"))
+    if source_url:
+        data["review_reasons"][0]["source_url"] = source_url
+    return data
 
 
 def _resolution_block(snapshot: Dict[str, Any]) -> Dict[str, Any]:
@@ -147,6 +166,45 @@ def validate_frequency_evidence(
     return {"frequency_validations": validations}
 
 
+def verify_attachment_material(snapshot: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Pause unless every document the rule set references is verified.
+
+    A snapshot written before attachments were verified cannot say whether its
+    rule set referenced a decision tree or a scoring table, so its stored page
+    is read again here: any referenced document, or a page without markup,
+    pauses and asks for a re-resolution instead of silently executing without
+    the material. A page that provably references nothing stays executable.
+    """
+    response = snapshot["response"]
+    material = snapshot.get("public_material") or {}
+    status, detail = attachment_material_status(material)
+    if status == "verified":
+        return None
+    if status == "unverified":
+        return _snapshot_review(snapshot, "rule_material_unverified", detail)
+    page = material.get("official_page") or {}
+    items, error = discover_attachments(
+        page.get("text") or "",
+        response.get("rule_set_id"),
+        page.get("url") or "",
+        response.get("version"),
+    )
+    referenced = [item["label"] for item in items or [] if item.get("required")]
+    if error or referenced:
+        return _snapshot_review(
+            snapshot,
+            "attachments_unverified",
+            {
+                "snapshot": "predates attachment verification",
+                "page_version": response.get("version"),
+                "referenced_documents": referenced or None,
+                "discovery": error,
+                "action": "re-resolve the scene with ClinGen_resolve_cspec",
+            },
+        )
+    return None
+
+
 def execute_resolution_snapshot(
     snapshot: Dict[str, Any],
     evidence: List[Dict[str, Any]],
@@ -175,6 +233,12 @@ def execute_resolution_snapshot(
     scene_error = validate_resolution_scene(snapshot, variant_context)
     if scene_error:
         return _review("cspec_scene_binding_mismatch", scene_error, spec_id)
+    material_gap = verify_attachment_material(snapshot)
+    if material_gap is not None:
+        if verified_method == GN019_METHOD:
+            material_gap["method"] = {"name": verified_method}
+        material_gap["resolution"] = _resolution_block(snapshot)
+        return material_gap
     frequency = validate_frequency_evidence(snapshot, evidence, variant_context)
     if "classification_status" in frequency:
         if verified_method == GN019_METHOD:

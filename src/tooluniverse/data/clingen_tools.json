@@ -1140,7 +1140,7 @@
   },
   {
     "name": "ClinGen_resolve_cspec",
-    "description": "Resolve a gene, MONDO disease and inheritance scene against the current Released ClinGen CSpec index. Returns resolved, no_applicable_spec, unresolved or lookup_failed with a content-addressed resolution_id and public-rule snapshot. Every new interpretation reconfirms the current index; only an explicit snapshot_id replays a historical offline snapshot. Replay returns a distinct content-addressed historical resolution_id with replayed_from bound to the original material, leaves the current snapshot unchanged, and never claims current reconfirmation; pass the returned historical ID to ACMG_calculate_classification. The short response returns combination_method to copy directly into the calculator: cspec_combination_v1 for GN094/GN003, gn019_point_v1 for GN019 2.1 rule set 635003681, or tavtigian2020 for no_applicable_spec. Includes verifiable API, same-version official-page and assertion-method provenance. Optional criterion expansion is off by default.",
+    "description": "Resolve a gene, MONDO disease and inheritance scene against the current Released ClinGen CSpec index. Returns resolved, no_applicable_spec, unresolved or lookup_failed with a content-addressed resolution_id and public-rule snapshot. Every new interpretation reconfirms the current index; only an explicit snapshot_id replays a historical offline snapshot. Replay returns a distinct content-addressed historical resolution_id with replayed_from bound to the original material, leaves the current snapshot unchanged, and never claims current reconfirmation; pass the returned historical ID to ACMG_calculate_classification. The short response returns combination_method to copy directly into the calculator: cspec_combination_v1 when the version-bound page carries the official Rules for Combining Criteria table, gn019_point_v1 for the verified GN019 2.1 rule set 635003681, or tavtigian2020 for no_applicable_spec. A rule set with no index gene binding is judged by the title of its own panel on the page bound to its version: scope_exclusions lists each known-inapplicable rule set with that evidence (a mitochondrial-only rule set is never applicable to a nuclear gene), while any candidate whose scope cannot be verified leaves the resolution unresolved. Every document the selected rule set references under Files & Images is fetched from the official provider, hashed and reported under attachments with page_version and document_version kept apart; a required document that is unavailable leaves the resolution unresolved. Includes verifiable API, same-version official-page and assertion-method provenance. Optional criterion expansion is off by default.",
     "type": "ClinGenTool",
     "parameter": {
       "type": "object",
@@ -1202,7 +1202,23 @@
           "type": ["string", "null"],
           "description": "Original current resolution_id; present only on an independently verifiable historical replay receipt."
         },
-        "snapshot_reused": {"type": "boolean"}
+        "snapshot_reused": {"type": "boolean"},
+        "scope_exclusions": {
+          "type": "array",
+          "description": "Rule sets judged inapplicable for the gene from a registered scope statement on their version-bound page. Each entry carries specification_id, version, rule_set_id, scope, scope_statement and a verification block (basis, status verified or page_unavailable, page_url, displayed_version, page_sha256). Absent when none was considered."
+        },
+        "bound_scenes": {
+          "type": "array",
+          "description": "On an unresolved scene mismatch: the disease and mode-of-inheritance bindings of the gene's Released specifications, so a reviewer sees exactly what differs from the requested scene."
+        },
+        "attachments": {
+          "type": "array",
+          "description": "For a resolved specification: every file and image the rule set references under Files & Images. Files carry status verified, url, media_type, bytes, sha256 of the raw bytes, filename, page_version (the page that links the document), linked_from, and document_version reported independently (null with document_version_status unstated_in_document when the document states none) plus bounded document_metadata. Images are fetched only to prove they are reachable; one that is not is status unavailable and never blocks. Extracted text stays in the snapshot."
+        },
+        "attachment_material": {
+          "type": "object",
+          "description": "Counts for the resolved rule set: version, rule_set_id, coverage files_panel, referenced, required, verified and unavailable_images."
+        }
       },
       "required": ["resolution_status"]
     },

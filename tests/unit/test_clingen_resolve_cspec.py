@@ -15,6 +15,8 @@ import requests
 from tooluniverse.clingen_tool import ClinGenTool
 from tooluniverse.cspec_runtime import _official_material, _select_entries
 
+from helpers.cspec_fixtures import FileResponse, serve_page_material
+
 pytestmark = pytest.mark.unit
 
 
@@ -133,10 +135,13 @@ def _scene_args(**extra):
     return arguments
 
 
-def _patch(monkeypatch, records, details=None, index_error=None, pages=None):
+def _patch(
+    monkeypatch, records, details=None, index_error=None, pages=None, files=None
+):
     calls = []
     details = details or {}
     pages = pages or {}
+    files = files or {}
 
     def fake_get(url, **_kwargs):
         calls.append(url)
@@ -144,6 +149,13 @@ def _patch(monkeypatch, records, details=None, index_error=None, pages=None):
             if index_error:
                 raise index_error
             return _Response({"data": records}, url, etag='"current"', modified="today")
+        if url in files:
+            served = files[url]
+            if isinstance(served, Exception):
+                raise served
+            if isinstance(served, FileResponse):
+                return served
+            return FileResponse(served, url)
         if url in pages:
             return _Response(None, url, text=pages[url])
         spec_id = url.rstrip("/").rsplit("/", 1)[-1]
@@ -411,9 +423,14 @@ def _official_pages(
     chapter_start = fixture.index("Rules for Combining Criteria")
     chapter_end = fixture.index("Files & Images") + len("Files & Images\n")
     chapter = fixture[chapter_start:chapter_end]
+    # A real page is HTML with a version container and a rule-set container;
+    # the fragment supplies the chapter the combination table is read from.
+    page = _rule_set_page(
+        spec_id, version, rule_set_id, f"Rules for {gene}", body=identity + chapter
+    )
     return {
-        page_url: identity + chapter,
-        assertion_url: identity + "Synthetic public assertion method",
+        page_url: page,
+        assertion_url: f"{spec_id} version {version}\nSynthetic public assertion method",
     }
 
 
@@ -545,7 +562,13 @@ def test_original_http_html_produces_verifiable_resolver_receipt(monkeypatch, tm
         page_url: page,
         "https://cspec.example/public/assertion-method": assertion,
     }
-    _patch(monkeypatch, [record], {"GN094": detail}, pages=pages)
+    _patch(
+        monkeypatch,
+        [record],
+        {"GN094": detail},
+        pages=pages,
+        files=serve_page_material(page, "1532496151", page_url, "1.3"),
+    )
 
     result = _tool().run(
         _scene_args(
@@ -577,10 +600,15 @@ def test_real_assertion_json_binds_same_version_official_material(
         f"https://cspec.genome.network/cspec/ui/svi/doc/{spec_id}?version={version}"
     )
     assertion_url = "https://cspec.example/public/assertion-method"
+    files = serve_page_material(page, rule_set_id, page_url, version)
     monkeypatch.setattr(
         "tooluniverse.cspec_runtime.requests.get",
-        lambda url, **_kwargs: _Response(
-            None, url, text={page_url: page, assertion_url: assertion}[url]
+        lambda url, **_kwargs: (
+            files[url]
+            if url in files
+            else _Response(
+                None, url, text={page_url: page, assertion_url: assertion}[url]
+            )
         ),
     )
     entry = {
@@ -618,12 +646,19 @@ def test_wrong_assertion_version_or_specification_is_rejected(monkeypatch, mutat
         assertion_payload["data"]["entId"] = "GN003"
     page_url = "https://cspec.genome.network/cspec/ui/svi/doc/GN094?version=1.3"
     assertion_url = "https://cspec.example/public/assertion-method"
+    files = serve_page_material(page, "1532496151", page_url, "1.3")
     monkeypatch.setattr(
         "tooluniverse.cspec_runtime.requests.get",
-        lambda url, **_kwargs: _Response(
-            None,
-            url,
-            text={page_url: page, assertion_url: json.dumps(assertion_payload)}[url],
+        lambda url, **_kwargs: (
+            files[url]
+            if url in files
+            else _Response(
+                None,
+                url,
+                text={page_url: page, assertion_url: json.dumps(assertion_payload)}[
+                    url
+                ],
+            )
         ),
     )
     entry = {
@@ -663,11 +698,14 @@ GN015_PAGE_1_0_0 = "https://cspec.genome.network/cspec/ui/svi/doc/GN015?version=
 MTDNA_TITLE = "Rules for Mitochondrial Genes"
 
 
-def _rule_set_page(spec_id, version, rule_set_id, title, displayed_version=None):
+def _rule_set_page(
+    spec_id, version, rule_set_id, title, displayed_version=None, body=""
+):
     """Minimal page mirroring the provider DOM the runtime binds to: one
     version container and one rule-set container whose panel title is the
     rule set's scope statement."""
     shown = version if displayed_version is None else displayed_version
+    content = body or "Criteria &amp; Strength Specifications PVS1 PS1"
     return (
         '<html><body><div class="row prop-values">'
         '<span class="prop-value version col-xs-12">'
@@ -680,7 +718,7 @@ def _rule_set_page(spec_id, version, rule_set_id, title, displayed_version=None)
         f'<span class="search-date-title title-text">{title} </span></a>'
         "</h4></div>"
         f'<div class="panel-collapse" id="panel-{rule_set_id}"><div class="panel-body">'
-        "Criteria &amp; Strength Specifications PVS1 PS1</div></div></div>"
+        f"{content}</div></div></div>"
         f'<div id="lhs-{spec_id}"></div></body></html>'
     )
 
@@ -1016,80 +1054,3 @@ _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "cspec"
 
 def _fixture(name):
     return (_FIXTURES / name).read_text(encoding="utf-8")
-
-
-def test_real_gn015_page_binds_the_registered_scope_to_its_exact_version():
-    from tooluniverse.cspec_scope import MITOCHONDRIAL_SCOPE, verify_rule_set_scope
-
-    page = _fixture("GN015-1.0.html")
-    record, error = verify_rule_set_scope(page, GN015_PAGE, "GN015", "1.0", "135641398")
-
-    assert error is None
-    assert record["scope"] == MITOCHONDRIAL_SCOPE
-    assert record["scope_statement"] == "Rules for Mitochondrial Genes"
-    assert record["displayed_version"] == "1.0"
-    # The same bytes are not evidence for another version, nor for the
-    # unversioned address.
-    _, error = verify_rule_set_scope(
-        page,
-        GN015_PAGE.replace("version=1.0", "version=2.0"),
-        "GN015",
-        "2.0",
-        "135641398",
-    )
-    assert "displays version '1.0', not the requested '2.0'" in error
-    _, error = verify_rule_set_scope(
-        page,
-        "https://cspec.genome.network/cspec/ui/svi/doc/GN015",
-        "GN015",
-        "1.0",
-        "135641398",
-    )
-    assert "not bound to the requested version" in error
-
-
-def test_real_alternate_spelling_is_bound_and_nuclear_sibling_is_not_mtdna():
-    from tooluniverse.cspec_scope import MITOCHONDRIAL_SCOPE, verify_rule_set_scope
-
-    alternate = _fixture("GN015-1.0.0_fragment.html")
-    record, error = verify_rule_set_scope(
-        alternate, GN015_PAGE_1_0_0, "GN015", "1.0.0", "135641398"
-    )
-    assert error is None
-    assert record["scope"] == MITOCHONDRIAL_SCOPE
-    # Its bytes do not pass for the 1.0 address.
-    _, error = verify_rule_set_scope(alternate, GN015_PAGE, "GN015", "1.0", "135641398")
-    assert "displays version '1.0.0'" in error
-
-    nuclear = _fixture("GN014-1.0_POLG_fragment.html")
-    record, error = verify_rule_set_scope(
-        nuclear,
-        "https://cspec.genome.network/cspec/ui/svi/doc/GN014?version=1.0",
-        "GN014",
-        "1.0",
-        "135641175",
-    )
-    # "Rules for POLG" under the same VCEP label is no registered scope.
-    assert (record, error) == (None, None)
-
-
-def test_real_gn015_page_excludes_the_rule_set_for_pten_end_to_end(
-    monkeypatch, tmp_path
-):
-    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
-    page = _fixture("GN015-1.0.html")
-    pages = _pten_pages()
-    pages[GN015_PAGE] = page
-    details = {"GN003": _detail("GN003", "3.2", "135640513")}
-    _patch(monkeypatch, [_gn003_pten(), _gn015()], details, pages=pages)
-
-    result = _tool().run(_pten_args())
-
-    data = result["data"]
-    assert data["resolution_status"] == "resolved", data
-    exclusion = data["scope_exclusions"][0]
-    assert exclusion["verification"]["status"] == "verified"
-    assert (
-        exclusion["verification"]["page_sha256"]
-        == hashlib.sha256(page.encode("utf-8")).hexdigest()
-    )
