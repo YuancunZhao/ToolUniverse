@@ -1,9 +1,11 @@
 """Offline contract tests for ClinGen_resolve_cspec.
 
-All specifications are synthetic public-rule fixtures. No patient data or
-external case attachment is used, and no test reaches the network.
+All specifications are public-rule documents: synthetic fixtures plus a few
+pages of the public ClinGen registry captured on 2026-12-01. No patient data
+or external case attachment is used, and no test reaches the network.
 """
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -644,3 +646,450 @@ def test_wrong_assertion_version_or_specification_is_rejected(monkeypatch, mutat
 
     assert material is None
     assert ("version" if mutation == "version" else "specification") in error
+
+
+# --------------------------------------------------------------------------- #
+# P0 (2026-12-01): scope of rule sets that carry no index-level gene binding.
+#
+# Live evidence of that day: the Released index holds exactly one such record,
+# GN015 / "1.0" / rule set 135641398, whose version-bound page titles the rule
+# set "Rules for Mitochondrial Genes". Its sibling GN014 (nuclear genes such as
+# POLG) carries the identical VCEP label and also says "mitochondrial", so the
+# scope signal must be the rule set's own title on the version-bound page --
+# never a label, a keyword or an unversioned page.
+# --------------------------------------------------------------------------- #
+GN015_PAGE = "https://cspec.genome.network/cspec/ui/svi/doc/GN015?version=1.0"
+GN015_PAGE_1_0_0 = "https://cspec.genome.network/cspec/ui/svi/doc/GN015?version=1.0.0"
+MTDNA_TITLE = "Rules for Mitochondrial Genes"
+
+
+def _rule_set_page(spec_id, version, rule_set_id, title, displayed_version=None):
+    """Minimal page mirroring the provider DOM the runtime binds to: one
+    version container and one rule-set container whose panel title is the
+    rule set's scope statement."""
+    shown = version if displayed_version is None else displayed_version
+    return (
+        '<html><body><div class="row prop-values">'
+        '<span class="prop-value version col-xs-12">'
+        '<span class="prop">Version</span> : '
+        f'<span class="value">{shown}</span></span></div>'
+        f'<div id="ruleSet-{rule_set_id}" class="panel panel-default ruleset">'
+        '<div class="panel-heading"><h4 class="panel-title">'
+        f'<a data-toggle="collapse" data-parent="#ruleSet-{rule_set_id}" '
+        f'href="#panel-{rule_set_id}" data-cspec-ruleset="{rule_set_id}">'
+        f'<span class="search-date-title title-text">{title} </span></a>'
+        "</h4></div>"
+        f'<div class="panel-collapse" id="panel-{rule_set_id}"><div class="panel-body">'
+        "Criteria &amp; Strength Specifications PVS1 PS1</div></div></div>"
+        f'<div id="lhs-{spec_id}"></div></body></html>'
+    )
+
+
+def _gn015(version="1.0", rule_set_id="135641398"):
+    return _record(
+        spec_id="GN015",
+        version=version,
+        rule_set_id=rule_set_id,
+        bound=False,
+    )
+
+
+def _gn003_pten():
+    return _record(
+        spec_id="GN003",
+        gene="PTEN",
+        version="3.2",
+        rule_set_id="135640513",
+        disease="MONDO:0017623",
+    )
+
+
+def _pten_pages():
+    return _official_pages(
+        spec_id="GN003",
+        version="3.2",
+        rule_set_id="135640513",
+        gene="PTEN",
+        disease="MONDO:0017623",
+    )
+
+
+def _pten_args(**extra):
+    arguments = {"gene": "PTEN", "mondo_id": "MONDO:0017623", "inheritance_id": "AD"}
+    arguments.update(extra)
+    return arguments
+
+
+def test_nuclear_gene_resolves_under_its_own_spec_and_records_verified_exclusion(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    pages = _pten_pages()
+    pages[GN015_PAGE] = _rule_set_page("GN015", "1.0", "135641398", MTDNA_TITLE)
+    details = {"GN003": _detail("GN003", "3.2", "135640513")}
+    calls = _patch(monkeypatch, [_gn003_pten(), _gn015()], details, pages=pages)
+
+    result = _tool().run(_pten_args())
+
+    data = result["data"]
+    assert data["resolution_status"] == "resolved", data
+    assert (data["spec_id"], data["version"], data["rule_set_id"]) == (
+        "GN003",
+        "3.2",
+        "135640513",
+    )
+    # The mtDNA-only rule set is accounted for, not applicable and not pending.
+    assert data["candidates"] == []
+    exclusion = data["scope_exclusions"][0]
+    assert len(data["scope_exclusions"]) == 1
+    assert exclusion["specification_id"] == "GN015"
+    assert exclusion["version"] == "1.0"
+    assert exclusion["rule_set_id"] == "135641398"
+    assert exclusion["scope"] == "mitochondrial_reference_genome_genes"
+    assert exclusion["scope_statement"] == MTDNA_TITLE
+    assert exclusion["reason"] == "gene_not_in_rule_set_scope"
+    verification = exclusion["verification"]
+    assert verification["status"] == "verified"
+    assert verification["page_url"] == GN015_PAGE
+    assert verification["displayed_version"] == "1.0"
+    assert len(verification["page_sha256"]) == 64
+    assert calls.count(GN015_PAGE) == 1
+    # The exclusion is part of the frozen, replayable material.
+    snapshot = json.loads((tmp_path / f"{data['resolution_id']}.json").read_text())
+    assert snapshot["public_material"]["scope_exclusions"] == data["scope_exclusions"]
+
+
+def test_nuclear_gene_without_specification_is_generic_after_verified_exclusion(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    pages = {GN015_PAGE: _rule_set_page("GN015", "1.0", "135641398", MTDNA_TITLE)}
+    _patch(monkeypatch, [_gn015()], pages=pages)
+
+    result = _tool().run({"gene": "POLG"})
+
+    data = result["data"]
+    assert data["resolution_status"] == "no_applicable_spec", data
+    assert data["combination_method"] == "tavtigian2020"
+    assert [item["specification_id"] for item in data["scope_exclusions"]] == ["GN015"]
+    assert data["scope_exclusions"][0]["verification"]["status"] == "verified"
+
+
+@pytest.mark.parametrize(
+    "index_version, detail_version, page_url, displayed",
+    [
+        ("1.0.0", "1.0.0", GN015_PAGE_1_0_0, "1.0.0"),
+        (1.0, "1.0", GN015_PAGE, "1.0"),
+    ],
+    ids=["alternate-spelling", "numeric-index-version"],
+)
+def test_other_gn015_shapes_are_excluded_only_through_official_binding(
+    monkeypatch, tmp_path, index_version, detail_version, page_url, displayed
+):
+    # Search leaves these shapes as candidates (the local pin is exact). The
+    # resolver may still exclude them for a nuclear gene, but only after the
+    # version-bound page displays that version and titles the rule set with
+    # the registered scope statement.
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    pages = _pten_pages()
+    pages[page_url] = _rule_set_page("GN015", displayed, "135641398", MTDNA_TITLE)
+    gn015 = _gn015(version=index_version)
+    details = {
+        "GN003": _detail("GN003", "3.2", "135640513"),
+        "GN015": _detail("GN015", detail_version, "135641398", genes=[]),
+    }
+    _patch(monkeypatch, [_gn003_pten(), gn015], details, pages=pages)
+
+    result = _tool().run(_pten_args())
+
+    data = result["data"]
+    assert data["resolution_status"] == "resolved", data
+    assert data["spec_id"] == "GN003"
+    exclusion = data["scope_exclusions"][0]
+    assert exclusion["version"] == displayed
+    assert exclusion["verification"]["page_url"] == page_url
+    assert exclusion["verification"]["displayed_version"] == displayed
+
+
+def test_unregistered_scope_title_leaves_the_candidate_unresolved(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    pages = _pten_pages()
+    pages[GN015_PAGE_1_0_0] = _rule_set_page(
+        "GN015", "1.0.0", "135641398", "Rules for Mitochondrial and Nuclear Genes"
+    )
+    details = {
+        "GN003": _detail("GN003", "3.2", "135640513"),
+        "GN015": _detail("GN015", "1.0.0", "135641398", genes=[]),
+    }
+    _patch(monkeypatch, [_gn003_pten(), _gn015("1.0.0")], details, pages=pages)
+
+    result = _tool().run(_pten_args())
+
+    data = result["data"]
+    assert data["resolution_status"] == "unresolved"
+    assert "GN015" in data["reason"]
+    assert "scope" in data["reason"]
+    assert [item["specification_id"] for item in data["candidates"]] == ["GN015"]
+    assert data.get("scope_exclusions", []) == []
+
+
+def test_page_version_must_equal_the_requested_version(monkeypatch, tmp_path):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    pages = _pten_pages()
+    # The 1.0.0 address answers with a page that displays 1.0: not bound.
+    pages[GN015_PAGE_1_0_0] = _rule_set_page(
+        "GN015", "1.0.0", "135641398", MTDNA_TITLE, displayed_version="1.0"
+    )
+    details = {
+        "GN003": _detail("GN003", "3.2", "135640513"),
+        "GN015": _detail("GN015", "1.0.0", "135641398", genes=[]),
+    }
+    _patch(monkeypatch, [_gn003_pten(), _gn015("1.0.0")], details, pages=pages)
+
+    result = _tool().run(_pten_args())
+
+    data = result["data"]
+    assert data["resolution_status"] == "unresolved"
+    assert "version" in data["reason"]
+    assert data.get("scope_exclusions", []) == []
+
+
+def test_mt_dna_gene_keeps_gn015_as_an_in_scope_candidate(monkeypatch, tmp_path):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    pages = {GN015_PAGE: _rule_set_page("GN015", "1.0", "135641398", MTDNA_TITLE)}
+    detail = _detail("GN015", "1.0", "135641398", genes=[])
+    _patch(monkeypatch, [_gn015()], {"GN015": detail}, pages=pages)
+
+    result = _tool().run(
+        {"gene": "MT-ND1", "mondo_id": "MONDO:0005338", "inheritance_id": "AD"}
+    )
+
+    data = result["data"]
+    assert data["resolution_status"] == "unresolved"
+    assert data.get("scope_exclusions", []) == []
+    candidate = data["candidates"][0]
+    assert candidate["specification_id"] == "GN015"
+    assert candidate["rule_set_scope"] == {
+        "scope": "mitochondrial_reference_genome_genes",
+        "scope_statement": MTDNA_TITLE,
+        "page_url": GN015_PAGE,
+    }
+
+
+def test_pinned_exclusion_contradicted_by_the_version_bound_page_fails_closed(
+    monkeypatch, tmp_path
+):
+    # The local pin still filtered GN015 at search time, but the page bound to
+    # version 1.0 no longer carries the registered title: the pin is stale and
+    # the gene may not fall back to generic rules on it.
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    pages = {
+        GN015_PAGE: _rule_set_page("GN015", "1.0", "135641398", "Rules for All Genes")
+    }
+    _patch(monkeypatch, [_gn015()], pages=pages)
+
+    result = _tool().run({"gene": "MYOC"})
+
+    data = result["data"]
+    assert data["resolution_status"] == "unresolved"
+    assert "GN015" in data["reason"]
+    assert data.get("scope_exclusions", []) == []
+
+
+def test_pinned_exclusion_with_unreachable_page_is_disclosed_not_hidden(
+    monkeypatch, tmp_path
+):
+    # The exact pinned identity was verified against frozen evidence; a page
+    # that cannot be fetched now is disclosed on the exclusion instead of
+    # silently passing as freshly verified.
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    calls = []
+
+    def routed(url, **_kwargs):
+        calls.append(url)
+        if url == GN015_PAGE:
+            raise requests.exceptions.Timeout("scope page timeout")
+        return _Response({"data": [_gn015()]}, url, etag='"current"')
+
+    monkeypatch.setattr("tooluniverse.clingen_tool.requests.get", routed)
+
+    result = _tool().run({"gene": "MYOC"})
+
+    data = result["data"]
+    assert data["resolution_status"] == "no_applicable_spec", data
+    exclusion = data["scope_exclusions"][0]
+    assert exclusion["verification"]["status"] == "page_unavailable"
+    assert "Timeout" in exclusion["verification"]["error"]
+    assert calls.count(GN015_PAGE) == 1
+
+
+def test_non_pinned_shape_with_unreachable_page_stays_unresolved(monkeypatch, tmp_path):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    detail = _detail("GN015", "1.0.0", "135641398", genes=[])
+
+    def routed(url, **_kwargs):
+        if url == GN015_PAGE_1_0_0:
+            raise requests.exceptions.Timeout("scope page timeout")
+        if url.endswith("/cspec/api/svis"):
+            return _Response({"data": [_gn015("1.0.0")]}, url)
+        return _Response(detail, url)
+
+    monkeypatch.setattr("tooluniverse.clingen_tool.requests.get", routed)
+
+    result = _tool().run({"gene": "MYOC"})
+
+    data = result["data"]
+    assert data["resolution_status"] == "unresolved"
+    assert "GN015" in data["reason"]
+    assert data.get("scope_exclusions", []) == []
+
+
+def test_nuclear_sibling_document_is_not_mitochondrial_scope(monkeypatch, tmp_path):
+    # GN014 shares GN015's VCEP label and mentions mitochondria, but its POLG
+    # rule set is titled "Rules for POLG" and is a nuclear document. POLG keeps
+    # GN014 as its own candidate; GN015 is excluded.
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    gn014 = _record(
+        spec_id="GN014",
+        gene="POLG",
+        version="1.0",
+        rule_set_id="135641175",
+        disease="MONDO:0044970",
+        bound=False,
+    )
+    gn014["ruleSets"][0]["genes"] = [
+        {"@type": "Gene", "label": "POLG", "diseases": [{"label": "MONDO:0044970"}]}
+    ]
+    gn014_page = "https://cspec.genome.network/cspec/ui/svi/doc/GN014?version=1.0"
+    pages = {
+        GN015_PAGE: _rule_set_page("GN015", "1.0", "135641398", MTDNA_TITLE),
+        gn014_page: _rule_set_page("GN014", "1.0", "135641175", "Rules for POLG"),
+    }
+    details = {
+        "GN014": _detail("GN014", "1.0", "135641175", genes=[]),
+    }
+    _patch(monkeypatch, [gn014, _gn015()], details, pages=pages)
+
+    result = _tool().run(
+        {"gene": "POLG", "mondo_id": "MONDO:0044970", "inheritance_id": "AR"}
+    )
+
+    data = result["data"]
+    assert data["resolution_status"] == "unresolved"
+    assert [item["specification_id"] for item in data["candidates"]] == ["GN014"]
+    assert data["reason"]
+    assert "scene" not in data["reason"]
+    assert [item["specification_id"] for item in data["scope_exclusions"]] == ["GN015"]
+
+
+def test_gene_bound_to_another_disease_or_mode_reports_the_bound_scenes(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    details = {"GN003": _detail("GN003", "3.2", "135640513")}
+    _patch(monkeypatch, [_gn003_pten()], details, pages=_pten_pages())
+
+    other_disease = _tool().run(
+        _pten_args(mondo_id="MONDO:0000001", inheritance_id="HP:0000007")
+    )["data"]
+    assert other_disease["resolution_status"] == "unresolved"
+    assert "different disease or mode" in other_disease["reason"]
+    bound = other_disease["bound_scenes"][0]
+    assert bound["specification_id"] == "GN003"
+    assert bound["diseases"] == [
+        {"mondo_id": "MONDO:0017623", "inheritance": ["Autosomal dominant inheritance"]}
+    ]
+
+    wrong_mode = _tool().run(_pten_args(inheritance_id="AR"))["data"]
+    assert wrong_mode["resolution_status"] == "unresolved"
+    assert "different disease or mode" in wrong_mode["reason"]
+
+
+# --------------------------------------------------------------------------- #
+# Real provider bytes: the scope reading is bound to the markup the registry
+# actually serves, not only to the synthetic page above.
+# --------------------------------------------------------------------------- #
+_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "cspec"
+
+
+def _fixture(name):
+    return (_FIXTURES / name).read_text(encoding="utf-8")
+
+
+def test_real_gn015_page_binds_the_registered_scope_to_its_exact_version():
+    from tooluniverse.cspec_scope import MITOCHONDRIAL_SCOPE, verify_rule_set_scope
+
+    page = _fixture("GN015-1.0.html")
+    record, error = verify_rule_set_scope(page, GN015_PAGE, "GN015", "1.0", "135641398")
+
+    assert error is None
+    assert record["scope"] == MITOCHONDRIAL_SCOPE
+    assert record["scope_statement"] == "Rules for Mitochondrial Genes"
+    assert record["displayed_version"] == "1.0"
+    # The same bytes are not evidence for another version, nor for the
+    # unversioned address.
+    _, error = verify_rule_set_scope(
+        page,
+        GN015_PAGE.replace("version=1.0", "version=2.0"),
+        "GN015",
+        "2.0",
+        "135641398",
+    )
+    assert "displays version '1.0', not the requested '2.0'" in error
+    _, error = verify_rule_set_scope(
+        page,
+        "https://cspec.genome.network/cspec/ui/svi/doc/GN015",
+        "GN015",
+        "1.0",
+        "135641398",
+    )
+    assert "not bound to the requested version" in error
+
+
+def test_real_alternate_spelling_is_bound_and_nuclear_sibling_is_not_mtdna():
+    from tooluniverse.cspec_scope import MITOCHONDRIAL_SCOPE, verify_rule_set_scope
+
+    alternate = _fixture("GN015-1.0.0_fragment.html")
+    record, error = verify_rule_set_scope(
+        alternate, GN015_PAGE_1_0_0, "GN015", "1.0.0", "135641398"
+    )
+    assert error is None
+    assert record["scope"] == MITOCHONDRIAL_SCOPE
+    # Its bytes do not pass for the 1.0 address.
+    _, error = verify_rule_set_scope(alternate, GN015_PAGE, "GN015", "1.0", "135641398")
+    assert "displays version '1.0.0'" in error
+
+    nuclear = _fixture("GN014-1.0_POLG_fragment.html")
+    record, error = verify_rule_set_scope(
+        nuclear,
+        "https://cspec.genome.network/cspec/ui/svi/doc/GN014?version=1.0",
+        "GN014",
+        "1.0",
+        "135641175",
+    )
+    # "Rules for POLG" under the same VCEP label is no registered scope.
+    assert (record, error) == (None, None)
+
+
+def test_real_gn015_page_excludes_the_rule_set_for_pten_end_to_end(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    page = _fixture("GN015-1.0.html")
+    pages = _pten_pages()
+    pages[GN015_PAGE] = page
+    details = {"GN003": _detail("GN003", "3.2", "135640513")}
+    _patch(monkeypatch, [_gn003_pten(), _gn015()], details, pages=pages)
+
+    result = _tool().run(_pten_args())
+
+    data = result["data"]
+    assert data["resolution_status"] == "resolved", data
+    exclusion = data["scope_exclusions"][0]
+    assert exclusion["verification"]["status"] == "verified"
+    assert (
+        exclusion["verification"]["page_sha256"]
+        == hashlib.sha256(page.encode("utf-8")).hexdigest()
+    )
