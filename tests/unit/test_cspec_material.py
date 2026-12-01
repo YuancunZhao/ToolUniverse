@@ -681,3 +681,47 @@ def test_scope_helper_still_sees_the_mtdna_pin():
     assert _MTDNA_ONLY_SCOPE["scope_statement"] == "Rules for Mitochondrial Genes"
     assert "MT-ND1" in _MTDNA_REFERENCE_GENOME_GENES
     assert callable(resolve_cspec) and callable(_cache_dir)
+
+
+# --------------------------------------------------------------------------- #
+# Found by the live check of 2026-12-01: the registry declares a JPEG as
+# "image/jpg", a common alias of "image/jpeg".
+# --------------------------------------------------------------------------- #
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+
+
+@pytest.mark.parametrize(
+    "declared, media",
+    [
+        ("image/jpg", "image/jpeg"),
+        ("image/jpeg", "image/jpeg"),
+        ("image/pjpeg", "image/jpeg"),
+        ("application/x-pdf", "application/pdf"),
+        ("binary/octet-stream", "application/pdf"),
+    ],
+)
+def test_declared_media_aliases_are_not_mismatches(declared, media):
+    data = JPEG if media == "image/jpeg" else tiny_pdf()
+    record, error = describe_document(
+        {"label": "doc", "kind": "file", "required": True, "url": PDF_URL},
+        data,
+        declared,
+    )
+
+    assert error is None, error
+    assert record["media_type"] == media
+
+
+@pytest.mark.parametrize(
+    "declared, data",
+    [("image/png", JPEG), ("application/pdf", JPEG), ("image/jpeg", tiny_png())],
+)
+def test_a_real_media_mismatch_is_still_refused(declared, data):
+    record, error = describe_document(
+        {"label": "doc", "kind": "file", "required": True, "url": PDF_URL},
+        data,
+        declared,
+    )
+
+    assert record is None
+    assert "does not match the document bytes" in error

@@ -47,6 +47,16 @@ _MAGIC = (
     (b"GIF89a", "image/gif"),
 )
 
+# Labels providers use for the same media type (the registry declares a JPEG
+# as "image/jpg"). Normalised before the bytes are compared, so an alias is
+# not reported as a mismatch while a real one still is.
+_MEDIA_ALIASES = {
+    "image/jpg": "image/jpeg",
+    "image/pjpeg": "image/jpeg",
+    "application/x-pdf": "application/pdf",
+    "binary/octet-stream": "application/octet-stream",
+}
+
 
 def _clean_label(text: str) -> str:
     return " ".join(text.split()).rstrip(":").strip()
@@ -231,6 +241,7 @@ def describe_document(
     """
     record = dict(item)
     declared = (declared_type or "").split(";")[0].strip().lower()
+    declared = _MEDIA_ALIASES.get(declared, declared)
     if not data:
         return None, "document is empty"
     media_type = sniff_media(data)

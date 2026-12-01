@@ -1034,6 +1034,7 @@ def test_gene_bound_to_another_disease_or_mode_reports_the_bound_scenes(
     )["data"]
     assert other_disease["resolution_status"] == "unresolved"
     assert "different disease or mode" in other_disease["reason"]
+    assert other_disease["reason"].endswith("(MONDO:0000001, inheritance HP:0000007)")
     bound = other_disease["bound_scenes"][0]
     assert bound["specification_id"] == "GN003"
     assert bound["diseases"] == [
@@ -1196,3 +1197,98 @@ def test_a_rule_set_with_both_panels_cannot_select_a_method():
     )
 
     assert official_combination_panel(page, "777001") == "both"
+
+
+# --------------------------------------------------------------------------- #
+# Found by the live check of 2026-12-01.
+# --------------------------------------------------------------------------- #
+def test_unresolved_receipt_names_candidates_without_embedding_their_detail(
+    monkeypatch, tmp_path
+):
+    # GN014's API detail is ~220 KB (four rule sets x 28 criteria). A receipt
+    # that has to say "this specification cannot yet be executed" should name
+    # the specification and its rule sets, not carry its whole detail.
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    gn014 = _record(
+        spec_id="GN014",
+        gene="POLG",
+        version="1.0",
+        rule_set_id="135641175",
+        disease="MONDO:0044970",
+    )
+    del gn014["ruleSets"][0]["genes"][0]["diseases"][0]["modeOfInheritance"]
+    detail = _detail("GN014", "1.0", "135641175")
+    detail["label"] = "Synthetic nuclear specification"
+    detail["lastUpdated"] = "2020-04-30"
+    detail["ruleSets"][0]["genes"] = [
+        {"@type": "Gene", "label": "POLG", "diseases": [{"label": "MONDO:0044970"}]}
+    ]
+    _patch(monkeypatch, [gn014], {"GN014": detail})
+
+    data = _tool().run(
+        {"gene": "POLG", "mondo_id": "MONDO:0044970", "inheritance_id": "AR"}
+    )["data"]
+
+    assert data["resolution_status"] == "unresolved"
+    candidate = data["candidates"][0]
+    assert candidate["specification_id"] == "GN014"
+    assert candidate["rule_sets"] == [{"rule_set_id": "135641175", "genes": ["POLG"]}]
+    assert candidate["criterion_count"] == 1  # the synthetic detail defines PM2 only
+    assert candidate["specification"] == {
+        "label": "Synthetic nuclear specification",
+        "cspecStatus": "Released",
+        "lastUpdated": "2020-04-30",
+    }
+    assert "criterion_modifications" not in candidate
+    assert len(json.dumps(data)) < 4000
+
+
+def test_rule_set_with_criteria_but_no_official_combination_panel_says_so(
+    monkeypatch, tmp_path
+):
+    # GN014 and GN015 (2020) publish criterion specifications and no table
+    # for combining them. The reason must name that gap, not a missing
+    # chapter the page never claimed to have.
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    gn014 = _record(
+        spec_id="GN014",
+        gene="POLG",
+        version="1.0",
+        rule_set_id="135641175",
+        disease="MONDO:0044970",
+        inheritance="Autosomal recessive inheritance",
+    )
+    page_url = "https://cspec.genome.network/cspec/ui/svi/doc/GN014?version=1.0"
+    page = _rule_set_page(
+        "GN014",
+        "1.0",
+        "135641175",
+        "Rules for POLG",
+        body=(
+            "<table><tr class='criteria-code child' data-cspec-cc-label='PVS1'>"
+            "<td><div class='cc-item instructions-to-use'>VCEP Specifications: "
+            "Applied per PVS1 flowsheet.</div></td></tr></table>"
+        ),
+    )
+    _patch(
+        monkeypatch,
+        [gn014],
+        {"GN014": _detail("GN014", "1.0", "135641175")},
+        pages={
+            page_url: page,
+            "https://cspec.example/public/assertion-method": (
+                "GN014 version 1.0\nSynthetic public assertion method"
+            ),
+        },
+    )
+
+    data = _tool().run(
+        {"gene": "POLG", "mondo_id": "MONDO:0044970", "inheritance_id": "AR"}
+    )["data"]
+
+    assert data["resolution_status"] == "unresolved"
+    assert (
+        "neither a Rules for Combining Criteria chapter nor a point table"
+        in data["reason"]
+    )
+    assert "no combination method can be derived" in data["reason"]
