@@ -1,0 +1,247 @@
+{
+  "result": {
+    "uids": [
+      "10000001",
+      "10000002",
+      "25741868"
+    ],
+    "10000001": {
+      "uid": "10000001",
+      "pubdate": "2015/Synthetic",
+      "source": "SyntheticFixture",
+      "title": "Synthetic assertion-method reference (fixture, not a real article)",
+      "epubdate": ""
+    },
+    "10000002": {
+      "uid": "10000002",
+      "pubdate": "2019/Synthetic",
+      "source": "SyntheticFixture",
+      "title": "Synthetic functional-evidence reference (fixture, not a real article)",
+      "epubdate": ""
+    },
+    "25741868": {
+      "uid": "25741868",
+      "pubdate": "2015 May",
+      "epubdate": "2015 Mar 5",
+      "source": "Genet Med",
+      "authors": [
+        {
+          "name": "Richards S",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "Aziz N",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "Bale S",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "Bick D",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "Das S",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "Gastier-Foster J",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "Grody WW",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "Hegde M",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "Lyon E",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "Spector E",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "Voelkerding K",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "Rehm HL",
+          "authtype": "Author",
+          "clusterid": ""
+        },
+        {
+          "name": "ACMG Laboratory Quality Assurance Committee",
+          "authtype": "CollectiveName",
+          "clusterid": ""
+        }
+      ],
+      "lastauthor": "Rehm HL",
+      "title": "Standards and guidelines for the interpretation of sequence variants: a joint consensus recommendation of the American College of Medical Genetics and Genomics and the Association for Molecular Pathology.",
+      "sorttitle": "standards and guidelines for the interpretation of sequence variants a joint consensus recommendation of the american college of medical genetics and genomics and the association for molecular pathology",
+      "volume": "17",
+      "issue": "5",
+      "pages": "405-24",
+      "lang": [
+        "eng"
+      ],
+      "nlmuniqueid": "9815831",
+      "issn": "1098-3600",
+      "essn": "1530-0366",
+      "pubtype": [
+        "Consensus Statement",
+        "Journal Article",
+        "Research Support, N.I.H., Extramural"
+      ],
+      "recordstatus": "PubMed - indexed for MEDLINE",
+      "pubstatus": "256",
+      "articleids": [
+        {
+          "idtype": "pubmed",
+          "idtypen": 1,
+          "value": "25741868"
+        },
+        {
+          "idtype": "mid",
+          "idtypen": 8,
+          "value": "NIHMS697486"
+        },
+        {
+          "idtype": "pmc",
+          "idtypen": 8,
+          "value": "PMC4544753"
+        },
+        {
+          "idtype": "pmcid",
+          "idtypen": 5,
+          "value": "pmc-id: PMC4544753;manuscript-id: NIHMS697486;"
+        },
+        {
+          "idtype": "doi",
+          "idtypen": 3,
+          "value": "10.1038/gim.2015.30"
+        },
+        {
+          "idtype": "pii",
+          "idtypen": 4,
+          "value": "S1098-3600(21)03031-8"
+        }
+      ],
+      "history": [
+        {
+          "pubstatus": "received",
+          "date": "2015/01/28 00:00"
+        },
+        {
+          "pubstatus": "accepted",
+          "date": "2015/01/28 00:00"
+        },
+        {
+          "pubstatus": "entrez",
+          "date": "2015/03/06 06:00"
+        },
+        {
+          "pubstatus": "pubmed",
+          "date": "2015/03/06 06:00"
+        },
+        {
+          "pubstatus": "medline",
+          "date": "2016/02/04 06:00"
+        },
+        {
+          "pubstatus": "pmc-release",
+          "date": "2015/11/01 00:00"
+        }
+      ],
+      "references": [
+        {
+          "refsource": "Nat Rev Genet. 2015 May;16(5):256-7. doi: 10.1038/nrg3940.",
+          "reftype": "Comment in",
+          "pmid": 25854183,
+          "note": ""
+        },
+        {
+          "refsource": "Genet Med. 2015 Dec;17(12):1012. doi: 10.1038/gim.2015.150.",
+          "reftype": "Comment in",
+          "pmid": 26540153,
+          "note": ""
+        },
+        {
+          "refsource": "Genet Med. 2015 Dec;17(12):1013-4. doi: 10.1038/gim.2015.151.",
+          "reftype": "Comment in",
+          "pmid": 26562226,
+          "note": ""
+        },
+        {
+          "refsource": "Genet Med. 2018 Dec;20(12):1687-1688. doi: 10.1038/gim.2018.42.",
+          "reftype": "Comment in",
+          "pmid": 29543229,
+          "note": ""
+        },
+        {
+          "refsource": "Genet Med. 2018 Dec;20(12):1689-1690. doi: 10.1038/gim.2018.43.",
+          "reftype": "Comment in",
+          "pmid": 29543230,
+          "note": ""
+        },
+        {
+          "refsource": "Genet Med. 2019 Aug;21(8):1699-1701. doi: 10.1038/s41436-018-0432-7.",
+          "reftype": "Comment in",
+          "pmid": 30670879,
+          "note": ""
+        },
+        {
+          "refsource": "Genet Med. 2020 Aug;22(8):1418-1419. doi: 10.1038/s41436-020-0804-7.",
+          "reftype": "Comment in",
+          "pmid": 32418987,
+          "note": ""
+        },
+        {
+          "refsource": "Genet Med. 2021 Mar;23(3):586. doi: 10.1038/s41436-020-01032-6.",
+          "reftype": "Comment in",
+          "pmid": 33154565,
+          "note": ""
+        }
+      ],
+      "attributes": [
+        "Has Abstract"
+      ],
+      "pmcrefcount": 56,
+      "fulljournalname": "Genetics in medicine : official journal of the American College of Medical Genetics",
+      "elocationid": "doi: 10.1038/gim.2015.30",
+      "doctype": "citation",
+      "srccontriblist": [],
+      "booktitle": "",
+      "medium": "",
+      "edition": "",
+      "publisherlocation": "",
+      "publishername": "",
+      "srcdate": "",
+      "reportnumber": "",
+      "availablefromurl": "",
+      "locationlabel": "",
+      "doccontriblist": [],
+      "docdate": "",
+      "bookname": "",
+      "chapter": "",
+      "sortpubdate": "2015/05/01 00:00",
+      "sortfirstauthor": "Richards S",
+      "vernaculartitle": ""
+    }
+  }
+}
