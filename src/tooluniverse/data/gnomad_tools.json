@@ -1731,5 +1731,494 @@
       "difficulty_level": "beginner",
       "estimated_execution_time": "< 3 seconds"
     }
+  },
+  {
+    "type": "gnomADGetSiteAlleleNumber",
+    "name": "gnomad_get_site_allele_number",
+    "description": "Auditable per-callset site allele number (AN) for a GRCh38 locus from the official gnomAD v4.1 all-sites files (https://gnomad.broadinstitute.org/news/2024-04-gnomad-v4-1/), reported separately for `exome` and `genome`. The browser does not display these numbers and the GraphQL API cannot answer for a non-variant locus, and the public files (1.15 GB / 12.0 GB) have no tabix index, so this tool reads an opt-in per-deployment preindexed copy: set `TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR` to a directory prepared with `scripts/gnomad_prepare_all_sites_index.py` (see docs/gnomad_all_sites_allele_number.md). Nothing is downloaded per call. Without the source every callset is `unavailable`, never `no_row`. Give `chrom`+`pos` (1-based; `chr` prefix optional) and/or a gnomAD `variant_id` (chrom-pos-ref-alt) whose chrom/pos/ref must agree. Each callset reports `an_status` (positive | zero | no_row | unavailable | mismatch | transport_error | source_error), `alternate.status` when a variant is given (observed | ac_zero | absent_from_callset | not_found | transport_error | unavailable | mismatch) and a summary `status`: `verified_positive_an` (row with AN > 0), `covered_no_alternate` (SNV only: positive AN and the allele verified absent from that callset), `alternate_observed`, `zero_denominator` (explicit AN=0 row), `no_row` (locus absent from the file: per the release note zero gnomAD samples had any genotype call there), or the failure states. `no_row` and `zero_denominator` are coverage facts, not zero frequencies; a rate limit (429) or network failure is `transport_error`, never a not-found; a source for another release/dataset/assembly is `mismatch`; an indel's site AN does not establish indel detectability (`detectability.status=uncertain`). AN status is not PM2 evidence by itself. Receipts are stored in the frequency-observation store (`observation_kind=allele_number`) and bind variant, release, assembly and callset exactly; `evaluate_allele_number_observation` refuses any substitution.",
+    "parameter": {
+      "type": "object",
+      "properties": {
+        "chrom": {
+          "type": "string",
+          "description": "Chromosome with or without `chr` ('1', 'chr1', 'X', 'M'); required unless variant_id is given and must agree with it."
+        },
+        "pos": {
+          "type": "integer",
+          "description": "1-based position on `reference_genome`."
+        },
+        "variant_id": {
+          "type": "string",
+          "description": "gnomAD variant id chrom-pos-ref-alt (e.g. '1-55039909-T-C'). When given, chrom/pos are taken from it and the allele is bound through gnomAD's variant API to report whether it is observed in each callset."
+        },
+        "release": {
+          "type": "string",
+          "enum": [
+            "4.1"
+          ],
+          "default": "4.1",
+          "description": "gnomAD release with all-sites files. Only 4.1 exists; any other value is a `mismatch`, never filled from another release."
+        },
+        "dataset": {
+          "type": "string",
+          "enum": [
+            "gnomad_r4"
+          ],
+          "default": "gnomad_r4",
+          "description": "Dataset the all-sites files belong to. Only gnomad_r4 has all-sites files; gnomad_r4_non_ukb is a `mismatch`."
+        },
+        "reference_genome": {
+          "type": "string",
+          "enum": [
+            "GRCh38"
+          ],
+          "default": "GRCh38",
+          "description": "Assembly of the all-sites coordinates."
+        },
+        "callsets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "exome",
+              "genome"
+            ]
+          },
+          "default": [
+            "exome",
+            "genome"
+          ],
+          "description": "Callsets to report. There is no joint all-sites file; 'joint' is rejected."
+        },
+        "include_observation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Store a content-addressed allele_number receipt in the frequency-observation store for each callset with a row outcome (positive, zero, no_row)."
+        }
+      },
+      "required": []
+    },
+    "fields": {
+      "endpoint": "https://gnomad.broadinstitute.org/api"
+    },
+    "return_schema": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "object",
+          "properties": {
+            "chrom": {
+              "type": "string"
+            },
+            "pos": {
+              "type": "integer"
+            },
+            "normalized_position": {
+              "type": "string",
+              "description": "gnomAD all-sites label, e.g. 'chr1:55039909'."
+            },
+            "ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "alt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "variant_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "release": {
+              "type": "string"
+            },
+            "dataset": {
+              "type": "string"
+            },
+            "reference_genome": {
+              "type": "string"
+            },
+            "callsets": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "preindexed_all_sites"
+                  ]
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "provider_url": {
+                  "type": "string"
+                },
+                "manifest_kind": {
+                  "type": "string",
+                  "enum": [
+                    "official",
+                    "fixture"
+                  ],
+                  "description": "`official` only when the data file matched the official size and the manifest declared the official MD5; a `fixture` source is labelled on every receipt and is never evidence."
+                },
+                "release": {
+                  "type": "string"
+                },
+                "release_url": {
+                  "type": "string"
+                },
+                "dataset": {
+                  "type": "string"
+                },
+                "callset": {
+                  "type": "string",
+                  "enum": [
+                    "exome",
+                    "genome"
+                  ]
+                },
+                "reference_genome": {
+                  "type": "string"
+                },
+                "source_url": {
+                  "type": "string",
+                  "description": "Official object URL of the all-sites file this row was derived from."
+                },
+                "file": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "SHA-256 of the local data file, computed at preparation."
+                },
+                "official_md5_base64": {
+                  "type": "string",
+                  "description": "MD5 of the official object per the public GCS listing."
+                },
+                "official_size_bytes": {
+                  "type": "integer"
+                },
+                "size_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "prepared_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "index_format": {
+                  "type": "string"
+                },
+                "columns": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "integrity": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The validated preindexed source, or null when none is configured or it mismatches."
+        },
+        "variant_lookup": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "How the allele was bound through gnomAD's variant API (status, error_code, retryable, per-callset ac/an), or null when no variant was requested."
+        },
+        "callsets": {
+          "type": "array",
+          "description": "One entry per requested callset, in request order.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "callset": {
+                "type": "string",
+                "enum": [
+                  "exome",
+                  "genome"
+                ]
+              },
+              "an": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Allele number at the locus in this callset; null when no row or no lookup succeeded."
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "verified_positive_an",
+                  "covered_no_alternate",
+                  "alternate_observed",
+                  "zero_denominator",
+                  "no_row",
+                  "unavailable",
+                  "mismatch",
+                  "transport_error",
+                  "source_error"
+                ]
+              },
+              "an_status": {
+                "type": "string",
+                "enum": [
+                  "positive",
+                  "zero",
+                  "no_row",
+                  "unavailable",
+                  "mismatch",
+                  "transport_error",
+                  "source_error"
+                ]
+              },
+              "alternate": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "observed",
+                      "ac_zero",
+                      "absent_from_callset",
+                      "not_found",
+                      "not_requested",
+                      "transport_error",
+                      "unavailable",
+                      "mismatch"
+                    ]
+                  },
+                  "ac": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "an": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "description": "Variant-locus AN from the variant API; never used as the all-sites AN."
+                  }
+                }
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "preindexed_all_sites"
+                        ]
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "provider_url": {
+                        "type": "string"
+                      },
+                      "manifest_kind": {
+                        "type": "string",
+                        "enum": [
+                          "official",
+                          "fixture"
+                        ],
+                        "description": "`official` only when the data file matched the official size and the manifest declared the official MD5; a `fixture` source is labelled on every receipt and is never evidence."
+                      },
+                      "release": {
+                        "type": "string"
+                      },
+                      "release_url": {
+                        "type": "string"
+                      },
+                      "dataset": {
+                        "type": "string"
+                      },
+                      "callset": {
+                        "type": "string",
+                        "enum": [
+                          "exome",
+                          "genome"
+                        ]
+                      },
+                      "reference_genome": {
+                        "type": "string"
+                      },
+                      "source_url": {
+                        "type": "string",
+                        "description": "Official object URL of the all-sites file this row was derived from."
+                      },
+                      "file": {
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "SHA-256 of the local data file, computed at preparation."
+                      },
+                      "official_md5_base64": {
+                        "type": "string",
+                        "description": "MD5 of the official object per the public GCS listing."
+                      },
+                      "official_size_bytes": {
+                        "type": "integer"
+                      },
+                      "size_bytes": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "prepared_at": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "index_format": {
+                        "type": "string"
+                      },
+                      "columns": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "integrity": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "row": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The all-sites row (locus, chrom, pos, an, flags) when one exists."
+              },
+              "detectability": {
+                "type": "object",
+                "description": "snv_site | uncertain | not_assessed, with reason/note."
+              },
+              "semantic_note": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "description": "Why the status is a mismatch or failure."
+              },
+              "detail": {},
+              "chrom_labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Labels present in the source when the requested chromosome is not one of them."
+              },
+              "supported_releases": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "observation_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Content-addressed receipt id, when a receipt was stored."
+              },
+              "observation_error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "callset",
+              "an",
+              "status",
+              "an_status",
+              "alternate",
+              "detectability"
+            ]
+          }
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "The stored receipts (same content as callsets[] plus observation_id)."
+        },
+        "queried_at": {
+          "type": "string",
+          "description": "UTC ISO-8601 time of the lookup."
+        },
+        "pm2_note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "callsets",
+        "queried_at"
+      ]
+    },
+    "test_examples": [
+      {
+        "chrom": "1",
+        "pos": 55039909
+      }
+    ],
+    "metadata": {
+      "tags": [
+        "variant",
+        "gnomAD",
+        "allele number",
+        "coverage",
+        "ACMG"
+      ],
+      "difficulty_level": "intermediate",
+      "estimated_execution_time": "< 5 seconds"
+    }
   }
 ]

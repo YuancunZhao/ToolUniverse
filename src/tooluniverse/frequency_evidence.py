@@ -5,7 +5,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 
 def _observation_dir() -> Path:
@@ -183,6 +183,14 @@ def evaluate_frequency_rule(
     """Evaluate one observation without substituting another measure or callset."""
     if rule.get("resolution_status") != "resolved":
         return {"status": "unresolved", "rule": rule}
+    if observation.get("observation_kind") not in {None, "frequency"}:
+        # An allele-number receipt shares this store and id scheme but carries
+        # no frequency; even one that claims an `af` is never scored.
+        return {
+            "status": "unresolved",
+            "reason": "observation_kind_mismatch",
+            "rule": rule,
+        }
     if observation.get("dataset") not in rule["allowed_datasets"]:
         return {
             "status": "unresolved",
@@ -260,4 +268,171 @@ def evaluate_frequency_rule(
         "dataset_release": observation["dataset_release"],
         "reference_genome": observation["reference_genome"],
         "rule": rule,
+    }
+
+
+# --- All-sites allele numbers -------------------------------------------------
+#
+# A site allele number (AN) is a different kind of fact from a frequency: it
+# says how many alleles were callable at a locus in one callset, not how often
+# an allele occurs. It lives in the same content-addressed store as the
+# frequency observations and uses the same binding keys -- dataset, release,
+# assembly, callset, variant -- so a consumer can bind it with the same
+# exactness, and it is tagged `observation_kind="allele_number"` so it can never
+# be mistaken for a frequency measure.
+
+ALLELE_NUMBER_KIND = "allele_number"
+
+AN_STATUSES = (
+    "positive",
+    "zero",
+    "no_row",
+    "unavailable",
+    "mismatch",
+    "transport_error",
+    "source_error",
+)
+
+ALTERNATE_STATUSES = (
+    "observed",
+    "ac_zero",
+    "absent_from_callset",
+    "not_found",
+    "not_requested",
+    "unavailable",
+    "mismatch",
+    "transport_error",
+)
+
+_VERIFIED_ABSENCES = frozenset({"ac_zero", "absent_from_callset", "not_found"})
+
+
+def classify_allele_number(
+    an_status: str, alternate_status: str, allele_specific: bool = True
+) -> str:
+    """One word for a callset's site AN plus, when known, the allele's presence.
+
+    ``covered_no_alternate`` is reserved for the case that earns it: a
+    single-nucleotide allele at a locus with a verified positive AN where the
+    allele is verified absent from that callset. A rate limit, a mismatch, an
+    unknown source or an indel (whose detectability the per-base AN cannot
+    show) all stop at ``verified_positive_an``, so none can be read as a
+    verified absence.
+    """
+    if an_status != "positive":
+        return {"zero": "zero_denominator"}.get(an_status, an_status)
+    if alternate_status == "observed":
+        return "alternate_observed"
+    if allele_specific and alternate_status in _VERIFIED_ABSENCES:
+        return "covered_no_alternate"
+    return "verified_positive_an"
+
+
+def build_allele_number_observation(
+    *,
+    locus: str,
+    chrom: str,
+    pos: int,
+    dataset: str,
+    dataset_release: str,
+    reference_genome: str,
+    callset: str,
+    an: Optional[int],
+    an_status: str,
+    alternate_status: str,
+    alternate_ac: Optional[int] = None,
+    alternate_an: Optional[int] = None,
+    variant_id: Optional[str] = None,
+    detectability: Optional[Dict[str, Any]] = None,
+    source: Optional[Dict[str, Any]] = None,
+    row: Optional[Dict[str, Any]] = None,
+    semantic_note: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build the receipt for one callset's site allele number.
+
+    Only deterministic facts go in: the lookup time is reported on the response,
+    never here, because the id is the content hash and the same observation must
+    resolve to the same id on every lookup. ``observation_id`` is assigned by
+    :func:`store_frequency_observation`.
+    """
+    if an_status not in AN_STATUSES or alternate_status not in ALTERNATE_STATUSES:
+        raise ValueError("unknown allele-number status")
+    allele_specific = bool((detectability or {}).get("allele_specific"))
+    return {
+        "observation_kind": ALLELE_NUMBER_KIND,
+        "variant_id": variant_id,
+        "locus": locus,
+        "chrom": chrom,
+        "pos": pos,
+        "dataset": dataset,
+        "dataset_release": dataset_release,
+        "reference_genome": reference_genome,
+        "callset": callset,
+        "an": an,
+        "an_status": an_status,
+        "alternate_status": alternate_status,
+        "alternate_ac": alternate_ac,
+        "alternate_an": alternate_an,
+        "status": classify_allele_number(an_status, alternate_status, allele_specific),
+        "detectability": detectability,
+        "source": source,
+        "row": row,
+        "semantic_note": semantic_note,
+    }
+
+
+def evaluate_allele_number_observation(
+    expectation: Dict[str, Any], observation: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Bind a stored allele-number receipt to what the caller expects, exactly.
+
+    Dataset, release, assembly and callset must equal the expectation; a
+    variant id or locus, when expected, must equal it too. Nothing is filled
+    from another callset or release, and a receipt of another kind is refused.
+    """
+    observation_id = observation.get("observation_id")
+    if observation.get("observation_kind") != ALLELE_NUMBER_KIND:
+        return {
+            "status": "mismatch",
+            "reason": "observation_kind_mismatch",
+            "observation_id": observation_id,
+        }
+    exact = (
+        ("dataset", "dataset_version_mismatch"),
+        ("dataset_release", "dataset_release_mismatch"),
+        ("reference_genome", "assembly_mismatch"),
+        ("callset", "callset_mismatch"),
+    )
+    for key, reason in exact:
+        if expectation.get(key) != observation.get(key):
+            return {
+                "status": "mismatch",
+                "reason": reason,
+                "expected": expectation.get(key),
+                "found": observation.get(key),
+                "observation_id": observation_id,
+            }
+    for key, reason in (
+        ("variant_id", "variant_mismatch"),
+        ("locus", "locus_mismatch"),
+    ):
+        if expectation.get(key) is not None and expectation.get(key) != observation.get(
+            key
+        ):
+            return {
+                "status": "mismatch",
+                "reason": reason,
+                "expected": expectation.get(key),
+                "found": observation.get(key),
+                "observation_id": observation_id,
+            }
+    return {
+        "status": "verified",
+        "observation_id": observation_id,
+        "callset": observation.get("callset"),
+        "an": observation.get("an"),
+        "an_status": observation.get("an_status"),
+        "alternate_status": observation.get("alternate_status"),
+        "allele_number_status": observation.get("status"),
+        "detectability": observation.get("detectability"),
     }
