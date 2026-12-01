@@ -17,6 +17,25 @@ You evaluate the evidence; the calculator classifies. Never compute the final
 classification or point total yourself — the tool output is the answer of
 record.
 
+## Traps (read before classifying)
+
+- The specification you apply is the specification the resolver selected for
+  the verified gene–disease–inheritance scene. Never carry a specification
+  over from an example, another case, or memory. No gene and no
+  specification is a default, and special criteria or a special combination
+  method apply only to the matched scene.
+- `unresolved` and `lookup_failed` are stops. Only `resolved` applies special
+  criteria and its combination method; only `no_applicable_spec` permits the
+  generic ACMG/AMP 2015 + ClinGen SVI rules.
+- Call the resolver with `mondo_id` and `inheritance_id` even when no
+  specification is expected. A gene-only `no_applicable_spec` receipt has no
+  disease or inheritance in its scene, and the calculator pauses on it with
+  `cspec_scene_binding_mismatch` instead of scoring generically.
+- A tool result with `_truncated: true` is a preview, not the receipt: read
+  `_full_result_file` before acting on it and never on `_preview` alone. An
+  unresolved resolver receipt carries whole candidate details and is the
+  result most likely to exceed the compact-mode size limit.
+
 ## Fixed Pipeline (follow in order)
 
 **1. Confirm the variant and scope.**
@@ -103,6 +122,34 @@ as the verified mapping; do not infer assembly compatibility from a dataset
 prefix. Never substitute AF, FAF99, a single callset or a hand calculation for
 a required joint Grpmax FAF95. Upstream null and a real zero are different.
 Facts you could not obtain are recorded as gaps, not as evidence.
+
+A failed gnomAD call is an unknown, never an absence. HTTP 429, a timeout or
+an exhausted retry leaves PM2/BS1/BA1 unassessed: keep the record
+`not_assessed` or `needs_review` with the failure as the reason and carry it
+in `blocking_issues`. Never mark a frequency criterion `met` on a failed or
+rate-limited lookup, and never turn a retry receipt into AF 0. A lookup miss
+is not a zero either: `variant: null` means the id was not found in that
+dataset, which is what PM2 needs only once the exact dataset, release,
+assembly and callset are confirmed. Check `dataset`, `dataset_release`,
+`reference_genome` and `callset` on every retained observation; a dataset
+other than the rule names is a mismatch, not a substitute. The per-callset
+allele number (exome and genome separately) is site interpretability —
+whether the locus was callable — and never a frequency by itself.
+
+**3b. ClinVar submissions are someone else's assertion.** Call
+`ClinVar_get_submitted_records` with a versioned id (`VCV….<version>`) and
+keep `vcv_version` with the result. Read submissions by
+`classification_type` (`germline`, `somatic_clinical_impact`, `oncogenicity`):
+only `germline` rows speak to a germline classification, and a record whose
+`total_submissions` mixes types has no single germline answer. Select
+germline rows by `classification_type`, never by sample origin, submitter
+name or aggregate total; `origins` such as `de novo` are the submitter's
+observation, not your PS2/PM6. `contributes_to_aggregate_classification`
+says which rows ClinVar counted, not how much they weigh. Report review
+status and submitter per row under `外部专家组结论（引用）`. Submissions are
+not ACMG evidence: they never fill PP5/BP6 (both retired), never supply a
+criterion, and a somatic or oncogenicity row is routed to the somatic
+workflow, not averaged into this one.
 
 For a missense variant with a published missense constraint region (MCR)
 record, verify the versioned MANE transcript, genomic position, and released
@@ -297,10 +344,10 @@ not performing this workflow's classification.
 | Step | Tools |
 |---|---|
 | Validate | `VariantValidator_validate_variant`, `VariantValidator_gene2transcripts`, `Tark_get_mane_transcripts` |
-| CSpec | `ClinGen_resolve_cspec` (current or explicitly historical snapshot), `get_webpage_text_from_url` (same-version official page/attachments) |
+| CSpec | `ClinGen_resolve_cspec` (current or explicitly historical snapshot), `ClinGen_search_cspec` (inspect candidates only; never a substitute for the resolver receipt), `get_webpage_text_from_url` (same-version official page/attachments) |
 | Frequency | `gnomad_get_variant_populations(include_frequency_evidence=true)`, `gnomad_search_variants`, `gnomad_get_variant`, `gnomad_get_gene_constraints`, `MyVariant_query_variants` |
 | Predictions | `MyVariant_query_variants` (REVEL/CADD/AlphaMissense/SpliceAI), `EnsemblVEP_annotate_hgvs` |
-| Clinical DBs | `ClinVar_search_variants`, `ClinVar_get_variant_details`, `civic_get_variants_by_gene`, `ClinGen_get_variant_classifications` (VCEP-classified variants) |
+| Clinical DBs | `ClinVar_search_variants`, `ClinVar_get_variant_details`, `ClinVar_get_submitted_records` (per-submitter rows, typed), `civic_get_variants_by_gene`, `ClinGen_get_variant_classifications` (VCEP-classified variants) |
 | Domains/mechanism | `UniProt_get_function_by_accession`, `InterPro_get_entries_for_protein`, `alphafold_get_prediction` |
 | Regional missense evidence | `ACMG_assess_regional_missense_constraint` after the CSpec resolution and source verification |
 | Literature | `PubMed_search_articles`, `EuropePMC_search_articles` |
