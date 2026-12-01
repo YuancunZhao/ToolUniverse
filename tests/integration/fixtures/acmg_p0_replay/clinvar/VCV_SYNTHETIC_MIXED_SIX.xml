@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- SYNTHETIC FIXTURE: not a real ClinVar record, not a real variant, not a
+     patient. Shape follows the public ClinVar VCV XML (efetch db=clinvar
+     rettype=vcv). Six submissions of mixed classification types exist only to
+     exercise the adapter's per-type behaviour; they are a behaviour test and
+     make no claim about any original report. -->
+<ClinvarResult-Set>
+  <VariationArchive VariationID="999001" VariationName="SYNTHETIC-REPLAY-VARIANT NM_000314.8(PTEN):c.[synthetic] (p.[synthetic])"
+      Accession="VCV000999001" Version="3" RecordType="classified"
+      NumberOfSubmissions="6" NumberOfSubmitters="6"
+      DateCreated="2024-01-02" DateLastUpdated="2026-01-03">
+    <ClassifiedRecord>
+      <SimpleAllele AlleleID="999001" VariationID="999001">
+        <GeneList><Gene Symbol="PTEN" HGNC_ID="HGNC:9588" FullName="phosphatase and tensin homolog"/></GeneList>
+        <Location><SequenceLocation Assembly="GRCh38" Chr="10" Accession="NC_000010.11" start="87900000" referenceAllele="C" alternateAllele="T" forDisplay="true"/></Location>
+      </SimpleAllele>
+      <Classifications>
+        <GermlineClassification>
+          <ReviewStatus>criteria provided, conflicting classifications</ReviewStatus>
+          <Description>Conflicting classifications of pathogenicity</Description>
+        </GermlineClassification>
+        <SomaticClinicalImpactClassification>
+          <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+          <Description>Tier I - Strong</Description>
+        </SomaticClinicalImpactClassification>
+        <OncogenicityClassification>
+          <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+          <Description>Oncogenic</Description>
+        </OncogenicityClassification>
+      </Classifications>
+      <ClinicalAssertionList>
+        <ClinicalAssertion ID="990001" ContributesToAggregateClassification="true" SubmissionDate="2024-02-01" DateLastUpdated="2025-03-01">
+          <RecordStatus>current</RecordStatus>
+          <ClinVarAccession Accession="SCV99000001" Version="2" Type="SCV" SubmitterName="Synthetic Genetics Laboratory A" OrgID="509991" OrganizationCategory="clinical testing"/>
+          <Assertion>variation to included disease</Assertion>
+          <AttributeSet>
+            <Attribute Type="AssertionMethod">ACMG Guidelines, 2015</Attribute>
+            <Citation><ID Source="PubMed">99990001</ID></Citation>
+          </AttributeSet>
+          <Classification DateLastEvaluated="2025-01-15">
+            <ReviewStatus>criteria provided, multiple submitters, no conflicts</ReviewStatus>
+            <GermlineClassification>Pathogenic</GermlineClassification>
+            <Citation><ID Source="PubMed">99990002</ID></Citation>
+          </Classification>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">PTEN hamartoma tumor syndrome</ElementValue></Name>
+              <XRef ID="MONDO:0017623" DB="MONDO"/>
+            </Trait>
+          </TraitSet>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample>
+                <Origin>germline</Origin>
+                <AffectedStatus>yes</AffectedStatus>
+                <FamilyData NumFamiliesWithVariant="1" Pedigree="1" SegregationType="segregates" />
+              </Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="990002" ContributesToAggregateClassification="false" SubmissionDate="2024-02-02" DateLastUpdated="2024-02-02">
+          <RecordStatus>current</RecordStatus>
+          <ClinVarAccession Accession="SCV99000002" Version="1" Type="SCV" SubmitterName="Synthetic Research Laboratory B" OrgID="509992" OrganizationCategory="research"/>
+          <Assertion>variation to disease</Assertion>
+          <Classification DateLastEvaluated="2024-02-02">
+            <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+            <GermlineClassification>Likely benign</GermlineClassification>
+          </Classification>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">PTEN hamartoma tumor syndrome</ElementValue></Name>
+              <XRef ID="MONDO:0017623" DB="MONDO"/>
+            </Trait>
+          </TraitSet>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>germline</Origin><AffectedStatus>no</AffectedStatus></Sample>
+              <Method><MethodType>literature only</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="990003" ContributesToAggregateClassification="true" SubmissionDate="2024-03-01" DateLastUpdated="2024-03-01">
+          <RecordStatus>current</RecordStatus>
+          <ClinVarAccession Accession="SCV99000003" Version="4" Type="SCV" SubmitterName="Synthetic Expert Panel" OrgID="509993" OrganizationCategory="expert panel"/>
+          <Assertion>variation to disease</Assertion>
+          <Classification DateLastEvaluated="2024-03-01">
+            <ReviewStatus>reviewed by expert panel</ReviewStatus>
+            <GermlineClassification>Pathogenic</GermlineClassification>
+          </Classification>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">PTEN hamartoma tumor syndrome</ElementValue></Name>
+              <XRef ID="MONDO:0017623" DB="MONDO"/>
+            </Trait>
+          </TraitSet>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample>
+                <Origin>de novo</Origin>
+                <AffectedStatus>yes</AffectedStatus>
+                <FamilyData NumFamiliesWithVariant="2" Pedigree="1" SegregationType="segregates" />
+              </Sample>
+              <Method><MethodType>curation</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="990004" ContributesToAggregateClassification="false" SubmissionDate="2024-04-01" DateLastUpdated="2024-04-01">
+          <RecordStatus>current</RecordStatus>
+          <ClinVarAccession Accession="SCV99000004" Version="1" Type="SCV" SubmitterName="Synthetic Oncology Laboratory C" OrgID="509994" OrganizationCategory="clinical testing"/>
+          <Classification DateLastEvaluated="2024-04-01">
+            <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+            <SomaticClinicalImpact ClinicalImpactAssertionType="prognostic" ClinicalImpactClinicalSignificance="Pathogenic">Tier II - Potential</SomaticClinicalImpact>
+          </Classification>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">Synthetic neoplasm (fixture)</ElementValue></Name>
+            </Trait>
+          </TraitSet>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>somatic</Origin><AffectedStatus>yes</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="990005" ContributesToAggregateClassification="true" SubmissionDate="2024-05-01" DateLastUpdated="2025-05-01">
+          <RecordStatus>current</RecordStatus>
+          <ClinVarAccession Accession="SCV99000005" Version="2" Type="SCV" SubmitterName="Synthetic Oncology Laboratory D" OrgID="509995" OrganizationCategory="clinical testing"/>
+          <Classification DateLastEvaluated="2025-05-01">
+            <ReviewStatus>criteria provided, single submitter</ReviewStatus>
+            <SomaticClinicalImpact ClinicalImpactAssertionType="therapeutic" DrugForTherapeuticAssertion="Synthetic-inhibitor (fixture)">Tier I - Strong</SomaticClinicalImpact>
+          </Classification>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">Synthetic neoplasm (fixture)</ElementValue></Name>
+            </Trait>
+          </TraitSet>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>somatic</Origin><AffectedStatus>yes</AffectedStatus></Sample>
+              <Method><MethodType>clinical testing</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+        <ClinicalAssertion ID="990006" ContributesToAggregateClassification="false" SubmissionDate="2024-06-01" DateLastUpdated="2024-06-01">
+          <RecordStatus>current</RecordStatus>
+          <ClinVarAccession Accession="SCV99000006" Version="1" Type="SCV" SubmitterName="Synthetic Oncology Expert Panel" OrgID="509996" OrganizationCategory="expert panel"/>
+          <Classification DateLastEvaluated="2024-06-01">
+            <ReviewStatus>reviewed by expert panel</ReviewStatus>
+            <OncogenicityClassification>Oncogenic</OncogenicityClassification>
+          </Classification>
+          <TraitSet Type="Disease">
+            <Trait Type="Disease">
+              <Name><ElementValue Type="Preferred">Synthetic neoplasm (fixture)</ElementValue></Name>
+            </Trait>
+          </TraitSet>
+          <ObservedInList>
+            <ObservedIn>
+              <Sample><Origin>somatic</Origin><AffectedStatus>yes</AffectedStatus></Sample>
+              <Method><MethodType>curation</MethodType></Method>
+            </ObservedIn>
+          </ObservedInList>
+        </ClinicalAssertion>
+      </ClinicalAssertionList>
+    </ClassifiedRecord>
+  </VariationArchive>
+</ClinvarResult-Set>

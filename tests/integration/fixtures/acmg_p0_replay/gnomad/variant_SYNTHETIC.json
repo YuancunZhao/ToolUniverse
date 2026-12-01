@@ -1,0 +1,49 @@
+{
+  "data": {
+    "variant": {
+      "variant_id": "10-87900000-C-T",
+      "reference_genome": "GRCh38",
+      "chrom": "10",
+      "pos": 87900000,
+      "ref": "C",
+      "alt": "T",
+      "rsid": null,
+      "exome": {
+        "ac": 1,
+        "an": 1000000,
+        "homozygote_count": 0,
+        "filters": ["PASS"],
+        "faf95": {"popmax": 0.000002, "popmax_population": "synthetic_pop_1"},
+        "faf99": {"popmax": 0.000001, "popmax_population": "synthetic_pop_1"},
+        "populations": [
+          {"id": "synthetic_pop_1", "ac": 1, "an": 600000, "homozygote_count": 0},
+          {"id": "synthetic_pop_2", "ac": 0, "an": 400000, "homozygote_count": 0}
+        ]
+      },
+      "genome": {
+        "ac": 0,
+        "an": 150000,
+        "homozygote_count": 0,
+        "filters": ["PASS"],
+        "faf95": {"popmax": 0.0, "popmax_population": "synthetic_pop_1"},
+        "faf99": {"popmax": 0.0, "popmax_population": "synthetic_pop_1"},
+        "populations": [
+          {"id": "synthetic_pop_1", "ac": 0, "an": 90000, "homozygote_count": 0},
+          {"id": "synthetic_pop_2", "ac": 0, "an": 60000, "homozygote_count": 0}
+        ]
+      },
+      "joint": {
+        "ac": 1,
+        "an": 1150000,
+        "homozygote_count": 0,
+        "filters": ["PASS"],
+        "faf95": {"popmax": 0.000002, "popmax_population": "synthetic_pop_1"},
+        "faf99": {"popmax": 0.000001, "popmax_population": "synthetic_pop_1"},
+        "populations": [
+          {"id": "synthetic_pop_1", "ac": 1, "an": 690000, "homozygote_count": 0},
+          {"id": "synthetic_pop_2", "ac": 0, "an": 460000, "homozygote_count": 0}
+        ]
+      }
+    }
+  }
+}
