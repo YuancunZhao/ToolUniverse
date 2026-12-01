@@ -98,6 +98,20 @@ kind of receipt include its verified `resolution` block (and `replayed_from`
 when historical) in both full and summary output. Legacy generic input without a
 receipt remains supported.
 
+Read the resolver's receipt; do not re-derive it. `scope_exclusions` lists rule
+sets the resolver has already judged out of scope for this gene, each with the
+version-bound page it verified (for example the mitochondrial-genome rule set
+for a nuclear gene): that is evidence, not an open question. `attachments` and
+`attachment_material` report every document the selected rule set references;
+a `verified` required document is bound by the SHA-256 of its raw bytes, and an
+image that is `unavailable` never blocks. If the calculator pauses with
+`attachments_unverified`, the snapshot predates that verification: re-resolve
+the scene instead of continuing. An `unresolved` receipt with `bound_scenes`
+means the gene's Released specification binds a different disease or mode than
+the scene — that is review, not the generic path. `ClinGen_search_cspec` can
+embed a whole specification detail; when its result arrives `_truncated`, read
+`_full_result_file`.
+
 **Rule precedence** (maintained here; `SVI_REFERENCE.md` links back): an
 applicable Released CSpec controls its conditions, thresholds, strengths and
 combination table. Generic ACMG/AMP + SVI requires the verified
@@ -123,18 +137,28 @@ prefix. Never substitute AF, FAF99, a single callset or a hand calculation for
 a required joint Grpmax FAF95. Upstream null and a real zero are different.
 Facts you could not obtain are recorded as gaps, not as evidence.
 
-A failed gnomAD call is an unknown, never an absence. HTTP 429, a timeout or
-an exhausted retry leaves PM2/BS1/BA1 unassessed: keep the record
-`not_assessed` or `needs_review` with the failure as the reason and carry it
-in `blocking_issues`. Never mark a frequency criterion `met` on a failed or
+A failed gnomAD call is an unknown, never an absence. Read `error_code`:
+`rate_limited`, `transport_error` and `upstream_unavailable` mean retry
+later, never absence; `not_found` and `empty_response` are explicit lookup
+misses. A `retry` block reports the bounded attempts that were made. Such a
+failure leaves PM2/BS1/BA1 unassessed: keep the record `not_assessed` or
+`needs_review` with the failure as the reason and carry it in
+`blocking_issues`. Never mark a frequency criterion `met` on a failed or
 rate-limited lookup, and never turn a retry receipt into AF 0. A lookup miss
-is not a zero either: `variant: null` means the id was not found in that
-dataset, which is what PM2 needs only once the exact dataset, release,
-assembly and callset are confirmed. Check `dataset`, `dataset_release`,
-`reference_genome` and `callset` on every retained observation; a dataset
-other than the rule names is a mismatch, not a substitute. The per-callset
-allele number (exome and genome separately) is site interpretability —
-whether the locus was callable — and never a frequency by itself.
+is not a zero either: it means the id was not found in that dataset, which is
+what PM2 needs only once the exact dataset, release, assembly and callset are
+confirmed. Check `dataset`, `dataset_release`, `reference_genome` and
+`callset` on every retained observation; a dataset other than the rule names
+is a mismatch, not a substitute.
+
+`gnomad_get_site_allele_number` answers a different question: whether the
+locus was callable. Its per-callset `status` is site interpretability —
+`verified_positive_an` (covered), `zero_denominator` or `no_row` (not
+callable in that callset), `alternate_observed` — and its `pm2_note` says the
+same: it is never PM2 evidence by itself. For an indel the detectability stays
+`uncertain`; a positive site AN does not show that this indel was callable,
+and an allele number from another callset or release never fills a missing
+one. Use it to explain a PM2 assessment, never to make one.
 
 **3b. ClinVar submissions are someone else's assertion.** Call
 `ClinVar_get_submitted_records` with a versioned id (`VCV….<version>`) and
@@ -309,7 +333,10 @@ situations:
    only when the tool returns them. Summary output can omit those details.
 2. **Calculator returned `needs_review`:** `classification` stays null in
    the report. List EVERY `review_reasons` entry and what would resolve
-   each. Show only the provisional contributions the calculator actually
+   each. `frequency_rule_unresolved` means the Released specification's
+   frequency rule could not be executed from its material: record the gap;
+   do not score BA1/BS1/PM2 numerically or by hand, and do not switch to
+   the generic path to get past it. Show only the provisional contributions the calculator actually
    returned (e.g. `pathogenic_points`/`benign_points`); the calculator
    returns NO `total_score` on this path — never fabricate one, and never
    substitute your own classification.
@@ -345,7 +372,7 @@ not performing this workflow's classification.
 |---|---|
 | Validate | `VariantValidator_validate_variant`, `VariantValidator_gene2transcripts`, `Tark_get_mane_transcripts` |
 | CSpec | `ClinGen_resolve_cspec` (current or explicitly historical snapshot), `ClinGen_search_cspec` (inspect candidates only; never a substitute for the resolver receipt), `get_webpage_text_from_url` (same-version official page/attachments) |
-| Frequency | `gnomad_get_variant_populations(include_frequency_evidence=true)`, `gnomad_search_variants`, `gnomad_get_variant`, `gnomad_get_gene_constraints`, `MyVariant_query_variants` |
+| Frequency | `gnomad_get_variant_populations(include_frequency_evidence=true)`, `gnomad_get_site_allele_number` (per-callset site allele number; interpretability, not frequency), `gnomad_search_variants`, `gnomad_get_variant`, `gnomad_get_gene_constraints`, `MyVariant_query_variants` |
 | Predictions | `MyVariant_query_variants` (REVEL/CADD/AlphaMissense/SpliceAI), `EnsemblVEP_annotate_hgvs` |
 | Clinical DBs | `ClinVar_search_variants`, `ClinVar_get_variant_details`, `ClinVar_get_submitted_records` (per-submitter rows, typed), `civic_get_variants_by_gene`, `ClinGen_get_variant_classifications` (VCEP-classified variants) |
 | Domains/mechanism | `UniProt_get_function_by_accession`, `InterPro_get_entries_for_protein`, `alphafold_get_prediction` |
