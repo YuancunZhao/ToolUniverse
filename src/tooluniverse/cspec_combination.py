@@ -15,6 +15,7 @@ __all__ = [
     "build_combination_material",
     "build_criterion_rules",
     "combination_source",
+    "official_combination_panel",
     "execute_combination_rules",
     "page_visible_text",
     "verified_combination_rows",
@@ -195,6 +196,29 @@ def _dom_combination_chapter(
     if classifications != _CLASSIFICATIONS:
         return None, "DOM combination panel does not contain all four classifications"
     return rows, "\n".join(chapter_lines)
+
+
+def official_combination_panel(page_text: str, rule_set_id: str) -> Optional[str]:
+    """Which official combination panel a rule set's page carries.
+
+    ``"points"`` for a point table (``point-rules-panel-<id>``), ``"table"``
+    for a combination table (``rules-combinations-panel-<id>``), ``"both"``
+    when a page carries the two and no method can be chosen, ``None`` when it
+    carries neither or has no markup. Read from the panel ids of this rule
+    set only; the name of the specification plays no part.
+    """
+    if "<" not in page_text or ">" not in page_text:
+        return None
+    soup = BeautifulSoup(page_text, "html.parser")
+    points = soup.find_all(id=f"point-rules-panel-{rule_set_id}")
+    tables = soup.find_all(id=f"rules-combinations-panel-{rule_set_id}")
+    if points and tables:
+        return "both"
+    if len(points) == 1:
+        return "points"
+    if len(tables) == 1:
+        return "table"
+    return None
 
 
 def build_combination_material(

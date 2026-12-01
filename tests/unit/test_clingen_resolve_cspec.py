@@ -1054,3 +1054,145 @@ _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "cspec"
 
 def _fixture(name):
     return (_FIXTURES / name).read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- #
+# P0 (2026-12-01): the combination method follows the official panel the
+# rule set's page carries, not the specification's name. GN019's verified
+# point material is still built by its pinned builder.
+# --------------------------------------------------------------------------- #
+GN019_PAGE_URL = "https://cspec.genome.network/cspec/ui/svi/doc/GN019?version=2.1"
+
+
+def _official_material_for(monkeypatch, spec_id, version, rule_set_id, page, page_url):
+    assertion_url = "https://cspec.example/public/assertion-method"
+    assertion = _fixture("GN019-assertion.json")
+    monkeypatch.setattr(
+        "tooluniverse.cspec_runtime.requests.get",
+        lambda url, **_kwargs: _Response(
+            None, url, text={page_url: page, assertion_url: assertion}[url]
+        ),
+    )
+    entry = {
+        "specification_id": spec_id,
+        "version": version,
+        "url": page_url.split("?")[0],
+        "assertion_method_url": assertion_url,
+        "specification": {},
+    }
+    scene = {
+        "gene": "MYOC",
+        "mondo_id": "MONDO:0005338",
+        "inheritance_id": "HP:0000006",
+        "criterion": None,
+    }
+    return _official_material(
+        _tool(),
+        entry,
+        {"rule_set_id": rule_set_id},
+        scene,
+        verify_scope=False,
+        page_text=page,
+    )
+
+
+def test_official_panel_is_read_from_the_rule_set_container():
+    from tooluniverse.cspec_combination import official_combination_panel
+
+    assert (
+        official_combination_panel(_fixture("GN019-2.1.html"), "635003681") == "points"
+    )
+    assert (
+        official_combination_panel(_fixture("GN003-3.2.html"), "135640513") == "table"
+    )
+    assert (
+        official_combination_panel(_fixture("GN094-1.3.html"), "1532496151") == "table"
+    )
+    assert official_combination_panel(_fixture("GN015-1.0.html"), "135641398") is None
+    assert (
+        official_combination_panel(_fixture("GN003_page_fragment.txt"), "135640513")
+        is None
+    )
+    # Another rule set's panel is not this rule set's.
+    assert official_combination_panel(_fixture("GN019-2.1.html"), "135640513") is None
+
+
+def test_gn019_point_method_is_selected_because_its_page_carries_the_point_panel(
+    monkeypatch,
+):
+    material, error = _official_material_for(
+        monkeypatch,
+        "GN019",
+        "2.1",
+        "635003681",
+        _fixture("GN019-2.1.html"),
+        GN019_PAGE_URL,
+    )
+
+    assert error is None, error
+    assert material["combination"]["method"] == "gn019_point_v1"
+    assert material["combination"]["rule_set_id"] == "635003681"
+
+
+def test_a_point_panel_under_another_identity_is_refused_not_scored_generically(
+    monkeypatch,
+):
+    # The same point table relabelled as another specification: the panel
+    # selects the point method, whose verified builder refuses the identity.
+    # It is never handed to the generic combination-table reader.
+    page = (
+        _fixture("GN019-2.1.html")
+        .replace("GN019", "GN778")
+        .replace("635003681", "777001")
+        .replace('<span class="value">2.1</span>', '<span class="value">7.7</span>')
+    )
+    url = "https://cspec.genome.network/cspec/ui/svi/doc/GN778?version=7.7"
+    assertion = json.loads(_fixture("GN019-assertion.json"))
+    assertion["data"]["entContent"]["version"] = "7.7"
+    assertion["data"]["entContent"]["namespace"] = "GN778"
+    assertion["data"]["entId"] = "GN778"
+    assertion_url = "https://cspec.example/public/assertion-method"
+    monkeypatch.setattr(
+        "tooluniverse.cspec_runtime.requests.get",
+        lambda u, **_kwargs: _Response(
+            None, u, text={url: page, assertion_url: json.dumps(assertion)}[u]
+        ),
+    )
+    entry = {
+        "specification_id": "GN778",
+        "version": "7.7",
+        "url": url.split("?")[0],
+        "assertion_method_url": assertion_url,
+        "specification": {},
+    }
+    scene = {
+        "gene": "MYOC",
+        "mondo_id": "MONDO:0005338",
+        "inheritance_id": "HP:0000006",
+        "criterion": None,
+    }
+
+    material, error = _official_material(
+        _tool(),
+        entry,
+        {"rule_set_id": "777001"},
+        scene,
+        verify_scope=False,
+        page_text=page,
+    )
+
+    assert material is None
+    assert "official point method is pinned to GN019/2.1/635003681" in error
+
+
+def test_a_rule_set_with_both_panels_cannot_select_a_method():
+    from tooluniverse.cspec_combination import official_combination_panel
+
+    page = (
+        '<html><body><div id="ruleSet-777001">'
+        '<div id="point-rules-panel-777001"></div>'
+        '<div id="rules-combinations-panel-777001"></div>'
+        "</div></body></html>"
+    )
+
+    assert official_combination_panel(page, "777001") == "both"
