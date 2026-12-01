@@ -45,18 +45,21 @@ _SUMMARY_COLUMN = {"caid": "caId", "variationId": "cvId"}
 CSPEC_API_BASE_URL = "https://cspec.genome.network/cspec/api"
 CSPEC_UI_DOC_URL = "https://cspec.genome.network/cspec/ui/svi/doc"
 
-# Verified live (2026-11-20) against the CSpec index
+# Verified live (2026-11-20, re-confirmed 2026-12-01) against the CSpec index
 # (https://cspec.genome.network/cspec/api/svis): GN015 version 1.0's only
-# rule set 135641398 carries no gene binding, and the official page
-# (https://cspec.genome.network/cspec/ui/svi/doc/GN015) limits that
-# specification to mitochondrial DNA genes. This is the ONLY unbound
-# candidate whose scope is pre-verified; any new version or any other
-# rule set id stays on the candidate-verification path.
+# rule set 135641398 carries no gene binding, and the rule set's panel on the
+# version-bound page (https://cspec.genome.network/cspec/ui/svi/doc/GN015
+# ?version=1.0) is titled "Rules for Mitochondrial Genes". This is the ONLY
+# unbound candidate whose scope is pre-verified; any new version or any other
+# rule set id stays on the candidate-verification path. The pin lets the search
+# filter the rule set locally; the resolver re-binds it to that page before it
+# relies on it (see cspec_scope and cspec_runtime.resolve_cspec).
 _MTDNA_ONLY_SCOPE = {
     "specification_id": "GN015",
     "version": "1.0",
     "rule_set_id": "135641398",
     "spec_page_url": "https://cspec.genome.network/cspec/ui/svi/doc/GN015?version=1.0",
+    "scope_statement": "Rules for Mitochondrial Genes",
 }
 
 # The genes encoded by the human mitochondrial reference genome (rCRS,
@@ -1495,7 +1498,9 @@ class ClinGenTool(BaseTool):
             self, arguments, _MTDNA_ONLY_SCOPE, _MTDNA_REFERENCE_GENOME_GENES
         )
 
-    def _search_cspec(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    def _search_cspec(
+        self, arguments: Dict[str, Any], _internal: bool = False
+    ) -> Dict[str, Any]:
         """Find current Released ClinGen CSpec specifications for a gene.
 
         Two-step lookup against the CSpec registry (shapes confirmed live
@@ -1503,6 +1508,11 @@ class ClinGenTool(BaseTool):
         document with status/affiliation/rule sets/version, and each document's
         detail endpoint adds the per-criterion strength specifications and the
         assertion method reference.
+
+        ``_internal`` is for the resolver only: it adds ``_scope_prefilter``,
+        the pinned rule sets this search removed, so the resolver can traverse
+        their version-bound scope and account for them in its receipt. The
+        public search output never carries it.
 
         Outcome discipline:
           * index lookup fails -> ``status: error``; an error is never a
@@ -1576,6 +1586,7 @@ class ClinGenTool(BaseTool):
             matches: List[Dict[str, Any]] = []
             unresolved_candidates: List[Dict[str, Any]] = []
             partial_failures: Dict[str, str] = {}
+            scope_prefilter: List[Dict[str, Any]] = []
             for record in records:
                 if not self._released_cspec(record):
                     continue
@@ -1633,6 +1644,22 @@ class ClinGenTool(BaseTool):
                             for rs_id in unresolved_ids
                             if rs_id != pinned_rule_set_id
                         ]
+                        if _internal and len(remaining_ids) != len(unresolved_ids):
+                            # Handed to the resolver, which binds the pin to
+                            # the version-bound official page before relying
+                            # on it; the public output stays as it was.
+                            scope_prefilter.append(
+                                {
+                                    "specification_id": specification_id,
+                                    "version": record.get("version"),
+                                    "rule_set_id": pinned_rule_set_id,
+                                    "url": str(
+                                        record.get("url")
+                                        or f"{CSPEC_UI_DOC_URL}/{specification_id}"
+                                    ),
+                                    "basis": "pinned_index_identity",
+                                }
+                            )
                     if remaining_ids or record.get("ruleSets") == []:
                         unresolved_candidates.append(
                             {
@@ -1886,6 +1913,8 @@ class ClinGenTool(BaseTool):
                 )
             if partial_failures:
                 result["partial_failures"] = partial_failures
+            if _internal:
+                result["_scope_prefilter"] = scope_prefilter
             return result
         except requests.exceptions.Timeout:
             return {"status": "error", "error": f"Timeout after {self.timeout}s"}

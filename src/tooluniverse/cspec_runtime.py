@@ -5,12 +5,18 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
 from .cspec_combination import build_combination_material, page_visible_text
 from .cspec_points import build_gn019_point_material
+from .cspec_scope import (
+    MITOCHONDRIAL_SCOPE,
+    gene_in_scope,
+    scope_class,
+    verify_rule_set_scope,
+)
 
 
 def _canonical(value: Any) -> str:
@@ -249,6 +255,14 @@ def _select_entries(
     mondo_id: Optional[str],
     inheritance_id: Optional[str],
 ):
+    """Explicit index bindings that cover the requested scene.
+
+    A binding constrains only what it states: one that lists diseases must
+    contain the requested MONDO id, and one that lists modes of inheritance
+    must contain the requested mode. A binding with no mode (the live GN014
+    nuclear rule sets, 2026-12-01) is silent on mode and does not constrain
+    it; a binding that states a different mode is a real scope gap.
+    """
     selected = []
     inheritance_label = _inheritance_label(inheritance_id)
     for entry in entries:
@@ -258,14 +272,131 @@ def _select_entries(
                     if mondo_id and _mondo(disease.get("mondo_id")) != mondo_id:
                         continue
                     inheritance = disease.get("inheritance") or []
-                    if inheritance_label and not any(
-                        str(item).casefold() == inheritance_label
-                        for item in inheritance
+                    if (
+                        inheritance_label
+                        and inheritance
+                        and not any(
+                            str(item).casefold() == inheritance_label
+                            for item in inheritance
+                        )
                     ):
                         continue
                     selected.append((entry, rule_set))
                     break
     return selected
+
+
+def _bound_scenes(entries):
+    """Disease/mode bindings of a gene's explicit specifications, for review."""
+    bound = []
+    seen = set()
+    for entry in entries:
+        for rule_set in entry.get("rule_sets") or []:
+            diseases = []
+            for gene in rule_set.get("genes") or []:
+                for disease in gene.get("diseases") or []:
+                    item = {
+                        "mondo_id": disease.get("mondo_id"),
+                        "inheritance": list(disease.get("inheritance") or []),
+                    }
+                    if item not in diseases:
+                        diseases.append(item)
+            key = (entry.get("specification_id"), rule_set.get("rule_set_id"))
+            if key not in seen:
+                seen.add(key)
+                bound.append(
+                    {
+                        "specification_id": entry.get("specification_id"),
+                        "version": entry.get("version"),
+                        "rule_set_id": rule_set.get("rule_set_id"),
+                        "diseases": diseases,
+                    }
+                )
+    return bound
+
+
+def _fetch_page(tool, url: str) -> Tuple[str, str]:
+    """Fetch a public page and return (text, sha256 of the text as stored)."""
+    text = _fetch_text(tool, url)
+    return text, hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _scope_exclusion(record, gene, basis, status, error=None):
+    return {
+        "specification_id": record["specification_id"],
+        "version": record.get("version"),
+        "rule_set_id": record["rule_set_id"],
+        "scope": record.get("scope"),
+        "scope_statement": record.get("scope_statement"),
+        "reason": "gene_not_in_rule_set_scope",
+        "gene": gene,
+        "verification": {
+            "basis": basis,
+            "status": status,
+            "page_url": record.get("page_url"),
+            "displayed_version": record.get("displayed_version"),
+            "page_sha256": record.get("page_sha256"),
+            "rule_set_id": record["rule_set_id"],
+            "error": error,
+        },
+    }
+
+
+def _traverse_pinned_scope(tool, pinned, mtdna_scope, gene):
+    """Re-bind a search-time pinned rule set to its version-bound page.
+
+    The search removed the rule set on a frozen local fact. Before the
+    resolver relies on that, it reads the page bound to the same version: the
+    page must display that version and title the rule set with the registered
+    statement. A page that cannot be fetched leaves the frozen fact standing
+    but is disclosed as not freshly verified; a page that contradicts it is
+    an error the caller must not fall back over.
+
+    Returns ``(exclusion, contradiction_reason)``; exactly one is non-None.
+    """
+    spec_id = pinned["specification_id"]
+    version = pinned.get("version")
+    rule_set_id = pinned["rule_set_id"]
+    record = {
+        "specification_id": spec_id,
+        "version": version,
+        "rule_set_id": rule_set_id,
+        "scope": scope_class(mtdna_scope.get("scope_statement")),
+        "scope_statement": mtdna_scope.get("scope_statement"),
+        "page_url": None,
+        "displayed_version": None,
+        "page_sha256": None,
+    }
+    page_url = f"{pinned.get('url')}?version={version}"
+    try:
+        page_text, page_sha = _fetch_page(tool, page_url)
+    except Exception as exc:  # noqa: BLE001 - disclosed, never silently verified
+        record["page_url"] = page_url
+        return (
+            _scope_exclusion(
+                record,
+                gene,
+                "pinned_index_identity",
+                "page_unavailable",
+                f"{type(exc).__name__}: {exc}",
+            ),
+            None,
+        )
+    verified, error = verify_rule_set_scope(
+        page_text, page_url, spec_id, version, rule_set_id, page_sha
+    )
+    where = f"pinned rule set {spec_id} version {version!r} / {rule_set_id}"
+    if error:
+        return None, f"{where} is contradicted by its version-bound page: {error}"
+    if verified is None or verified.get("scope") != record["scope"]:
+        return None, (
+            f"{where} is contradicted by its version-bound page: the rule set "
+            "is no longer titled with its registered scope statement"
+        )
+    return (
+        _scope_exclusion(verified, gene, "official_rule_set_title", "verified"),
+        None,
+    )
 
 
 def _fetch_text(tool, url: str) -> str:
@@ -283,7 +414,13 @@ def _official_material(
     rule_set: Dict[str, Any],
     scene: Dict[str, Any],
     verify_scope: bool,
+    page_text: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Same-version public material of one rule set.
+
+    ``page_text`` lets a caller that already fetched the version-bound page
+    (to read the rule set's scope) hand it over instead of fetching it twice.
+    """
     spec_id = entry["specification_id"]
     version = entry.get("version")
     rule_set_id = rule_set["rule_set_id"]
@@ -299,7 +436,24 @@ def _official_material(
     if not assertion_url:
         return None, "assertion method URL is missing"
     try:
-        page_text = _fetch_text(tool, page_url)
+        if page_text is None:
+            page_text = _fetch_text(tool, page_url)
+        # The page's own statement of the scene comes first: for a candidate
+        # with no index binding it is the most informative reason to stop.
+        if verify_scope:
+            page_normalized = page_visible_text(page_text).casefold()
+            required_scope = (
+                scene["gene"],
+                scene["mondo_id"],
+                _inheritance_label(scene["inheritance_id"]),
+            )
+            if any(
+                str(value).casefold() not in page_normalized for value in required_scope
+            ):
+                return (
+                    None,
+                    "official page does not verify the candidate gene-disease-inheritance scope",
+                )
         assertion_text = _fetch_text(tool, assertion_url)
         try:
             assertion_payload = json.loads(assertion_text)
@@ -344,20 +498,6 @@ def _official_material(
                 return (
                     None,
                     "assertion method is not bound to the same specification version",
-                )
-        if verify_scope:
-            page_normalized = page_visible_text(page_text).casefold()
-            required_scope = (
-                scene["gene"],
-                scene["mondo_id"],
-                _inheritance_label(scene["inheritance_id"]),
-            )
-            if any(
-                str(value).casefold() not in page_normalized for value in required_scope
-            ):
-                return (
-                    None,
-                    "official page does not verify the candidate gene-disease-inheritance scope",
                 )
         if spec_id == "GN019":
             combination, error = build_gn019_point_material(
@@ -417,6 +557,7 @@ def _freeze(
     scene: Dict[str, Any],
     scope_basis: str,
     verified_material: Optional[Dict[str, Any]] = None,
+    scope_exclusions: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     criterion = scene.get("criterion")
     entry = selected[0] if selected else None
@@ -437,6 +578,10 @@ def _freeze(
         "resolution_status": resolution_status,
         "scope_basis": scope_basis,
     }
+    # Only present when a known-scope rule set was judged inapplicable, so the
+    # material (and the resolution id) of every unaffected scene is unchanged.
+    if scope_exclusions:
+        material["scope_exclusions"] = scope_exclusions
     if resolution_status == "resolved":
         if not verified_material:
             return _envelope(
@@ -444,6 +589,11 @@ def _freeze(
                     "resolution_status": "unresolved",
                     "reason": "verified same-version public materials are required",
                     "candidates": [entry] if entry else [],
+                    **(
+                        {"scope_exclusions": scope_exclusions}
+                        if scope_exclusions
+                        else {}
+                    ),
                 }
             )
         material.update(verified_material)
@@ -461,6 +611,7 @@ def _freeze(
                 "resolution_status": "unresolved",
                 "reason": f"criterion {criterion} is absent from the selected rule set",
                 "candidates": [entry] if entry else [],
+                **({"scope_exclusions": scope_exclusions} if scope_exclusions else {}),
             }
         )
     data: Dict[str, Any] = {
@@ -493,6 +644,8 @@ def _freeze(
         },
         "material_sha256": material_sha,
     }
+    if scope_exclusions:
+        data["scope_exclusions"] = scope_exclusions
     if criterion:
         data["criteria"] = criteria
     directory = _cache_dir()
@@ -565,13 +718,37 @@ def _historical_replay(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     return replay
 
 
+def _unresolved(reason, candidates, **extra):
+    return _envelope(
+        {
+            "resolution_status": "unresolved",
+            "reason": reason,
+            "candidates": candidates,
+            **extra,
+        }
+    )
+
+
 def resolve_cspec(
     tool,
     arguments: Dict[str, Any],
     mtdna_scope: Dict[str, Any],
     mtdna_genes: frozenset,
 ) -> Dict[str, Any]:
-    """Resolve one scene against the current Released index or replay a snapshot."""
+    """Resolve one scene against the current Released index or replay a snapshot.
+
+    Applicability is decided in three layers, each stricter than the one
+    before. The search lists explicit gene matches and rule sets whose gene
+    scope the index does not state. For those candidates the resolver reads the
+    rule set's scope from the page bound to the candidate's exact version: a
+    registered rule-set title is a known scope, and a gene outside it makes the
+    candidate a *known inapplicable* one, recorded under ``scope_exclusions``.
+    Anything else about a candidate -- an unregistered title, a page that does
+    not display the requested version, a page that cannot be fetched -- leaves
+    its scope unknown and the resolution ``unresolved``. Only when every
+    candidate is either verified for the scene or known inapplicable does the
+    resolver conclude; it never falls back to generic rules over an unknown.
+    """
     scene = _request_scene(arguments)
     gene = scene["gene"]
     if not gene:
@@ -590,110 +767,171 @@ def resolve_cspec(
             return _failed(str(exc))
         return _envelope(dict(replay["response"]))
 
-    search = tool._search_cspec({"gene": gene})
+    scope_members = {MITOCHONDRIAL_SCOPE: mtdna_genes}
+    search = tool._search_cspec({"gene": gene}, _internal=True)
     if search.get("status") != "success":
         return _failed(search.get("error", "CSpec lookup failed"))
     entries = list(search.get("data") or [])
     candidates = list(search.get("unresolved_scope_specs") or [])
+    scope_exclusions: List[Dict[str, Any]] = []
+
+    # Rule sets the search removed on its local pin: bind each one to the page
+    # of its own version before relying on it. A contradiction there is a stale
+    # pin and stops the resolution here.
+    for pinned in search.get("_scope_prefilter") or []:
+        exclusion, contradiction = _traverse_pinned_scope(
+            tool, pinned, mtdna_scope, gene
+        )
+        if contradiction:
+            return _unresolved(
+                f"{contradiction}. The applicability of that rule set to "
+                f"{gene} cannot be decided from this response; this is not a "
+                "statement that no specification applies.",
+                [
+                    {
+                        "specification_id": pinned["specification_id"],
+                        "version": pinned.get("version"),
+                        "rule_set_ids": [pinned["rule_set_id"]],
+                        "scope_reason": "pinned_scope_contradicted",
+                    }
+                ],
+            )
+        scope_exclusions.append(exclusion)
+
     selected = _select_entries(entries, scene["mondo_id"], scene["inheritance_id"])
+    extra = {"scope_exclusions": scope_exclusions} if scope_exclusions else {}
     if len(selected) > 1:
-        return _envelope(
-            {
-                "resolution_status": "unresolved",
-                "reason": "scene matches multiple rule sets; supply mondo_id and inheritance_id",
-                "candidates": [entry for entry, _ in selected],
-            }
+        return _unresolved(
+            "scene matches multiple rule sets; supply mondo_id and inheritance_id",
+            [entry for entry, _ in selected],
+            **extra,
         )
     if not selected and entries:
-        return _envelope(
-            {
-                "resolution_status": "unresolved",
-                "reason": "no rule set matches the requested scene",
-                "candidates": entries,
-            }
+        # The gene has Released specifications, but none of their index
+        # bindings covers the requested disease or mode. That is a scope gap
+        # to review, not a verified "no specification" -- the bindings are
+        # listed so the reviewer sees exactly what differs.
+        return _unresolved(
+            f"Released specification(s) for {gene} bind a different disease or "
+            "mode than the requested scene ("
+            f"MONDO {scene['mondo_id']}, inheritance {scene['inheritance_id']})",
+            entries,
+            bound_scenes=_bound_scenes(entries),
+            **extra,
         )
 
     candidate_matches = []
     for candidate in candidates:
+        where = (
+            f"candidate {candidate['specification_id']} (version "
+            f"{candidate.get('version')}, rule sets "
+            f"{candidate.get('rule_set_ids')})"
+        )
         entry, error = _candidate_entry(tool, candidate)
         if entry is None:
-            return _envelope(
-                {
-                    "resolution_status": "unresolved",
-                    "reason": error or "candidate scope cannot be verified",
-                    "candidates": [candidate],
-                }
+            return _unresolved(
+                error or f"{where}: scope cannot be verified", [candidate], **extra
             )
         if len(entry["rule_sets"]) != 1:
-            return _envelope(
-                {
-                    "resolution_status": "unresolved",
-                    "reason": "candidate rule_set_id scope cannot be isolated",
-                    "candidates": [entry],
-                }
+            return _unresolved(
+                f"{where}: candidate rule_set_id scope cannot be isolated",
+                [entry],
+                **extra,
             )
         rule_set = entry["rule_sets"][0]
-        is_pinned = candidate["specification_id"] == mtdna_scope["specification_id"]
-        if is_pinned and (
-            candidate.get("version") != mtdna_scope["version"]
-            or rule_set["rule_set_id"] != mtdna_scope["rule_set_id"]
-            or gene not in mtdna_genes
-        ):
-            return _envelope(
-                {
-                    "resolution_status": "unresolved",
-                    "reason": "GN015 scope is not the verified pinned rule set for this gene",
-                    "candidates": [candidate],
-                }
-            )
+        where = (
+            f"candidate {entry['specification_id']} (version {entry['version']}, "
+            f"rule set {rule_set['rule_set_id']})"
+        )
         if entry.get("missing_materials"):
-            return _envelope(
-                {
-                    "resolution_status": "unresolved",
-                    "reason": "candidate specification materials are incomplete",
-                    "missing_materials": entry["missing_materials"],
-                    "candidates": [entry],
-                }
+            return _unresolved(
+                f"{where}: candidate specification materials are incomplete",
+                [entry],
+                missing_materials=entry["missing_materials"],
+                **extra,
             )
+        # One page fetch serves both the scope reading and the material check.
+        page_url = f"{entry.get('url')}?version={entry['version']}"
+        try:
+            page_text, page_sha = _fetch_page(tool, page_url)
+        except Exception as exc:  # noqa: BLE001 - unknown scope stays unresolved
+            return _unresolved(
+                f"{where}: scope cannot be verified against its version-bound "
+                f"page ({type(exc).__name__}: {exc})",
+                [entry],
+                **extra,
+            )
+        scope_record, scope_error = verify_rule_set_scope(
+            page_text,
+            page_url,
+            entry["specification_id"],
+            entry["version"],
+            rule_set["rule_set_id"],
+            page_sha,
+        )
+        if scope_error:
+            return _unresolved(f"{where}: {scope_error}", [entry], **extra)
+        if scope_record is not None:
+            inside = gene_in_scope(scope_record["scope"], gene, scope_members)
+            if inside is False:
+                scope_exclusions.append(
+                    _scope_exclusion(
+                        scope_record, gene, "official_rule_set_title", "verified"
+                    )
+                )
+                extra = {"scope_exclusions": scope_exclusions}
+                continue
+            if inside is None:
+                return _unresolved(
+                    f"{where}: scope {scope_record['scope']} has no verified gene "
+                    "membership",
+                    [entry],
+                    **extra,
+                )
+            entry["rule_set_scope"] = {
+                key: scope_record[key]
+                for key in ("scope", "scope_statement", "page_url")
+            }
         verified, error = _official_material(
-            tool, entry, rule_set, scene, verify_scope=not is_pinned
+            tool,
+            entry,
+            rule_set,
+            scene,
+            verify_scope=scope_record is None,
+            page_text=page_text,
         )
         if verified is None:
-            return _envelope(
-                {
-                    "resolution_status": "unresolved",
-                    "reason": error or "candidate official scope cannot be verified",
-                    "candidates": [entry],
-                }
+            return _unresolved(
+                f"{where}: {error or 'official scope cannot be verified'}",
+                [entry],
+                **extra,
             )
         entry["verified_material"] = verified
         entry["scope_basis"] = (
-            "verified_mtdna_37_gene_scope"
-            if is_pinned
+            f"official_rule_set_scope:{scope_record['scope']}"
+            if scope_record is not None
             else "official_page_scene_binding"
         )
         candidate_matches.append((entry, rule_set))
 
     if selected and candidate_matches:
-        return _envelope(
-            {
-                "resolution_status": "unresolved",
-                "reason": "explicit and candidate rule sets both match the scene",
-                "candidates": [selected[0][0]]
-                + [entry for entry, _ in candidate_matches],
-            }
+        return _unresolved(
+            "explicit and candidate rule sets both match the scene",
+            [selected[0][0]] + [entry for entry, _ in candidate_matches],
+            **extra,
         )
     if candidate_matches:
         if len(candidate_matches) != 1:
-            return _envelope(
-                {
-                    "resolution_status": "unresolved",
-                    "reason": "multiple candidates verify the requested scene",
-                    "candidates": [entry for entry, _ in candidate_matches],
-                }
+            return _unresolved(
+                "multiple candidates verify the requested scene",
+                [entry for entry, _ in candidate_matches],
+                **extra,
             )
         selected = candidate_matches
-    if not entries and not candidates:
+    if not selected:
+        # No explicit binding for the gene, and every unbound candidate was a
+        # known-inapplicable rule set (any unknown one returned above): the
+        # current index is exhausted for this gene.
         return _freeze(
             arguments,
             "no_applicable_spec",
@@ -701,25 +939,20 @@ def resolve_cspec(
             None,
             scene,
             "current_index_exhausted",
-        )
-    if not selected:
-        return _envelope(
-            {
-                "resolution_status": "unresolved",
-                "reason": "no applicable rule set could be verified",
-                "candidates": entries,
-            }
+            scope_exclusions=scope_exclusions or None,
         )
 
     entry, rule_set = selected[0]
+    where = (
+        f"selected specification {entry['specification_id']} (version "
+        f"{entry.get('version')}, rule set {rule_set['rule_set_id']})"
+    )
     if entry.get("missing_materials"):
-        return _envelope(
-            {
-                "resolution_status": "unresolved",
-                "reason": "selected specification materials are incomplete",
-                "missing_materials": entry["missing_materials"],
-                "candidates": [entry],
-            }
+        return _unresolved(
+            f"{where}: materials are incomplete",
+            [entry],
+            missing_materials=entry["missing_materials"],
+            **extra,
         )
     verified = entry.get("verified_material")
     if verified is None:
@@ -727,12 +960,10 @@ def resolve_cspec(
             tool, entry, rule_set, scene, verify_scope=False
         )
         if verified is None:
-            return _envelope(
-                {
-                    "resolution_status": "unresolved",
-                    "reason": error or "selected official materials cannot be verified",
-                    "candidates": [entry],
-                }
+            return _unresolved(
+                f"{where}: {error or 'official materials cannot be verified'}",
+                [entry],
+                **extra,
             )
     scope_basis = entry.get("scope_basis") or "released_index_gene_binding"
     return _freeze(
@@ -743,4 +974,5 @@ def resolve_cspec(
         scene,
         scope_basis,
         verified,
+        scope_exclusions=scope_exclusions or None,
     )
