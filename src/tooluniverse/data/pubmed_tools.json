@@ -2,7 +2,7 @@
   {
     "type": "PubMedRESTTool",
     "name": "PubMed_search_articles",
-    "description": "Search PubMed (MEDLINE), the main index of published biomedical and clinical literature, using NCBI E-utilities (esearch + esummary). Use it for published evidence on a disease, injury or procedure: clinical trials, systematic reviews, case reports and case series on diagnosis, medical or surgical treatment, operative technique, outcomes and complications, including rare conditions that guidelines do not cover; and to find articles by topic, author or journal. PubMed syntax works, e.g. 'retrocaval ureter[ti] AND laparoscopic' or 'Meckel diverticulum AND Case Reports[pt]'. Returns articles with PMID, title, authors, journal, publication year, DOI, article type, and PubMed URL (include_abstract adds abstracts). Automatically fetches rich metadata for each article. Rate limiting is automatically handled (3 req/sec without API key, 10 req/sec with key set via NCBI_API_KEY environment variable).",
+    "description": "Search PubMed (MEDLINE), the main index of published biomedical and clinical literature, using NCBI E-utilities (esearch + esummary). Use it for published evidence on a disease, injury or procedure: clinical trials, systematic reviews, case reports and case series on diagnosis, medical or surgical treatment, operative technique, outcomes and complications, including rare conditions that guidelines do not cover; and to find articles by topic, author or journal. PubMed syntax works, e.g. 'retrocaval ureter[ti] AND laparoscopic' or 'Meckel diverticulum AND Case Reports[pt]'. Returns articles with PMID, title, authors, journal, publication year, DOI, article type, and PubMed URL (include_abstract adds abstracts). Automatically fetches rich metadata for each article. Rate limiting is automatically handled (3 req/sec without API key, 10 req/sec with key set via NCBI_API_KEY environment variable). PubMed does not run the query as written: Automatic Term Mapping turns each bare word into MeSH terms and synonyms, terms it cannot match are dropped, and an unknown [field] tag is ignored, so the results answer a rewritten query. `metadata.query` holds the query you submitted and `metadata.executed_query` holds the exact query PubMed ran, on hits and on empty results alike. Compare the two before reading an empty result as 'no such literature' or a hit list as restricted to the field you asked for. If PubMed dropped a term or phrase, `metadata.query_not_executed_as_submitted` is true and `metadata.warning` names it. A failed search returns status error with PubMed's reason, never an empty result.",
     "optional_api_keys": [
       "NCBI_API_KEY"
     ],
@@ -156,8 +156,20 @@
                   "null"
                 ],
                 "description": "PMC full text URL when PMCID is available"
+              },
+              "partial": {
+                "type": "boolean",
+                "description": "True when some summaries could not be fetched; read `warning`."
+              },
+              "warning": {
+                "type": "string",
+                "description": "What went wrong fetching this article when `partial` is true."
               }
-            }
+            },
+            "required": [
+              "pmid",
+              "author_count"
+            ]
           }
         },
         {
@@ -179,7 +191,12 @@
             },
             "required": [
               "partial"
-            ]
+            ],
+            "not": {
+              "required": [
+                "author_count"
+              ]
+            }
           }
         },
         {

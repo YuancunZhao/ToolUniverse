@@ -20,8 +20,24 @@ def _as_list(value: Any) -> list:
     return []
 
 
+def _executed_query(esearch_result: Dict[str, Any]) -> Optional[str]:
+    """The query NCBI wrote down as having run, or None if it wrote none.
+
+    Only a non-blank ``querytranslation`` counts. The key is present but empty
+    on some responses, and an empty string reported as "the query that ran"
+    would be a claim, not a reading.
+    """
+    translation = esearch_result.get("querytranslation")
+    if isinstance(translation, str) and translation.strip():
+        return translation.strip()
+    return None
+
+
 def esearch_query_disclosure(
-    esearch_result: Any, source: str = "NCBI"
+    esearch_result: Any,
+    source: str = "NCBI",
+    *,
+    always_report_executed_query: bool = False,
 ) -> Dict[str, Any]:
     """Normalise NCBI's own report that it did not run the query as asked.
 
@@ -83,6 +99,25 @@ def esearch_query_disclosure(
     -- so unaffected responses keep their existing shape. A zero-hit search is
     NOT an alteration, however loudly NCBI announces it; see Fix-54A-2 at the
     guard below.
+
+    ``always_report_executed_query`` is opt-in and off by default. On, a search
+    NCBI did not alter still returns ``{"executed_query": ...}`` read from a
+    non-blank ``querytranslation``. That field is the only record of two
+    rewrites that leave both containers empty, measured live on 2026-12-02::
+
+        term "BRCA1 AND ("      count 26379    errorlist null
+          querytranslation  "brca1 protein human"[Supplementary Concept] OR ...
+          warninglist.outputmessages  ["AND", "("]
+
+        term "p53[NotARealField]"      count 133681
+          querytranslation  "p53"[All Fields]
+          errorlist  {"phrasesnotfound": [], "fieldsnotfound": []}
+
+    The first lost its stray operator and the second its field restriction,
+    and neither is reported where this function reads. Off, such a response
+    still yields ``{}``, which is what the five consumers that nest the result
+    under ``query_disclosure`` were written against; PubMed is the one caller
+    that opts in.
     """
     if not isinstance(esearch_result, dict):
         return {}
@@ -118,6 +153,9 @@ def esearch_query_disclosure(
     # those when present, but never creates the block by itself, which is what
     # keeps a clean response's shape unchanged.
     if not (not_found or ignored or terms_dropped or fields_dropped):
+        executed = _executed_query(esearch_result)
+        if always_report_executed_query and executed:
+            return {"executed_query": executed}
         return {}
 
     metadata: Dict[str, Any] = {}
@@ -132,9 +170,9 @@ def esearch_query_disclosure(
     if fields_dropped:
         metadata["search_fields_not_found"] = fields_dropped
 
-    translation = esearch_result.get("querytranslation")
-    if isinstance(translation, str) and translation.strip():
-        metadata["executed_query"] = translation.strip()
+    executed = _executed_query(esearch_result)
+    if executed:
+        metadata["executed_query"] = executed
 
     # Top-level, unmissable statement of the mismatch for any caller that reads
     # metadata but not the individual warning keys.

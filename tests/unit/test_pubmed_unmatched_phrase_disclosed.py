@@ -146,11 +146,17 @@ def test_no_warning_keys_when_ncbi_reports_none(warninglist):
         "metadata"
     ]
 
-    # Unaffected queries keep their original response shape exactly.
-    assert set(metadata) == {"count", "total", "query", "source"}
+    # Unaffected queries gain no warning key. The one key they do gain is
+    # `executed_query`, which reports the query that ran whether or not
+    # anything was dropped; its own tests are in
+    # tests/unit/test_pubmed_executed_query_disclosed.py.
+    assert set(metadata) == {"count", "total", "query", "source", "executed_query"}
+    assert "query_not_executed_as_submitted" not in metadata
+    assert "warning" not in metadata
 
 
 def test_no_warning_keys_on_empty_result_without_warnings():
+    # No `querytranslation` here, so there is no executed query to add either.
     metadata = _run(
         {"idlist": [], "count": "0"},
         {"status": "success", "data": []},

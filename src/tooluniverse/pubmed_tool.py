@@ -520,8 +520,21 @@ class PubMedRESTTool(BaseRESTTool):
         Note this method splats its result flat into ``metadata`` while the six
         new sites nest it under a ``query_disclosure`` key. One helper, two
         shapes; unifying them would change PubMed's published response.
+
+        PubMed is also the one caller that asks the helper for
+        ``executed_query`` on a search NCBI did not alter. PubMed rewrites the
+        most and discloses the least: Automatic Term Mapping turns every bare
+        word into a `[Supplementary Concept]` clause, and a `[field]` tag it
+        does not know is dropped with ``fieldsnotfound`` left empty. With the
+        opt-in off, the executed query reached the caller only when a term was
+        dropped, so an ordinary hit and every empty search reported the
+        submitted text alone (measured live, 2026-12-02; the fixtures are under
+        ``tests/fixtures/pubmed_esearch``). The other five consumers keep the
+        default and their published shapes.
         """
-        return esearch_query_disclosure(esearch_result, source="PubMed")
+        return esearch_query_disclosure(
+            esearch_result, source="PubMed", always_report_executed_query=True
+        )
 
     def _fetch_abstracts(self, pmid_list: list[str]) -> Dict[str, str]:
         """Best-effort abstract fetch via efetch XML for a list of PMIDs."""
@@ -625,6 +638,25 @@ class PubMedRESTTool(BaseRESTTool):
                 # For esearch responses, extract ID list and fetch summaries
                 if "esearchresult" in data:
                     esearch_result = data.get("esearchresult", {})
+
+                    # NCBI reports a failed search INSIDE esearchresult, as
+                    # {"ERROR": "..."} with no count, idlist or querytranslation
+                    # beside it. The top-level "ERROR" check above never sees it,
+                    # so `count` read as its default and an empty term, or any
+                    # other server-side failure, came back as an ordinary
+                    # `total: 0` search. Recorded live on 2026-12-02:
+                    #   {"esearchresult": {"ERROR": "Empty term and query_key -
+                    #    nothing todo"}}  ->  status success, data [], total 0.
+                    upstream_error = (
+                        esearch_result.get("ERROR")
+                        if isinstance(esearch_result, dict)
+                        else None
+                    )
+                    if isinstance(upstream_error, str) and upstream_error.strip():
+                        return hoist_error(
+                            f"NCBI API error: {upstream_error.strip()[:200]}",
+                            url=redact_url_secrets(response.url),
+                        )
                     id_list = esearch_result.get("idlist", [])
 
                     # If this is a search request (has 'query' in arguments),
