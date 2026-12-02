@@ -570,7 +570,12 @@ class SMCP(FastMCP):
         # Initialize ToolUniverse with hook support
         if isinstance(tooluniverse_config, ToolUniverse):
             self.tooluniverse = tooluniverse_config
+            # A universe the caller built is a configuration: _setup_smcp_tools
+            # takes it as it is. One this server builds below from a workspace
+            # is not -- see the selection handling there.
+            self._universe_supplied_by_caller = True
         else:
+            self._universe_supplied_by_caller = False
             self.tooluniverse = ToolUniverse(
                 tool_files=tooluniverse_config,
                 keep_default_tools=True,
@@ -844,16 +849,23 @@ class SMCP(FastMCP):
         server's own filters quietly kept every tool that profile had loaded.
         The compact-mode step below is the one caller that really does mean
         "as well", and says so.
+
+        A filter the operator did not name is passed as ``None``, not ``[]``:
+        ``load_tools`` gives an omitted filter the active Profile's value and an
+        explicit one wins, and "not given" is the truth here. Passing ``[]``
+        asserted "exclude nothing" on the operator's behalf and silently
+        dropped a workspace profile's own restrictions whenever a selection
+        was reloaded.
         """
         self.tooluniverse.load_tools(
             tool_type=tool_type,
-            exclude_tools=self.exclude_tools,
-            exclude_categories=self.exclude_categories,
-            include_tools=self.include_tools,
+            exclude_tools=self.exclude_tools or None,
+            exclude_categories=self.exclude_categories or None,
+            include_tools=self.include_tools or None,
             tools_file=self.tools_file,
             tool_config_files=self.tool_config_files,
-            include_tool_types=self.include_tool_types,
-            exclude_tool_types=self.exclude_tool_types,
+            include_tool_types=self.include_tool_types or None,
+            exclude_tool_types=self.exclude_tool_types or None,
             clear_existing=clear_existing,
         )
 
@@ -864,11 +876,34 @@ class SMCP(FastMCP):
         for category in ("tool_finder", "compact_mode"):
             try:
                 # ADDED to the selection above, not loaded instead of it.
-                self._load_tools_with_filters(
-                    tool_type=[category], clear_existing=False
+                #
+                # Explicit empty include lists prevent profile defaults from
+                # applying subject-tool allowlists to the gateway. Exclusions
+                # still let an operator switch off a gateway tool.
+                self.tooluniverse.load_tools(
+                    tool_type=[category],
+                    include_tools=[],
+                    include_tool_types=[],
+                    exclude_tools=self.exclude_tools or None,
+                    exclude_categories=self.exclude_categories or None,
+                    exclude_tool_types=self.exclude_tool_types or None,
+                    clear_existing=False,
                 )
             except Exception as e:
                 self.logger.debug(f"Could not load category {category}: {e}")
+
+    def _selection_was_given(self) -> bool:
+        """Whether the server was started with any tool-selection argument."""
+        return bool(
+            self.tool_categories
+            or self.exclude_tools
+            or self.exclude_categories
+            or self.include_tools
+            or self.tools_file
+            or self.tool_config_files
+            or self.include_tool_types
+            or self.exclude_tool_types
+        )
 
     def _load_by_categories(self):
         """Load tools for the requested categories with validation and fallback."""
@@ -1245,21 +1280,50 @@ class SMCP(FastMCP):
             and preloaded_count > 0
         )
 
-        if preloaded_count > 0:
+        # Tools can already be loaded here for two different reasons, and only
+        # one of them means "already configured; load nothing":
+        #
+        #   * the caller built a ToolUniverse and passed it in -- taken as is;
+        #   * this server built its own from --workspace / TOOLUNIVERSE_HOME /
+        #     --global / ./.tooluniverse, and a workspace profile.yaml there
+        #     was applied when the ToolUniverse was constructed, loading the
+        #     catalogue before the server did anything.
+        #
+        # The second is where a selection starts from, not a configuration.
+        # Reading it as pre-configured skipped every load below -- the only
+        # place --categories, --include-tools, --exclude-tools,
+        # --exclude-categories and the type filters are applied -- so with any
+        # workspace directory present each of them was silently dropped while
+        # the launcher had printed it as active. Measured on an installed
+        # 1.5.12: `--include-tools A B` advertised 2,747 tools, and
+        # `--categories pubmed` loaded 649 categories.
+        #
+        # Without a selection the preload stands: a plain `--compact-mode` over
+        # a workspace profile serves what that profile loaded, as it always has.
+        pre_configured = preloaded_count > 0 and (
+            self._universe_supplied_by_caller or not self._selection_was_given()
+        )
+
+        if pre_configured:
             self.logger.info(
                 f"ToolUniverse already pre-configured with {preloaded_count} tool(s); skipping automatic loading."
             )
             self._ensure_compact_mode_categories()
+        elif preloaded_count > 0:
+            self.logger.info(
+                f"A workspace profile preloaded {preloaded_count} tool(s); loading the "
+                "selection given to this server instead."
+            )
 
         if profile_loaded:
             self.logger.info(
                 f"Profile configuration loaded {preloaded_count} tool(s), skipping additional loading"
             )
             self._ensure_compact_mode_categories()
-        elif preloaded_count == 0 and self.tool_categories:
+        elif not pre_configured and self.tool_categories:
             self._load_by_categories()
         elif (
-            preloaded_count == 0
+            not pre_configured
             and (
                 self.auto_expose_tools
                 or self.compact_mode

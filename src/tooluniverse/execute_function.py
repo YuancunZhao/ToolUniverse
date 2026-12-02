@@ -613,6 +613,10 @@ class ToolUniverse:
         # execute them, but dropping their metadata made real tools undiscoverable.
         self._excluded_api_key_tool_configs: Dict[str, Dict[str, Any]] = {}
         self._excluded_any_api_key_tools: Dict[str, List[str]] = {}
+        # Declared tools this selection dropped by name/type/include, and why.
+        # See _unloaded_tool_explanation.
+        self._selection_dropped_tools: Dict[str, Dict[str, Any]] = {}
+        self._unloaded_category_index: Optional[tuple] = None
         self._credential_tool_load_lock = threading.RLock()
         self.tool_finder = None
         if tool_files is None:
@@ -1345,6 +1349,7 @@ class ToolUniverse:
             self._excluded_api_key_tools = {}
             self._excluded_api_key_tool_configs = {}
             self._excluded_any_api_key_tools = {}
+            self._selection_dropped_tools = {}
 
         # Handle tools_file parameter (alternative to include_tools)
         if tools_file:
@@ -1534,6 +1539,7 @@ class ToolUniverse:
             exclude_tool_types_set,
             existing_tool_names,
             quiet=quiet,
+            replacing=bool(clear_existing),
         )
 
         # Process MCP Auto Loader tools
@@ -1604,6 +1610,7 @@ class ToolUniverse:
         exclude_tool_types_set=None,
         existing_tool_names=None,
         quiet=True,
+        replacing=True,
     ):
         """
         Filter tools based on inclusion/exclusion criteria and remove duplicates.
@@ -1616,6 +1623,9 @@ class ToolUniverse:
             existing_tool_names (set or None): Set of tool names that were already loaded before this call.
                                                These tools will be preserved even if not in include_tools_set.
                                                Used for merge mode when loading specific tools.
+            replacing (bool): Whether this call describes the whole registry (it replaced
+                                               what was loaded) or adds to it. Only decides whether the
+                                               record of dropped tools starts over; what loads is the same.
         """
         tool_name_list = []
         dedup_all_tools = []
@@ -1626,6 +1636,22 @@ class ToolUniverse:
         excluded_tools_count = 0
         included_tools_count = 0
         missing_included_tools = set()
+
+        # Why this selection dropped a declared tool, by name. Nothing else
+        # remembers it: the tool is simply absent afterwards, which is exactly
+        # what a misspelled name looks like. ``_unloaded_tool_explanation``
+        # reads it back so "not found" can say which filter was responsible.
+        selection_dropped: Dict[str, Dict[str, Any]] = {}
+
+        def _dropped(name, config, which_filter):
+            selection_dropped[name] = {
+                "reason": "excluded_by_filter",
+                "filter": which_filter,
+                "category": config.get("category")
+                if isinstance(config, dict)
+                else None,
+                "tool_type": config.get("type") if isinstance(config, dict) else None,
+            }
 
         # If include_tools_set is specified, track which tools we found
         if include_tools_set:
@@ -1648,12 +1674,14 @@ class ToolUniverse:
                 self.logger.debug(
                     f"Excluding tool '{tool_name}' - type '{tool_type}' not in include list"
                 )
+                _dropped(tool_name, each, "include_tool_types")
                 continue
 
             if exclude_tool_types_set and tool_type in exclude_tool_types_set:
                 self.logger.debug(
                     f"Excluding tool '{tool_name}' - type '{tool_type}' is excluded"
                 )
+                _dropped(tool_name, each, "exclude_tool_types")
                 continue
 
             # Preserve existing tools (merge mode)
@@ -1665,6 +1693,7 @@ class ToolUniverse:
                     self.logger.debug(
                         f"Excluding previously loaded tool by name: {tool_name}"
                     )
+                    _dropped(tool_name, each, "exclude_tools")
                     continue
 
                 # Keep this existing tool (last-seen wins)
@@ -1682,6 +1711,7 @@ class ToolUniverse:
             # If include_tools_set is specified, only include tools in that set
             if include_tools_set:
                 if tool_name not in include_tools_set:
+                    _dropped(tool_name, each, "include_tools")
                     continue
                 else:
                     missing_included_tools.discard(tool_name)
@@ -1691,6 +1721,7 @@ class ToolUniverse:
             if tool_name in exclude_tools_set:
                 excluded_tools_count += 1
                 self.logger.debug(f"Excluding tool by name: {tool_name}")
+                _dropped(tool_name, each, "exclude_tools")
                 continue
 
             # Check API key requirements
@@ -1759,6 +1790,18 @@ class ToolUniverse:
                 self.logger.warning(
                     f"Could not find {len(missing_included_tools)} requested tools: {', '.join(list(missing_included_tools)[:5])}{'...' if len(missing_included_tools) > 5 else ''}"
                 )
+
+        # A replacing selection describes the registry on its own; an additive
+        # one adds to what earlier selections dropped. A name loaded now is no
+        # longer dropped, whatever an earlier selection said.
+        earlier_dropped = (
+            {} if replacing else getattr(self, "_selection_dropped_tools", {})
+        )
+        self._selection_dropped_tools = {
+            name: why
+            for name, why in {**earlier_dropped, **selection_dropped}.items()
+            if name not in tool_name_to_idx
+        }
 
         self.all_tools = dedup_all_tools
         self.refresh_tool_name_desc()
@@ -2021,6 +2064,179 @@ class ToolUniverse:
                     existing_names.add(config["name"])
                     self.logger.debug(f"Added sub-package config: {config['name']}")
 
+    def _any_of_gated_keys(self, tool_name: str) -> list:
+        """The keys that would unlock a tool held back until ONE of them is set.
+
+        Empty unless ``tool_name`` really is gated that way. Only a real
+        mapping is trusted: instances built without ``__init__`` (in tests)
+        may not have the attribute at all.
+        """
+        gated = getattr(self, "_excluded_any_api_key_tools", None)
+        if not isinstance(gated, dict):
+            return []
+        keys = gated.get(tool_name)
+        if not isinstance(keys, (list, tuple, set)):
+            return []
+        return [str(key) for key in keys]
+
+    def _index_of_unloaded_categories(self) -> Dict[str, tuple]:
+        """``name -> (category, config)`` for every category this selection did not read.
+
+        Tools in those files are never iterated by ``load_tools``, so nothing
+        records them. The files are read once and the index kept until the set
+        of loaded or known categories changes; an empty result costs nothing on
+        later lookups.
+        """
+        tool_files = getattr(self, "tool_files", None) or {}
+        state = (
+            frozenset(getattr(self, "tool_category_dicts", None) or {}),
+            frozenset(tool_files),
+        )
+        cached = getattr(self, "_unloaded_category_index", None)
+        if cached is not None and cached[0] == state:
+            return cached[1]
+        index: Dict[str, tuple] = {}
+        for category in state[1] - state[0]:
+            try:
+                data = read_json_list(tool_files[category])
+            except (OSError, ValueError, TypeError) as exc:
+                self.logger.debug(
+                    f"Could not read unloaded category '{category}': {exc}"
+                )
+                continue
+            for tool in data if isinstance(data, list) else [data]:
+                if isinstance(tool, dict) and tool.get("name"):
+                    index[tool["name"]] = (category, tool)
+        self._unloaded_category_index = (state, index)
+        return index
+
+    def _unloaded_tool_candidates(self) -> Dict[str, Dict[str, Any]]:
+        """Every declared tool that is not loaded, with the structured reason.
+
+        A tool dropped by this selection's name/type/include filter is recorded
+        by ``load_tools``; a tool in a category this selection never read is
+        found through the index of unloaded categories. Both are reported
+        without their message so a list (``grep_tools``) can offer them cheaply.
+        """
+        candidates = {
+            name: dict(why)
+            for name, why in getattr(self, "_selection_dropped_tools", {}).items()
+            if name not in self.all_tool_dict
+        }
+        for name, (category, config) in self._index_of_unloaded_categories().items():
+            if name in self.all_tool_dict or name in candidates:
+                continue
+            candidates[name] = {
+                "reason": "category_not_loaded",
+                "filter": None,
+                "category": category,
+            }
+            keys = config.get("required_api_keys")
+            if isinstance(keys, list) and keys:
+                candidates[name]["required_api_keys"] = [str(k) for k in keys]
+        return candidates
+
+    def _unloaded_tool_explanation(
+        self, function_name: str
+    ) -> Optional[Dict[str, Any]]:
+        """Why a tool that is declared in the catalogue is not loaded, or None.
+
+        Returns the structured reason plus a ``message`` and ``next_steps``
+        worded for a person. None when the name is loaded, or when nothing in
+        the catalogue or in the current selection accounts for it: then it is
+        an unknown name and the caller's own "not found" is the right answer.
+
+        The message deliberately does not contain the words "not found": the
+        CLI reads those as "the name is wrong" and answers with alternatives,
+        and here the name is right -- what is wrong is the selection.
+        """
+        if not function_name or function_name in self.all_tool_dict:
+            return None
+        why = self._unloaded_tool_candidates().get(function_name)
+        if why is None:
+            return None
+        details: Dict[str, Any] = {
+            "availability": "not_loaded",
+            "reason": why["reason"],
+            "filter": why.get("filter"),
+            "category": why.get("category"),
+            "loaded_categories": len(getattr(self, "tool_category_dicts", None) or {}),
+            "available_categories": len(getattr(self, "tool_files", None) or {}),
+        }
+        if why.get("required_api_keys"):
+            details["required_api_keys"] = list(why["required_api_keys"])
+        if why.get("tool_type") and why["reason"] == "excluded_by_filter":
+            details["tool_type"] = why["tool_type"]
+        message, next_steps = self._describe_unloaded_tool(function_name, details)
+        return {**details, "message": message, "next_steps": next_steps}
+
+    @staticmethod
+    def _describe_unloaded_tool(
+        name: str, details: Dict[str, Any]
+    ) -> tuple[str, list[str]]:
+        where = (
+            f" (category '{details['category']}')" if details.get("category") else ""
+        )
+        head = f"Tool '{name}' is in the catalogue{where} but is not loaded: "
+        if details["reason"] == "category_not_loaded":
+            category = details["category"]
+            message = (
+                f"{head}this selection loaded {details['loaded_categories']} of "
+                f"{details['available_categories']} categories."
+            )
+            steps = [
+                f"Load the '{category}' category to use this tool "
+                f"(--categories {category}, or load_tools(categories=['{category}']))",
+                f"Run `tu list --categories {category}` to see the tools it offers",
+            ]
+            keys = details.get("required_api_keys") or []
+            if keys:
+                message += f" It also requires API key(s): {', '.join(keys)}."
+                steps.append(f"Set {' and '.join(keys)} before calling it")
+            return message, steps
+        which = details.get("filter")
+        named = f" (type {details['tool_type']})" if details.get("tool_type") else ""
+        if which == "exclude_tools":
+            return (
+                f"{head}it was excluded by name (exclude_tools).",
+                [f"Remove '{name}' from exclude_tools (--exclude-tools) to load it"],
+            )
+        if which == "include_tools":
+            return (
+                f"{head}it is not on the include list (include_tools).",
+                [f"Add '{name}' to include_tools (--include-tools) to load it"],
+            )
+        if which == "include_tool_types":
+            return (
+                f"{head}its type is not on the include_tool_types filter{named}.",
+                [
+                    f"Add {details.get('tool_type') or 'its type'} to "
+                    "include_tool_types (--include-tool-types), or load without that filter"
+                ],
+            )
+        if which == "exclude_tool_types":
+            return (
+                f"{head}it was dropped by the exclude_tool_types filter{named}.",
+                [
+                    f"Remove {details.get('tool_type') or 'its type'} from "
+                    "exclude_tool_types (--exclude-tool-types) to load it"
+                ],
+            )
+        return f"{head}it was dropped by this selection.", []
+
+    @staticmethod
+    def _unloaded_tool_details(
+        explanation: Optional[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        """The structured part of an explanation, for ``ToolError.details``."""
+        if not explanation:
+            return None
+        return {
+            key: value
+            for key, value in explanation.items()
+            if key not in ("message", "next_steps")
+        }
+
     def _missing_tool_error(self, function_name: str) -> tuple[str, list[str]]:
         """Why a tool is absent, and what to do -- for every place that reports it missing.
 
@@ -2032,6 +2248,11 @@ class ToolUniverse:
 
         A missing key is worded exactly like the existing "requires API key(s) not set"
         error, which the CLI recognises and answers with the .tooluniverse/.env tip.
+
+        A tool that is declared but was not loaded by this selection is the third
+        reason, and it used to fall through to the spelling advice: measured on
+        an installed 1.5.12, ``ClinVar_search_variants`` under ``--categories
+        pubmed`` read exactly like a name that does not exist.
         """
         for prefix, failure in getattr(self, "_failed_remote_connections", {}).items():
             if not prefix or not function_name.startswith(prefix):
@@ -2054,6 +2275,12 @@ class ToolUniverse:
                 f"Tool '{function_name}' is not available. {failure.get('message', '')}",
                 ["Run `tu connections` to see what this terminal is connected to"],
             )
+        # Optional on purpose: this helper is called on bare stand-ins that
+        # carry only the remote-connection record (see test_borrower_key_path).
+        explain = getattr(self, "_unloaded_tool_explanation", None)
+        unloaded = explain(function_name) if callable(explain) else None
+        if unloaded:
+            return unloaded["message"], list(unloaded["next_steps"])
         return (
             f"Tool '{function_name}' not found even after loading tools",
             ["Check tool name spelling", "Verify tool is available in loaded categories"],
@@ -2942,7 +3169,23 @@ class ToolUniverse:
                     f"{', '.join(missing_keys)}."
                 )
             else:
-                warning(f"Tool name {tool_name} not found in the loaded tools.")
+                # The any-of gate (every AgenticTool) is kept in its own mapping,
+                # so it reached the spelling warning below although `run` on the
+                # same name asks for an LLM key.
+                any_of_keys = self._any_of_gated_keys(tool_name)
+                if any_of_keys:
+                    warning(
+                        f"Tool {tool_name} is not loaded: requires at least one "
+                        f"API key: {', '.join(any_of_keys)}."
+                    )
+                else:
+                    # Declared, but this selection did not load it: say which
+                    # selection is responsible rather than blaming the spelling.
+                    unloaded = self._unloaded_tool_explanation(tool_name)
+                    if unloaded:
+                        warning(unloaded["message"])
+                    else:
+                        warning(f"Tool name {tool_name} not found in the loaded tools.")
             return None
 
         tool_config = self.all_tool_dict[tool_name]
@@ -3821,6 +4064,7 @@ class ToolUniverse:
                             "Check tool name spelling",
                             "Verify tool is available in loaded categories",
                         ]
+                        unloaded = None
                         if _missing_keys:
                             error_msg = (
                                 f"Tool '{function_name}' requires API key(s) not set: "
@@ -3828,12 +4072,16 @@ class ToolUniverse:
                                 "Set them as environment variables and retry."
                             )
                         else:
-                            error_msg, missing_steps = self._missing_tool_error(function_name)
+                            unloaded = self._unloaded_tool_explanation(function_name)
+                            error_msg, missing_steps = self._missing_tool_error(
+                                function_name
+                            )
                         return self._create_dual_format_error(
                             ToolUnavailableError(
                                 error_msg,
                                 retriable=False,
                                 next_steps=missing_steps,
+                                details=self._unloaded_tool_details(unloaded),
                             )
                         )
             except Exception as e:
@@ -4063,6 +4311,7 @@ class ToolUniverse:
                         "Check tool name spelling",
                         "Verify tool is available in loaded categories",
                     ]
+                    unloaded = None
                     if _missing_keys:
                         error_msg = (
                             f"Tool '{function_name}' requires API key(s) not set: "
@@ -4070,12 +4319,16 @@ class ToolUniverse:
                             "Set them as environment variables and retry."
                         )
                     else:
-                        error_msg, missing_steps = self._missing_tool_error(function_name)
+                        unloaded = self._unloaded_tool_explanation(function_name)
+                        error_msg, missing_steps = self._missing_tool_error(
+                            function_name
+                        )
                     return self._create_dual_format_error(
                         ToolUnavailableError(
                             error_msg,
                             retriable=False,
                             next_steps=missing_steps,
+                            details=self._unloaded_tool_details(unloaded),
                         )
                     )
         except Exception as e:
@@ -4768,6 +5021,9 @@ class ToolUniverse:
                     missing_msg,
                     retriable=False,
                     next_steps=missing_steps,
+                    details=self._unloaded_tool_details(
+                        self._unloaded_tool_explanation(function_name)
+                    ),
                 )
 
         tool_instance = self._get_tool_instance(function_name, cache=True)

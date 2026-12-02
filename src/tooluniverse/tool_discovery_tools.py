@@ -42,6 +42,7 @@ Recommended Workflow:
 import json
 import re
 from .base_tool import BaseTool, null_result_error
+from .exceptions import ToolUnavailableError
 from .tool_registry import register_tool
 
 
@@ -77,6 +78,25 @@ def _get_tool_category(tool, tool_name, tooluniverse):
                             return cat_name
 
     return "unknown"
+
+
+def _any_of_gated_tools(tooluniverse) -> dict:
+    """Tools held back until ONE of several keys is set, as a plain mapping.
+
+    ``ToolUniverse`` records them in ``_excluded_any_api_key_tools`` (that is
+    how every AgenticTool is gated). Universes in tests and in user code are
+    often duck-typed, and on a ``MagicMock`` the attribute is a truthy mock;
+    only a real mapping is trusted, so such a stand-in still reads as "nothing
+    is gated" instead of being joined into a key list.
+    """
+    gated = getattr(tooluniverse, "_excluded_any_api_key_tools", None)
+    if not isinstance(gated, dict):
+        return {}
+    return {
+        name: [str(key) for key in keys]
+        for name, keys in gated.items()
+        if isinstance(keys, (list, tuple, set)) and keys
+    }
 
 
 @register_tool("GrepTools")
@@ -228,15 +248,55 @@ class GrepToolsTool(BaseTool):
         # nothing, to keep the common case unaffected.
         if total_matches == 0 and field == "name" and search_mode == "text":
             excluded = getattr(self.tooluniverse, "_excluded_api_key_tools", {})
-            gated_matches = sorted(
-                name for name in excluded if pattern.lower() in name.lower()
-            )
+            gated_matches = [
+                {"name": name, "missing_api_keys": excluded[name]}
+                for name in sorted(n for n in excluded if pattern.lower() in n.lower())
+            ]
+            # The any-of gate is how every AgenticTool is held back (one of several
+            # LLM keys unlocks it). It lives in its own mapping, which this never
+            # read, so a search for a shipped agent returned no hint at all while
+            # `execute_tool` on the same name asked for an LLM key. Entries carry
+            # ``any_of`` so a reader knows one key is enough; the all-of entries
+            # keep their shape.
+            gated_matches += [
+                {"name": name, "missing_api_keys": keys, "any_of": True}
+                for name, keys in sorted(_any_of_gated_tools(self.tooluniverse).items())
+                if pattern.lower() in name.lower()
+            ]
             if gated_matches:
-                result["gated_matches"] = [
-                    {"name": name, "missing_api_keys": excluded[name]}
-                    for name in gated_matches
+                result["gated_matches"] = gated_matches
+            # The same silence applied to tools the catalogue declares but this
+            # selection did not load (a category not asked for, a name/type
+            # filter): measured on an installed 1.5.12, a search for a tool
+            # hidden by --categories returned nothing and said nothing.
+            candidates = self._unloaded_candidates()
+            if candidates:
+                unloaded = [
+                    {
+                        "name": name,
+                        "category": candidates[name].get("category"),
+                        "reason": candidates[name].get("reason"),
+                        "filter": candidates[name].get("filter"),
+                    }
+                    for name in sorted(candidates)
+                    if pattern.lower() in name.lower()
                 ]
+                if unloaded:
+                    result["unloaded_matches"] = unloaded
         return result
+
+    def _unloaded_candidates(self) -> dict:
+        """Declared-but-unloaded tools as a plain mapping; empty when unknown.
+
+        The engine provides ``_unloaded_tool_candidates``. A universe without
+        it, or a mock in its place, has nothing to offer.
+        """
+        provide = getattr(self.tooluniverse, "_unloaded_tool_candidates", None)
+        try:
+            found = provide() if callable(provide) else None
+        except Exception:  # noqa: BLE001 - the candidates are best effort
+            found = None
+        return found if isinstance(found, dict) else {}
 
 
 @register_tool("ListTools")
@@ -766,7 +826,16 @@ class GetToolInfoTool(BaseTool):
         return resolved if resolved in tu.all_tool_dict else name
 
     def _not_found_error(self, tool_name: str) -> str:
-        """Fix-R13D-1: a tool with unmet required_api_keys is dropped from
+        """The message half of ``_why_missing``, for callers that only need text."""
+        return self._why_missing(tool_name)[0]
+
+    def _why_missing(self, tool_name: str) -> tuple:
+        """Why a name is not loaded: ``(message, error_details or None)``.
+
+        Every lookup path of this tool goes through here, in one order, so the
+        same name cannot get different answers at different detail levels:
+
+        Fix-R13D-1: a tool with unmet required_api_keys is dropped from
         all_tool_dict entirely during loading, so this previously reported a
         flat "not found" -- indistinguishable from a genuinely nonexistent
         tool name and misleading the "grep/info -> run" discovery workflow,
@@ -774,6 +843,14 @@ class GetToolInfoTool(BaseTool):
         "requires API key(s) not set" message via _excluded_api_key_tools
         (confirmed live: this contradicted `tu run`'s own error for the same
         tool name). Mirror that message here instead of a bare "not found".
+
+        Then the same for the any-of gate (one of several LLM keys; every
+        AgenticTool), which is kept in its own mapping: measured on an installed
+        1.5.12 with no LLM key, `execute_tool` asked for an LLM key while this
+        said the tool did not exist -- for all 50 shipped agents.
+
+        Then a tool the catalogue declares but this selection did not load
+        (``_unloaded``), and only then the bare "not found".
         """
         missing_keys = getattr(self.tooluniverse, "_excluded_api_key_tools", {}).get(
             tool_name
@@ -781,9 +858,46 @@ class GetToolInfoTool(BaseTool):
         if missing_keys:
             return (
                 f"requires API key(s) not set: {', '.join(missing_keys)}. "
-                "Set them as environment variables and retry."
+                "Set them as environment variables and retry.",
+                None,
             )
-        return "not found"
+        any_of_keys = _any_of_gated_tools(self.tooluniverse).get(tool_name)
+        if any_of_keys:
+            return (
+                f"requires at least one API key: {', '.join(any_of_keys)}. "
+                "Set one as an environment variable and retry.",
+                None,
+            )
+        return self._unloaded(tool_name)
+
+    def _unloaded(self, tool_name: str) -> tuple:
+        """Why a declared tool is not loaded: its message and the engine's envelope.
+
+        The engine owns the explanation (``_unloaded_tool_explanation``), so
+        ``get_tool_info`` and ``execute_tool`` cannot disagree about it. It
+        answers None for a name nothing accounts for, and this keeps the bare
+        "not found" for that case. As in ``_registered_name``, a universe that
+        does not provide the method -- or a mock standing in for one -- is not
+        an explanation.
+        """
+        explain = getattr(self.tooluniverse, "_unloaded_tool_explanation", None)
+        try:
+            found = explain(tool_name) if callable(explain) else None
+        except Exception:  # noqa: BLE001 - the explanation is best effort
+            found = None
+        if not isinstance(found, dict) or not isinstance(found.get("message"), str):
+            return "not found", None
+        error_details = ToolUnavailableError(
+            found["message"],
+            retriable=False,
+            next_steps=list(found.get("next_steps") or []),
+            details={
+                key: value
+                for key, value in found.items()
+                if key not in ("message", "next_steps")
+            },
+        ).to_dict()
+        return found["message"], error_details
 
     def run(self, arguments):
         """
@@ -843,13 +957,11 @@ class GetToolInfoTool(BaseTool):
                 for tool_name in tool_names:
                     tool_config = self.tooluniverse.all_tool_dict.get(tool_name)
                     if not tool_config:
-                        # tool_name is already shortened (primary identifier)
-                        results.append(
-                            {
-                                "name": tool_name,
-                                "error": self._not_found_error(tool_name),
-                            }
-                        )
+                        error, error_details = self._why_missing(tool_name)
+                        entry = {"name": tool_name, "error": error}
+                        if error_details:
+                            entry["error_details"] = error_details
+                        results.append(entry)
                     else:
                         # tool_name is already shortened (primary identifier)
                         results.append(
@@ -881,7 +993,7 @@ class GetToolInfoTool(BaseTool):
                         tool_names[0], return_prompt=False
                     )
                     if not tool_config:
-                        error = self._not_found_error(tool_names[0])
+                        error, error_details = self._why_missing(tool_names[0])
                         # Fix-R13D-1: this dict has no "name" key (unlike the
                         # per-tool entries elsewhere), so a bare "not found"
                         # would drop the tool name from the message entirely.
@@ -890,10 +1002,10 @@ class GetToolInfoTool(BaseTool):
                         # already names the tool.
                         if error == "not found":
                             error = f"Tool '{tool_names[0]}' not found"
-                        return {
-                            "status": "error",
-                            "error": error,
-                        }
+                        not_found = {"status": "error", "error": error}
+                        if error_details:
+                            not_found["error_details"] = error_details
+                        return not_found
                     return tool_config
                 else:
                     # Batch: use get_tool_specification_by_names
@@ -905,11 +1017,15 @@ class GetToolInfoTool(BaseTool):
                     found_names = {
                         tool.get("name") for tool in tools_definitions if tool
                     }
-                    missing_tools = [
-                        {"name": name, "error": self._not_found_error(name)}
-                        for name in tool_names
-                        if name not in found_names
-                    ]
+                    missing_tools = []
+                    for name in tool_names:
+                        if name in found_names:
+                            continue
+                        error, error_details = self._why_missing(name)
+                        entry = {"name": name, "error": error}
+                        if error_details:
+                            entry["error_details"] = error_details
+                        missing_tools.append(entry)
 
                     # Combine found and missing tools
                     all_tools = tools_definitions + missing_tools

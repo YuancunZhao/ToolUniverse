@@ -340,10 +340,61 @@ def _render_grep(d: dict) -> str:
                 f"0 loaded matches, but {len(gated)} gated tool(s) matched by name:"
             ]
             for g in gated:
+                keys = ", ".join(g["missing_api_keys"])
+                # ``any_of`` marks a tool that needs ONE of these (every
+                # AgenticTool is held back that way); the rest need them all.
+                need = "requires any one of" if g.get("any_of") else "requires"
+                lines.append(f"  {g['name']}  ({need}: {keys})")
+            if any(g.get("any_of") for g in gated):
                 lines.append(
-                    f"  {g['name']}  (requires: {', '.join(g['missing_api_keys'])})"
+                    "  Set the API key(s) as environment variables, then retry "
+                    "(one is enough where it says 'any one of')."
                 )
-            lines.append("  Set the API key(s) as environment variables, then retry.")
+            else:
+                lines.append(
+                    "  Set the API key(s) as environment variables, then retry."
+                )
+            return "\n".join(lines)
+        # Tools the catalogue declares but this selection did not load: a
+        # category not asked for, or a name/type filter. Without this they
+        # were indistinguishable from tools that do not exist.
+        unloaded = d.get("unloaded_matches")
+        if unloaded:
+            shown = unloaded[:20]
+            lines = [
+                f"0 loaded matches, but {len(unloaded)} declared tool(s) matched "
+                "by name and are not loaded by this selection:"
+            ]
+            for u in shown:
+                where = f"  [{u['category']}]" if u.get("category") else ""
+                lines.append(f"  {u['name']}{where}")
+            if len(unloaded) > len(shown):
+                lines.append(f"  … and {len(unloaded) - len(shown)} more")
+            missing = sorted(
+                {
+                    u["category"]
+                    for u in unloaded
+                    if u.get("reason") == "category_not_loaded" and u.get("category")
+                }
+            )
+            if missing:
+                more = "…" if len(missing) > 8 else ""
+                lines.append(
+                    "  Category not loaded -- load it with --categories "
+                    + ", ".join(missing[:8])
+                    + more
+                )
+            dropped = sorted(
+                {
+                    u["filter"]
+                    for u in unloaded
+                    if u.get("reason") == "excluded_by_filter" and u.get("filter")
+                }
+            )
+            if dropped:
+                lines.append(
+                    "  Dropped by this selection's filter: " + ", ".join(dropped)
+                )
             return "\n".join(lines)
         # Feature-R13A-01 / R21B-03: context-sensitive hints for 0 name-field matches.
         if d.get("field") == "name":
@@ -1364,7 +1415,17 @@ def cmd_run(args: argparse.Namespace) -> None:
     if isinstance(result, dict) and result.get("status") == "error":
         details = result.get("error_details") or {}
         is_api_key_error = "requires api key" in str(result.get("error", "")).lower()
-        if details.get("type") == "ToolUnavailableError" and not is_api_key_error:
+        # A declared tool this selection did not load is the other case where
+        # the name is already right: the error says which category or filter
+        # is responsible, and near-miss names would only bury it.
+        is_not_loaded = (details.get("details") or {}).get(
+            "availability"
+        ) == "not_loaded"
+        if (
+            details.get("type") == "ToolUnavailableError"
+            and not is_api_key_error
+            and not is_not_loaded
+        ):
             # Same cutoff as cmd_info (Feature-23B-04) to avoid coincidental matches.
             suggestions = difflib.get_close_matches(
                 args.tool_name, list(tu.all_tool_dict.keys()), n=3, cutoff=0.62
