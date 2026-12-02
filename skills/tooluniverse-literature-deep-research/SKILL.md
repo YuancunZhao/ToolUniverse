@@ -147,9 +147,9 @@ A domain-specific index returning 0 (e.g. ArXiv on a pure-clinical topic) is nor
 
 ### 2.3-2.4 Full-Text & PubMed Zero-Result Fallback
 
-Full-text: see `FULLTEXT_STRATEGY.md` for three-tier strategy.
+Full text, in order of cost: `EuropePMC_search_articles(extract_terms_from_fulltext=[...])` for snippets across open-access hits; `EuropePMC_get_full_text(pmcid=...)` for sections, captions and references, with `table_id` + `row_offset`/`row_limit` to read one table and `include_supplements=True` for the declared file manifest (`file_url`, or `archive_url` + `archive_member`); then `download_file(url=..., timeout=...)` and a local reader for the fetched file. `EuropePMC_get_fulltext`/`EuropePMC_get_fulltext_snippets` remain the raw-XML and snippet routes. Details and examples (PMC10220040): `FULLTEXT_STRATEGY.md`.
 
-**CRITICAL**: PubMed returns 0 for ~30% of valid queries. **Always retry with EuropePMC** when PubMed returns empty. This is not optional.
+**For an empty PubMed search**, compare `metadata.query` with `metadata.executed_query` when NCBI provides it. Check for term or field warnings, then try fewer concepts or Europe PMC. An upstream failure has `status: error`.
 
 ### 2.5 Tool Failure / OA Handling
 Retry once -> fallback tool. Key fallbacks: PubMed_get_cited_by -> EuropePMC_get_citations -> OpenCitations. OA: Unpaywall if configured, else Europe PMC/PMC/OpenAlex flags.

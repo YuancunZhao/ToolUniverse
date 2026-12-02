@@ -42,7 +42,7 @@ What are the top mutated genes in breast cancer?
 Research the drug metformin.
 ```
 
-The research skills auto-activate on matching questions, and the MCP tools are discovered and run via `find_tools` → `execute_tool` — no command prefix needed.
+The research skills auto-activate on matching questions, and the MCP tools are discovered with `list_tools` (compact index) or `find_tools`/`grep_tools` (search), inspected with `get_tool_info`, and run with `execute_tool` — no command prefix needed. A tool missing from `list_tools` may be credential-gated or filtered out rather than nonexistent; `get_tool_info` says which.
 
 ## What you get
 

@@ -161,6 +161,17 @@ If using the pip-based `tooluniverse-smcp-stdio` command, pass `--compact-mode` 
 - `execute_tool` - Execute any tool by name
 - `find_tools` - Find tools by description
 
+**Discovery order**: `list_tools` is the gateway. `mode="names"` (the default) is a compact index; `get_tool_info` returns one tool's description or full argument schema; `execute_tool` runs it. `grep_tools` and `find_tools` search the same catalogue by name or meaning, for when you do not know the name yet.
+
+A tool missing from `list_tools` is not necessarily nonexistent, because the server only lists what this selection loaded. `get_tool_info` and `execute_tool` state the reason:
+
+- `requires API key(s) not set: X, Y` — every listed credential is required; set all of them.
+- `requires at least one API key: X, Y` — any one of the listed credentials is enough.
+- declared but not loaded — a workspace profile or a `--categories` / `--include-tools` / `--exclude-tools` / `--include-tool-types` / `--exclude-tool-types` filter did not select it; widen the selection and reload.
+- only a bare `not found` means the name is unknown.
+
+Profiles and filters change what is loaded at startup, so absence from `list_tools` describes the current selection, not the full catalogue.
+
 ### Specific Categories
 
 Load only specific tool categories:

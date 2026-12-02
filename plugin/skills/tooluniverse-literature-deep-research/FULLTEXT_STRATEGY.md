@@ -1,132 +1,101 @@
-# Full-Text Verification Strategy
+# Full-Text & Supplementary Retrieval Strategy
 
-Use when abstracts lack critical details (exact values, cell lines, concentrations, protocols, benchmark numbers, hyperparameters, dataset sizes).
+Use the full text when an abstract omits sample sizes, assay parameters, negative results, or other details needed for verification.
 
----
+**Contract**: a table with no readable rows, an inaccessible file, or an absent cross-reference is a property of the copy you retrieved, not evidence that the finding does not exist.
 
-## Table of Contents
+## First: read the query PubMed actually ran
 
-1. [Tier 1: Auto-Snippet (Europe PMC)](#tier-1-auto-snippet-europe-pmc---fastest)
-2. [Tier 2: Manual Two-Step](#tier-2-manual-two-step---targeted)
-3. [Tier 3: Manual Download](#tier-3-manual-download---fallback)
-4. [Decision Matrix](#decision-matrix)
-5. [Best Practices](#best-practices)
+PubMed can expand untagged search terms through Automatic Term Mapping. It may also drop unmatched terms or ignore unknown field tags. `PubMed_search_articles` preserves the text you submitted in `metadata.query` and, whenever NCBI supplies a nonblank `querytranslation`, puts the query PubMed really ran in `metadata.executed_query`.
 
----
-
-## Tier 1: Auto-Snippet (Europe PMC) - FASTEST
-
-**Use for**: Exploratory queries with 3-5 specific terms.
-
+```python
+r = PubMed_search_articles(query="aspirin[Title] AND kabuki[Title] AND telomere[Title] AND caffeine[Title] AND insulin[Title]", limit=5)
+# The recorded response had total: 0 and all five title constraints in executed_query.
 ```
+
+- For an empty result, compare `executed_query` with `metadata.query` to see the constraints PubMed actually applied.
+- If PubMed dropped a term, `metadata.query_not_executed_as_submitted` is `true` and `metadata.warning` names it.
+- A failed search returns `status: error` with PubMed's reason. Never read that as `total: 0`.
+- `total: 0` means "this query matched nothing". Retry with fewer concepts, explicit `OR`, or Europe PMC before writing "no studies exist".
+
+## Tier 1: one-call snippets (fastest)
+
+```python
 EuropePMC_search_articles(
-    query="bacterial antibiotic resistance evolution",
-    limit=10,
-    extract_terms_from_fulltext=["ciprofloxacin", "meropenem", "A. baumannii", "MIC"]
+    query="...",
+    limit=30,
+    require_has_ft=True,
+    extract_terms_from_fulltext=["sample size", "randomized", "adverse event"],
 )
-→ Returns articles with fulltext_snippets[].term and fulltext_snippets[].snippet
 ```
 
-- Single tool call (search + snippets)
-- Bounded latency (max 3 OA articles, ~3-5 seconds)
-- Terms processed in batches of 5 internally
-- Only works for OA articles with fullTextXML (~30-40% coverage)
+Hits where snippet extraction succeeds gain `fulltext_snippets`, `fulltext_snippets_count`, `fulltext_snippets_source`, and `fulltext_snippets_retrieval_trace`. Good for checking a handful of terms across many OA papers. It covers OA full text only and returns no sections, tables or supplements.
 
----
+## Tier 2: structured full text (evidence you will quote)
 
-## Tier 2: Manual Two-Step - TARGETED
-
-**Use for**: Specific high-value papers identified from search.
-
-### Europe PMC Full-Text (broadest OA coverage)
-
-```
-EuropePMC_get_fulltext_snippets(
-    article_id="PMC1234567",
-    terms=["ADAR1", "MDA5", "interferon"],
-    window_chars=300
-)
-→ Returns snippets from specific PMC article
-
-EuropePMC_get_fulltext(article_id="PMC1234567")
-→ Returns full-text XML
+```python
+EuropePMC_get_full_text(pmcid="PMC10220040")
 ```
 
-### Semantic Scholar PDF
+The default returns title, sections, figure captions, table captions and references (`max_section_chars` truncates long sections with a marker). Tables and figures keep their `id`, `label` and caption, which is how you learn what can be read.
 
-```
-SemanticScholar_get_pdf_snippets(
-    open_access_pdf_url="<url from search results>",
-    terms=["SHAP", "gradient attribution"],
-    window_chars=300
-)
-→ First search with SemanticScholar_search_papers, then use open_access_pdf_url from results
+### Reading one table
+
+```python
+EuropePMC_get_full_text(pmcid="PMC10220040", table_id="Tab3", row_limit=50)
 ```
 
-### ArXiv (100% OA)
+- `table_id` accepts the id (`Tab3`, `T1`) or a label (`Table 3`) when it is unique. An unknown id returns `status: error` plus `available_tables`, a list of `(id, label, kind)`.
+- `row_offset` counts body rows from 0, `row_limit` defaults to 100 (max 500), and `next_row_offset` is `null` on the last page. Row numbers in the output count from 1 and stay fixed across pages.
+- Headers, footnotes, spans and `max_cell_chars` truncation are reported alongside the rows. Empty first-column cells on continuation rows are preserved, so values do not shift left.
+- `kind: "table"` means real `<table>` markup. `kind` `graphic`, `media` or `link` means the table is published only as an image or file: there are no rows to read from the XML, and that is not a table with no data. The result carries the table's locator, and `warning` says where the file is.
 
-```
-ArXiv_get_pdf_snippets(
-    arxiv_id="2301.12345",
-    terms=["attention mechanism", "self-attention", "layer normalization"],
-    max_snippets_per_term=5
-)
-→ Works for any arXiv paper (100% coverage)
-```
+### Reading the supplement manifest
 
----
-
-## Tier 3: Manual Download - FALLBACK
-
-**Use for**: Paywalled content via institutional access (last resort).
-
-```
-get_webpage_text_from_url(url="https://doi.org/10.1016/...")
-→ Returns full page text (quality varies by publisher)
+```python
+EuropePMC_get_full_text(pmcid="PMC10220040", include_supplements=True)
 ```
 
-- Requires institutional access
-- No snippet extraction (full HTML)
-- Quality varies by publisher
+`data.supplementary_materials[]` describes every file the article XML declares:
 
----
+- `label`, `caption`, `media_type`, `id`
+- `href` (the upstream file name from `<media>`/`<graphic>`) and `link_kind`
+- `file_url`, when upstream gives a direct URL `download_file` can fetch
+- `archive_url` + `archive_member`, when upstream gives only a file name: Europe PMC's archive of the article's files, plus the member name inside it
+- `cited_as` and `citation_count`: the body `<xref>` labels bound to this file, in first-use order
 
-## Decision Matrix
+The manifest reads the XML and fetches nothing. Verify the member by listing the downloaded archive. The `cited_as` field is empty for a file no `<xref>` points at. PMC10220040 names "Supplementary Table 14" once in prose without an `<xref>`, so no file reference for it exists in the XML - do not report that table's contents from the article alone.
 
-| Scenario | Tier | Rationale |
-|----------|------|-----------|
-| Quick verification ("Which antibiotic?") | 1 (Auto-snippet) | Fast, single call |
-| CS/ML paper on arXiv | 2 (ArXiv) | 100% coverage, use ArXiv_get_pdf_snippets |
-| Preprint deep-dive (arXiv, bioRxiv) | 2 (Manual ArXiv) | 100% coverage |
-| High-value paper analysis | 2 (Manual S2) | Precise control |
-| Systematic review (50+ papers) | 1 + 2 | Auto for OA, manual for key papers |
-| Paywalled critical paper | 3 (Manual download) | Only option |
+## Tier 3: fetch the locator and inspect it
 
----
+```python
+download_file(url=archive_url, output_path="/tmp/PMC10220040.zip", timeout=120)
+```
 
-## Best Practices
+`timeout` is bounded (1-300 seconds, default 30). For an archive, list members before extracting (`unzip -l`, or Python `zipfile`), take `archive_member`, then open the extracted file with the reader its type needs: `convert_to_markdown(uri="file:///tmp/41525_2023_353_MOESM1_ESM.pdf")` for a PDF or DOCX, a plain read for text or CSV. A `file_url` is usually a PDF and can be downloaded directly.
 
-1. **Limit search terms to 3-5 specific keywords**:
-   - Bio: `["ciprofloxacin 5 ug/mL", "HEK293 cells", "RNA-seq"]`
-   - CS/ML: `["BLEU score", "F1 macro", "learning rate 3e-5"]`
-   - Bad: `["drug", "method", "significant"]`
+An HTTP error, an HTML challenge body, or an archive without the named member means this route did not get the file. Record the exact failure and try the publisher page via the DOI. If the publisher requires institutional access, record that limit.
 
-2. **Check OA status before extraction**: Use `isOpenAccess` field from EuropePMC or `open_access_pdf_url` from SemanticScholar.
+Other full-text routes:
 
-3. **Adjust window size for context**:
-   - Methods: 400-500 chars
-   - Quick verification: 150-200 chars
-   - Default: 220 chars
+- `EuropePMC_get_fulltext(article_id="PMC1234567")` returns raw XML with deterministic fallbacks and a `retrieval_trace`.
+- `EuropePMC_get_fulltext_snippets(article_id="PMC1234567", terms=["..."])` returns bounded snippets plus the source that served them.
+- `SemanticScholar_get_pdf_snippets(open_access_pdf_url="...", terms=["..."])` and `ArXiv_get_pdf_snippets(arxiv_id="...", terms=["..."])` cover OA PDFs and preprints.
 
-4. **Handle failures gracefully**: fall back to abstract or skip.
+## Choosing a route
 
-5. **Document full-text sources in report**:
-   ```markdown
-   ## Methods Verification
+| Need | Start | Fallback |
+|------|-------|----------|
+| Is there literature at all? | `PubMed_search_articles`, read `executed_query` | `EuropePMC_search_articles` (relevance-ranked, full text) |
+| Sample size, methods, protocol | Tier 1 snippets | `EuropePMC_get_full_text` section text |
+| A specific table's values | `table_id` on `EuropePMC_get_full_text` | `download_file(file_url or archive_url)` then convert |
+| A supplementary table | `include_supplements=True` | download the archive, list members, open the member |
+| Not in PMC (preprint/OA PDF) | `SemanticScholar_get_pdf_snippets` / `ArXiv_get_pdf_snippets` | abstract only; record the limit |
 
-   **Key detail** (verified from full text):
-   - Study A: Value X [PMC12345, Methods section]
-   - Study B: Value Y [arXiv:2301.12345, Experimental Design]
+## Best practices
 
-   *Full-text verification performed on 8/15 OA papers (53% coverage)*
-   ```
+- Quote the section or table that carries the claim, and state when you could not open it.
+- A table published as an image or file has no XML rows; fetch and convert it instead of reporting "no data".
+- Do not infer a supplement's contents from its label or from the manifest alone.
+- Keep provenance (`metadata.source`, `retrieval_trace`, `xml_sha256`) when the evidence will be cited.
+- Never claim absence from a zero result, an unfetched file, or a missing `<xref>`.

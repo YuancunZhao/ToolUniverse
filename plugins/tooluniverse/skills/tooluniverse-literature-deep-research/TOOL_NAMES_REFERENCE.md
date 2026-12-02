@@ -85,7 +85,8 @@
 ```python
 'EuropePMC_get_citations'         # Forward citations (fallback for PubMed)
 'EuropePMC_get_references'        # Backward citations (reference list)
-'EuropePMC_get_fulltext'          # Full-text XML for open access articles
+'EuropePMC_get_full_text'         # Structured sections/tables/captions/references
+'EuropePMC_get_fulltext'          # Raw full-text XML for open access articles
 'EuropePMC_get_fulltext_snippets' # Full-text snippet search within articles
 ```
 
@@ -466,7 +467,7 @@
 ### Citation & Impact (19)
 25. `EuropePMC_get_citations`
 26. `EuropePMC_get_references`
-27. `EuropePMC_get_fulltext` (full-text XML)
+27. `EuropePMC_get_full_text` (structured full text; raw XML via `EuropePMC_get_fulltext`)
 28. `EuropePMC_get_fulltext_snippets` (full-text snippet search)
 29. `iCite_get_publications` (metrics by PMID)
 30. `iCite_search_publications` (search + metrics)
