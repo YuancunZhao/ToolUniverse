@@ -1,3 +1,4 @@
+import hashlib
 import time
 import requests
 from .base_tool import BaseTool
@@ -345,6 +346,550 @@ def _disclose_truncation(result, returned, hit_count, max_limit):
             f"result set — an article absent here may still match. Raise `limit` "
             f"(up to {max_limit} per request) or narrow the query to see the rest."
         )
+
+
+# ----------------------------------------------------------------------
+# Table rows and supplementary files, for EuropePMCStructuredFullTextTool
+# ----------------------------------------------------------------------
+#
+# The recorded articles these shapes were measured on are under
+# tests/fixtures/europe_pmc/, with the measurements in its README.
+
+_XLINK_HREF = "{http://www.w3.org/1999/xlink}href"
+_EPMC_REST = "https://www.ebi.ac.uk/europepmc/webservices/rest"
+
+_ROW_LIMIT_MAX = 500
+_ROW_LIMIT_DEFAULT = 100
+_CELL_CHARS_MAX = 50000
+_CELL_CHARS_DEFAULT = 5000
+# A single rowspan or colspan is clamped here so a corrupt value cannot make
+# the grid as wide as it says.
+_SPAN_MAX = 1000
+_CELL_TAGS = ("td", "th")
+_TRUNCATED = "... [truncated]"
+
+
+def _by_local(parent, name):
+    """Yield every element under *parent* whose name, minus its namespace, is *name*.
+
+    The same article arrives here with no namespace from Europe PMC
+    fullTextXML and efetch, and with one on every tag from the PMC OAI-PMH
+    host, which declares ``xmlns="https://jats.nlm.nih.gov/ns/archiving/1.4/"``
+    on ``<article>`` (measured 2026-12-02). A lookup by bare name finds
+    nothing in the second case, and an empty answer reads exactly like an
+    article that has no tables.
+    """
+    for el in parent.iter():
+        if isinstance(el.tag, str) and el.tag.rsplit("}", 1)[-1] == name:
+            yield el
+
+
+def _first_by_local(parent, name):
+    return next(_by_local(parent, name), None)
+
+
+def _direct_by_local(parent, name):
+    """Like `_by_local`, but over the direct children of *parent* only."""
+    if parent is None:
+        return
+    for el in parent:
+        if isinstance(el.tag, str) and el.tag.rsplit("}", 1)[-1] == name:
+            yield el
+
+
+def _text_of(el) -> str | None:
+    """The collapsed text of *el*, or None when there is no element or no text."""
+    if el is None:
+        return None
+    text = " ".join("".join(el.itertext()).split())
+    return text or None
+
+
+def _xlink_href(el) -> str | None:
+    href = el.get(_XLINK_HREF) if el is not None else None
+    return href.strip() if isinstance(href, str) and href.strip() else None
+
+
+def _cell_text(cell) -> str:
+    """The text a reader sees in one cell.
+
+    Inline markup (italic, a superscript footnote marker, a formula) becomes
+    plain text, as it does everywhere else in this module. Runs of whitespace
+    collapse to one space, except that a cell which begins with whitespace
+    keeps one leading space: PMC10220040 `Tab2` marks its sub-rows with an em
+    space and nothing else, and collapsing it detaches each from the row above.
+    """
+    text = "".join(cell.itertext())
+    collapsed = " ".join(text.split())
+    if collapsed and text[:1].isspace():
+        return " " + collapsed
+    return collapsed
+
+
+def _span(cell, name: str, ceiling: int) -> int:
+    try:
+        value = int(cell.get(name))
+    except (TypeError, ValueError):
+        return 1
+    # A span cannot reach past the last row, and a corrupt one cannot make the
+    # grid as wide as it says.
+    return max(1, min(value, ceiling))
+
+
+def _grid(rows) -> tuple[list[list], list[dict]]:
+    """Lay out ``<tr>`` elements as a rectangular grid of cell text.
+
+    One ``<tr>`` in, one row out, and every row the same width. A cell that
+    spans columns or rows sits in its first slot and the slots it covers are
+    None. An empty cell stays ``""``, so "no value" and "covered by the row
+    above" stay different things. The second return value lists each cell
+    whose rowspan or colspan is more than one, by its 1-based row and 0-based
+    column.
+    """
+    grid: list[list] = []
+    spans: list[dict] = []
+    # covered[c] is how many further rows, counting this one, column c is
+    # already holding a cell from an earlier row.
+    covered: list[int] = []
+    count = len(rows)
+    for r, tr in enumerate(rows):
+        cells = [
+            c
+            for c in tr
+            if isinstance(c.tag, str) and c.tag.rsplit("}", 1)[-1] in _CELL_TAGS
+        ]
+        row: list = []
+        col = 0
+        for cell in cells:
+            while col < len(covered) and covered[col] > 0:
+                row.append(None)
+                col += 1
+            rowspan = _span(cell, "rowspan", count - r)
+            colspan = _span(cell, "colspan", _SPAN_MAX)
+            row.append(_cell_text(cell))
+            if rowspan > 1 or colspan > 1:
+                spans.append(
+                    {"row": r + 1, "col": col, "rowspan": rowspan, "colspan": colspan}
+                )
+            row.extend([None] * (colspan - 1))
+            for offset in range(colspan):
+                column = col + offset
+                while len(covered) <= column:
+                    covered.append(0)
+                covered[column] = max(covered[column], rowspan)
+            col += colspan
+        grid.append(row)
+        covered = [max(0, n - 1) for n in covered]
+    width = max((len(row) for row in grid), default=0)
+    for row in grid:
+        # A row with fewer cells than the widest one has no cell there.
+        row.extend([""] * (width - len(row)))
+    return grid, spans
+
+
+def _table_kind(wrap) -> str:
+    """What a ``<table-wrap>`` holds in place of rows."""
+    if _first_by_local(wrap, "table") is not None:
+        return "table"
+    for name in ("media", "graphic"):
+        if _first_by_local(wrap, name) is not None:
+            return name
+    if any(_xlink_href(el) for el in _by_local(wrap, "ext-link")):
+        return "link"
+    return "none"
+
+
+def _file_reference(el) -> tuple[str | None, str | None, object]:
+    """The first file or link reference under *el*.
+
+    Returns (href, where it was read, the element that carries it). Only the
+    upstream reference is returned; nothing is composed here.
+    """
+    for name in ("media", "graphic", "ext-link"):
+        for candidate in _by_local(el, name):
+            href = _xlink_href(candidate)
+            if href:
+                return href, f"{name}/@xlink:href", candidate
+    return None, None, None
+
+
+def _archive_url(pmcid_norm: str) -> str:
+    return f"{_EPMC_REST}/{pmcid_norm}/supplementaryFiles"
+
+
+def _locator(href, href_source, pmcid_norm: str, has_archive: bool) -> dict:
+    """Say where a referenced file can be got from, and no more than that.
+
+    Measured 2026-12-02: the Europe PMC and PMC `bin/` paths for one
+    supplementary PDF answered 403, a JavaScript challenge and 404, so no
+    per-file URL is built here. The one programmatic route is Europe PMC's
+    archive of the article's files, and only for an article that has
+    supplementary files; for one without, the same endpoint answered a
+    truncated body and then HTTP 500. A member's presence in the archive is
+    not known until a download is attempted.
+    """
+    nothing = {
+        "href": href,
+        "href_source": href_source,
+        "link_kind": "none",
+        "file_url": None,
+        "archive_url": None,
+        "archive_member": None,
+    }
+    if not href:
+        return nothing
+    if href.startswith(("http://", "https://")):
+        return {**nothing, "link_kind": "url", "file_url": href}
+    is_file = href_source is None or not href_source.startswith("ext-link")
+    if is_file:
+        located = {**nothing, "link_kind": "file"}
+        if has_archive:
+            located.update(archive_url=_archive_url(pmcid_norm), archive_member=href)
+        return located
+    # An <ext-link> to something that is neither a URL nor a file
+    # ("NCT03525431" is one in the recorded article).
+    return nothing
+
+
+def _supplementary_manifest(root, pmcid_norm: str) -> tuple[list[dict], dict, bool]:
+    """(manifest, file href -> id, whether the article has an archive).
+
+    Nothing is fetched. Every field is read from the article XML: what the
+    publisher named the file, and which supplementary labels the body's own
+    ``<xref>`` elements bind to it. A label the text only mentions, with no
+    ``<xref>``, is deliberately not bound -- the recorded article names
+    "Supplementary Table 14" that way, and no file reference exists for it.
+    """
+    materials = list(_by_local(root, "supplementary-material"))
+    references = [_file_reference(el) for el in materials]
+    has_archive = any(
+        href
+        and (source is None or not source.startswith("ext-link"))
+        and not href.startswith(("http://", "https://"))
+        for href, source, _ in references
+    )
+    manifest: list[dict] = []
+    file_index: dict[str, str] = {}
+    ids: set[str] = set()
+    for el, (href, source, carrier) in zip(materials, references):
+        media_type = None
+        if carrier is not None:
+            main, sub = carrier.get("mimetype"), carrier.get("mime-subtype")
+            if main and sub:
+                media_type = f"{main}/{sub}"
+        identifier = el.get("id") or None
+        if identifier:
+            ids.add(identifier)
+        entry = {
+            "id": identifier,
+            "label": _text_of(_first_by_local(el, "label")),
+            "caption": _text_of(_first_by_local(el, "caption")),
+            **_locator(href, source, pmcid_norm, has_archive),
+            "media_type": media_type,
+        }
+        manifest.append(entry)
+        if href:
+            file_index.setdefault(href, identifier)
+    # What the body cites each file as, in order of first appearance.
+    cited: dict[str, list[str]] = {identifier: [] for identifier in ids}
+    counts: dict[str, int] = {identifier: 0 for identifier in ids}
+    for xref in _by_local(root, "xref"):
+        text = _text_of(xref)
+        if not text:
+            continue
+        for rid in (xref.get("rid") or "").split():
+            if rid in cited:
+                counts[rid] += 1
+                if text not in cited[rid]:
+                    cited[rid].append(text)
+    for entry in manifest:
+        identifier = entry["id"]
+        entry["cited_as"] = cited.get(identifier, [])
+        entry["citation_count"] = counts.get(identifier, 0)
+    return manifest, file_index, has_archive
+
+
+def _bounded_int(value, name: str, default: int, minimum: int, maximum: int | None):
+    """Read one bounded whole-number argument.
+
+    Returns (value to use, value supplied, error). The supplied value is None
+    when the caller gave none, so a caller can tell a default from a bound it
+    hit. A value under the minimum is an error rather than something to
+    raise: a caller who asks for -5 rows has not said what they meant.
+    """
+    if value is None:
+        return default, None, None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return (
+            None,
+            None,
+            f"`{name}` must be a whole number of {minimum} or more, not {value!r}.",
+        )
+    if isinstance(value, float) and not value.is_integer():
+        return (
+            None,
+            None,
+            f"`{name}` must be a whole number of {minimum} or more, not {value!r}.",
+        )
+    value = int(value)
+    if value < minimum:
+        return None, None, f"`{name}` must be {minimum} or more, not {value}."
+    if maximum is not None and value > maximum:
+        return maximum, value, None
+    return value, value, None
+
+
+def _reduction_note(name: str, supplied, used) -> str | None:
+    if supplied is not None and supplied != used:
+        return f"{name} {supplied} was reduced to the maximum of {used}."
+    return None
+
+
+def _table_options(arguments: dict) -> tuple[dict, str | None]:
+    """The new arguments, checked, before anything is fetched."""
+    limit, supplied_limit, error = _bounded_int(
+        arguments.get("row_limit"), "row_limit", _ROW_LIMIT_DEFAULT, 1, _ROW_LIMIT_MAX
+    )
+    offset, _, offset_error = _bounded_int(
+        arguments.get("row_offset"), "row_offset", 0, 0, None
+    )
+    cell_chars, supplied_chars, chars_error = _bounded_int(
+        arguments.get("max_cell_chars"),
+        "max_cell_chars",
+        _CELL_CHARS_DEFAULT,
+        200,
+        _CELL_CHARS_MAX,
+    )
+    for message in (error, offset_error, chars_error):
+        if message:
+            return {}, message
+    wanted = arguments.get("table_id")
+    notes = [
+        note
+        for note in (
+            _reduction_note("row_limit", supplied_limit, limit),
+            _reduction_note("max_cell_chars", supplied_chars, cell_chars),
+        )
+        if note
+    ]
+    return {
+        "table_id": str(wanted).strip() if wanted else None,
+        "row_offset": offset,
+        "row_limit": limit,
+        "max_cell_chars": cell_chars,
+        "bounded_inputs_note": " ".join(notes) or None,
+        "include_supplements": bool(arguments.get("include_supplements", False)),
+    }, None
+
+
+def _table_rows(table_el) -> tuple[list, list]:
+    """The ``<tr>`` elements of one table, split into header and body.
+
+    A ``<tr>`` inside a nested table is not a row of this one.
+    """
+    parents = {id(child): parent for parent in table_el.iter() for child in parent}
+    own = []
+    for tr in _by_local(table_el, "tr"):
+        ancestor = parents.get(id(tr))
+        while ancestor is not None and ancestor.tag.rsplit("}", 1)[-1] != "table":
+            ancestor = parents.get(id(ancestor))
+        if ancestor is table_el:
+            own.append(tr)
+    header = [
+        tr
+        for tr in own
+        if any(p.tag.rsplit("}", 1)[-1] == "thead" for p in _ancestors(parents, tr))
+    ]
+    header_set = set(map(id, header))
+    body = [tr for tr in own if id(tr) not in header_set]
+    return header, body
+
+
+def _ancestors(parents: dict, el):
+    ancestor = parents.get(id(el))
+    while ancestor is not None:
+        yield ancestor
+        ancestor = parents.get(id(ancestor))
+
+
+def _table_record(
+    wrap, kind: str, pmcid_norm: str, has_archive: bool, file_index: dict, options: dict
+) -> dict:
+    """Everything the tool can say about one ``<table-wrap>``.
+
+    Every key is always present. For a table that is not rows in the XML the
+    row keys are None rather than empty, because an empty list reads as a
+    table with no rows.
+    """
+    record = {
+        "id": wrap.get("id") or None,
+        "label": _text_of(_first_by_local(wrap, "label")),
+        "caption": _text_of(_first_by_local(wrap, "caption")),
+        "footnote": _text_of(_first_by_local(wrap, "table-wrap-foot")),
+        "kind": kind,
+        "column_count": None,
+        "header_rows": None,
+        "row_count": None,
+        "row_offset": options["row_offset"],
+        "row_limit": options["row_limit"],
+        "returned": None,
+        "truncated": None,
+        "next_row_offset": None,
+        "rows": None,
+        "spans": None,
+        "cells_truncated": None,
+    }
+    if kind != "table":
+        href, source, _ = _file_reference(wrap)
+        record.update(_locator(href, source, pmcid_norm, has_archive))
+        record["supplement_id"] = file_index.get(href) if href else None
+        return record
+
+    header_rows, body_rows = _table_rows(_first_by_local(wrap, "table"))
+    header, _ = _grid(header_rows)
+    body, spans = _grid(body_rows)
+    offset, limit, cap = (
+        options["row_offset"],
+        options["row_limit"],
+        options["max_cell_chars"],
+    )
+    rows = []
+    cut = 0
+    for position, cells in enumerate(body[offset : offset + limit]):
+        kept = []
+        for cell in cells:
+            if isinstance(cell, str) and len(cell) > cap:
+                cell = cell[:cap] + _TRUNCATED
+                cut += 1
+            kept.append(cell)
+        rows.append({"row": offset + position + 1, "cells": kept})
+    record.update(
+        {
+            "column_count": max(
+                [len(r) for r in header] + [len(r) for r in body], default=0
+            ),
+            "header_rows": header,
+            "row_count": len(body),
+            "row_offset": offset,
+            "row_limit": limit,
+            "returned": len(rows),
+            "truncated": offset + len(rows) < len(body),
+            "next_row_offset": offset + limit if offset + limit < len(body) else None,
+            "rows": rows,
+            "spans": spans,
+            "cells_truncated": cut,
+        }
+    )
+    if not rows and offset >= len(body):
+        record["page_note"] = (
+            f"row_offset {offset} is at or beyond the {len(body)} body rows of "
+            "this table; there is no further page."
+        )
+    if options["bounded_inputs_note"]:
+        record["bounded_inputs_note"] = options["bounded_inputs_note"]
+    return record
+
+
+def _resolve_table(
+    root,
+    wanted: str,
+    pmcid_norm: str,
+    has_archive: bool,
+    file_index: dict,
+    options: dict,
+):
+    """Find one table by id, or by a label only one table has."""
+    tables = [(wrap, _table_kind(wrap)) for wrap in _by_local(root, "table-wrap")]
+    available = [
+        {
+            "id": wrap.get("id") or None,
+            "label": _text_of(_first_by_local(wrap, "label")),
+            "kind": kind,
+        }
+        for wrap, kind in tables
+    ]
+    listed = (
+        ", ".join(
+            f"{entry['id'] or '(no id)'} ({entry['label'] or 'no label'}, {entry['kind']})"
+            for entry in available
+        )
+        or "none"
+    )
+    matches = [t for t in tables if (t[0].get("id") or "") == wanted]
+    if not matches:
+        matches = [
+            t
+            for t in tables
+            if (_text_of(_first_by_local(t[0], "label")) or "").casefold()
+            == wanted.casefold()
+        ]
+    if len(matches) > 1:
+        ids = ", ".join(sorted(wrap.get("id") or "(no id)" for wrap, _ in matches))
+        return (
+            None,
+            (
+                f"`table_id` {wanted!r} is the label of more than one table: {ids}. "
+                "Ask for one of them by id."
+            ),
+            available,
+        )
+    if not matches:
+        return (
+            None,
+            (
+                f"`table_id` {wanted!r} is not a table of this article. "
+                f"Its tables, as (id, label, kind), are: {listed}."
+            ),
+            available,
+        )
+    wrap, kind = matches[0]
+    return (
+        _table_record(wrap, kind, pmcid_norm, has_archive, file_index, options),
+        None,
+        available,
+    )
+
+
+def _rows_elsewhere_warning(table: dict, pmcid_norm: str) -> str:
+    name = table["label"] or table["id"] or "This table"
+    how = {
+        "graphic": "it is published as an image",
+        "media": "it is a linked file",
+        "link": "it is only a link",
+    }.get(table["kind"], "only its caption is given")
+    text = (
+        f"{name} of {pmcid_norm} has no rows in the article XML: {how}, so no "
+        "row can be read from here."
+    )
+    if table.get("archive_url"):
+        text += (
+            f" Upstream names the file {table['href']}. It is expected to be a "
+            f"member of the article's archive at {table['archive_url']}, which is "
+            "not checked until a download is attempted."
+        )
+    elif table.get("file_url"):
+        text += (
+            f" Upstream links it to {table['file_url']}, which download_file can fetch."
+        )
+    elif table.get("href"):
+        text += (
+            f" Upstream names the file {table['href']}, but this article declares "
+            "no supplementary files, so no archive is known to hold it; it has to "
+            "be opened from the article page."
+        )
+    return text
+
+
+def _truncate_sections(sections: dict, max_chars: int) -> None:
+    """Cut each section's text to ``max_chars``, marking where it was cut."""
+    for key, val in sections.items():
+        if isinstance(val, str) and len(val) > max_chars:
+            sections[key] = val[:max_chars] + "... [truncated]"
+        elif isinstance(val, list):
+            for entry in val:
+                if isinstance(entry, dict) and isinstance(entry.get("text"), str):
+                    if len(entry["text"]) > max_chars:
+                        entry["text"] = entry["text"][:max_chars] + "... [truncated]"
 
 
 @register_tool("EuropePMCTool")
@@ -1518,42 +2063,6 @@ class EuropePMCRESTTool(BaseTool):
             }
 
 
-def _by_local(parent, name):
-    """Yield every element under *parent* whose name, minus its namespace, is *name*.
-
-    The same article arrives here with no namespace from Europe PMC
-    fullTextXML and efetch, and with one on every tag from the PMC OAI-PMH
-    host, which declares ``xmlns="https://jats.nlm.nih.gov/ns/archiving/1.4/"``
-    on ``<article>`` (measured 2026-12-02). A lookup by bare name finds
-    nothing in the second case, and an empty answer reads exactly like an
-    article that has no tables.
-    """
-    for el in parent.iter():
-        if isinstance(el.tag, str) and el.tag.rsplit("}", 1)[-1] == name:
-            yield el
-
-
-def _first_by_local(parent, name):
-    return next(_by_local(parent, name), None)
-
-
-def _direct_by_local(parent, name):
-    """Like `_by_local`, but over the direct children of *parent* only."""
-    if parent is None:
-        return
-    for el in parent:
-        if isinstance(el.tag, str) and el.tag.rsplit("}", 1)[-1] == name:
-            yield el
-
-
-def _text_of(el) -> str | None:
-    """The collapsed text of *el*, or None when there is no element or no text."""
-    if el is None:
-        return None
-    text = " ".join("".join(el.itertext()).split())
-    return text or None
-
-
 @register_tool("EuropePMCStructuredFullTextTool")
 class EuropePMCStructuredFullTextTool(BaseTool):
     """
@@ -1787,6 +2296,12 @@ class EuropePMCStructuredFullTextTool(BaseTool):
                 "error": f"Invalid pmcid format: {pmcid!r}",
             }
 
+        # The table and supplement options are checked before anything is
+        # fetched, so a request that cannot be honoured makes no request.
+        options, options_error = _table_options(arguments)
+        if options_error:
+            return {"status": "error", "error": options_error}
+
         try:
             max_chars = int(arguments.get("max_section_chars", 50000))
         except (TypeError, ValueError):
@@ -1850,20 +2365,13 @@ class EuropePMCStructuredFullTextTool(BaseTool):
                 "retrieval_trace": fetch.get("trace") or [],
             }
 
+        if options["table_id"] or options["include_supplements"]:
+            return self._run_detail(arguments, options, root, fetch, pmcid_norm)
+
         parsed = self._parse_article_xml(content, root=root)
 
         # Truncate long section text
-        sections = parsed.get("sections", {})
-        for key, val in sections.items():
-            if isinstance(val, str) and len(val) > max_chars:
-                sections[key] = val[:max_chars] + "... [truncated]"
-            elif isinstance(val, list):
-                for entry in val:
-                    if isinstance(entry, dict) and isinstance(entry.get("text"), str):
-                        if len(entry["text"]) > max_chars:
-                            entry["text"] = (
-                                entry["text"][:max_chars] + "... [truncated]"
-                            )
+        _truncate_sections(parsed.get("sections", {}), max_chars)
 
         return {
             "status": "success",
@@ -1874,3 +2382,58 @@ class EuropePMCStructuredFullTextTool(BaseTool):
                 "format": fetch.get("format"),
             },
         }
+
+    def _run_detail(self, arguments, options, root, fetch, pmcid_norm):
+        """Read table rows and supplementary locators from the fetched article."""
+        trace = fetch.get("trace") or []
+        content = fetch.get("content") or ""
+        metadata = {
+            "pmcid": pmcid_norm,
+            "source": fetch.get("source"),
+            "format": fetch.get("format"),
+            "xml_url": fetch.get("url"),
+            "xml_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        }
+        manifest, file_index, has_archive = _supplementary_manifest(root, pmcid_norm)
+        warning = None
+
+        title = _text_of(_first_by_local(root, "article-title"))
+        if options["table_id"]:
+            table, table_error, available = _resolve_table(
+                root,
+                options["table_id"],
+                pmcid_norm,
+                has_archive,
+                file_index,
+                options,
+            )
+            if table_error:
+                return {
+                    "status": "error",
+                    "error": table_error,
+                    "available_tables": available,
+                    "metadata": metadata,
+                    "retrieval_trace": trace,
+                }
+            data = {"title": title, "table": table}
+            if table["kind"] != "table":
+                warning = _rows_elsewhere_warning(table, pmcid_norm)
+        else:
+            data = self._parse_article_xml(content, root=root)
+            try:
+                max_chars = int(arguments.get("max_section_chars", 50000))
+            except (TypeError, ValueError):
+                max_chars = 50000
+            _truncate_sections(
+                data.get("sections", {}), max(1000, min(max_chars, 500000))
+            )
+
+        if options["include_supplements"]:
+            data["supplementary_materials"] = manifest
+            metadata["supplements"] = {"status": "ok", "count": len(manifest)}
+
+        result = {"status": "success", "data": data, "metadata": metadata}
+        if warning:
+            result["warning"] = warning
+
+        return result

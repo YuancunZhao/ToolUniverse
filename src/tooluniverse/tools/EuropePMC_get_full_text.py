@@ -1,24 +1,31 @@
 """
 EuropePMC_get_full_text
 
-Retrieve and parse full-text XML from Europe PMC into structured sections. Returns title, abstrac...
+Retrieve structured full text for a PMC ID or PMID when accessible. The default output includes a...
 """
 
-from typing import Any, Optional, Callable
+from collections.abc import Callable
+from typing import Any, Optional
+
 from ._shared_client import get_shared_client
 
 
 def EuropePMC_get_full_text(
-    pmcid: Optional[str] = None,
-    pmid: Optional[str] = None,
-    max_section_chars: Optional[int] = 50000,
+    pmcid: str | None = None,
+    pmid: str | None = None,
+    max_section_chars: int | None = 50000,
+    table_id: str | None = None,
+    row_offset: int | None = 0,
+    row_limit: int | None = 100,
+    max_cell_chars: int | None = 5000,
+    include_supplements: bool | None = False,
     *,
-    stream_callback: Optional[Callable[[str], None]] = None,
+    stream_callback: Callable[[str], None] | None = None,
     use_cache: bool = False,
     validate: bool = True,
 ) -> dict[str, Any]:
     """
-    Retrieve and parse full-text XML from Europe PMC into structured sections. Returns title, abstrac...
+    Retrieve structured full text for a PMC ID or PMID when accessible. The default output includes a...
 
     Parameters
     ----------
@@ -28,6 +35,16 @@ def EuropePMC_get_full_text(
         PubMed ID (e.g., '32226684'). Will be auto-resolved to a PMC ID via Europe PM...
     max_section_chars : int
         Maximum characters per section in the output. Longer sections are truncated.
+    table_id : str
+        Return the rows of this one table instead of the article overview: the table'...
+    row_offset : int
+        First body row to return, counting from 0. Row numbers in the result count fr...
+    row_limit : int
+        Most body rows to return in one page. Use next_row_offset to continue.
+    max_cell_chars : int
+        Most characters kept in one cell. A longer cell is cut and marked, and cells_...
+    include_supplements : bool
+        Add data.supplementary_materials: every supplementary file the article declar...
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False
@@ -48,6 +65,11 @@ def EuropePMC_get_full_text(
             "pmcid": pmcid,
             "pmid": pmid,
             "max_section_chars": max_section_chars,
+            "table_id": table_id,
+            "row_offset": row_offset,
+            "row_limit": row_limit,
+            "max_cell_chars": max_cell_chars,
+            "include_supplements": include_supplements,
         }.items()
         if v is not None
     }

@@ -1369,7 +1369,7 @@
   {
     "type": "EuropePMCStructuredFullTextTool",
     "name": "EuropePMC_get_full_text",
-    "description": "Retrieve and parse full-text XML from Europe PMC into structured sections. Returns title, abstract, body sections (introduction, methods, results, discussion, conclusions), figure captions, table captions, and references as structured JSON. Accepts a PMC ID directly or a PMID (auto-resolved to PMC ID via Europe PMC search). Only works for open-access articles available in PubMed Central.",
+    "description": "Retrieve structured full text for a PMC ID or PMID when accessible. The default output includes article sections, figure and table captions, and references. Pass table_id (a table ID or unique label) to read rows with headings and footnotes. Use row_offset and row_limit and continue with next_row_offset. A table published as an image or file has kind and locator fields instead of inline rows. An unknown table lists available_tables. Set include_supplements to discover the article's declared supplementary items and their original file references. A result can provide a direct file_url or an archive_url and archive_member. Use the existing download_file with a bounded timeout to fetch that URL. The manifest does not verify that an archive member is available. The absence of a label in cited_as is not evidence that the file lacks that supplementary table. Article fetch and parse errors are reported explicitly.",
     "parameter": {
       "type": "object",
       "properties": {
@@ -1387,8 +1387,42 @@
           "default": 50000,
           "minimum": 1000,
           "maximum": 500000
+        },
+        "table_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "Return the rows of this one table instead of the article overview: the table's id (e.g. 'Tab3', 'T1') or its label (e.g. 'Table 3') when only one table has that label. Find ids and labels in the overview's `tables`."
+        },
+        "row_offset": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "First body row to return, counting from 0. Row numbers in the result count from 1 and stay the same on every page."
+        },
+        "row_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 100,
+          "description": "Most body rows to return in one page. Use next_row_offset to continue."
+        },
+        "max_cell_chars": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 50000,
+          "default": 5000,
+          "description": "Most characters kept in one cell. A longer cell is cut and marked, and cells_truncated counts them."
+        },
+        "include_supplements": {
+          "type": "boolean",
+          "default": false,
+          "description": "Add data.supplementary_materials: every supplementary file the article declares, with the upstream file reference and where it can be fetched. Fetches nothing beyond the article itself."
         }
-      }
+      },
+      "required": []
     },
     "return_schema": {
       "oneOf": [
@@ -1498,7 +1532,7 @@
             },
             "tables": {
               "type": "array",
-              "description": "Table labels and captions",
+              "description": "Table labels and captions. No rows: ask for one with table_id.",
               "items": {
                 "type": "object",
                 "properties": {
@@ -1546,6 +1580,324 @@
             "reference_count": {
               "type": "integer",
               "description": "Number of references"
+            },
+            "table": {
+              "type": "object",
+              "description": "The one table asked for with table_id. Every key is always present; the row keys are null when kind is not 'table'.",
+              "properties": {
+                "id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The table's id in the article XML, e.g. 'Tab3'."
+                },
+                "label": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "How the article names it, e.g. 'Table 3'."
+                },
+                "caption": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The table's caption."
+                },
+                "footnote": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Abbreviations and notes printed under the table, which its cells rely on."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "table",
+                    "graphic",
+                    "media",
+                    "link",
+                    "none"
+                  ],
+                  "description": "'table' holds rows in the XML. The others mean it holds none: an image, a linked file, only a link, or only a caption. Nothing can be read from the XML in those cases."
+                },
+                "column_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Cells in the widest row, header included."
+                },
+                "header_rows": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "description": "The header rows, laid out like rows but without row numbers.",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "row_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Body rows in the whole table, not on this page."
+                },
+                "row_offset": {
+                  "type": "integer",
+                  "description": "Where this page starts, counting from 0."
+                },
+                "row_limit": {
+                  "type": "integer",
+                  "description": "The most rows a page holds."
+                },
+                "returned": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Rows on this page."
+                },
+                "truncated": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "True when rows remain after this page."
+                },
+                "next_row_offset": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "The row_offset of the next page, or null when this is the last."
+                },
+                "rows": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "description": "One entry per body row on this page.",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "row",
+                      "cells"
+                    ],
+                    "properties": {
+                      "row": {
+                        "type": "integer",
+                        "description": "Position among the body rows, counting from 1. The same on every page."
+                      },
+                      "cells": {
+                        "type": "array",
+                        "description": "One entry per column. An empty cell is \"\"; a position covered by a rowspan or colspan is null; a cell starting with a space is an indented sub-row.",
+                        "items": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                },
+                "spans": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "description": "Each cell that spans more than one row or column.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "row": {
+                        "type": "integer",
+                        "description": "The body row it starts on, counting from 1."
+                      },
+                      "col": {
+                        "type": "integer",
+                        "description": "The column it starts on, counting from 0."
+                      },
+                      "rowspan": {
+                        "type": "integer"
+                      },
+                      "colspan": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                },
+                "cells_truncated": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Cells on this page cut at max_cell_chars."
+                },
+                "page_note": {
+                  "type": "string",
+                  "description": "Why a page is empty: row_offset is at or beyond the last row."
+                },
+                "bounded_inputs_note": {
+                  "type": "string",
+                  "description": "An input that was reduced to its maximum."
+                },
+                "supplement_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "When the file this table points to is a supplementary file, its id in supplementary_materials."
+                },
+                "href": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The upstream file reference exactly as the article XML gives it (a file name such as '41525_2023_353_MOESM1_ESM.pdf', or a URL). Null when the XML gives none."
+                },
+                "href_source": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Which element carried href, e.g. 'media/@xlink:href'."
+                },
+                "link_kind": {
+                  "type": "string",
+                  "enum": [
+                    "file",
+                    "url",
+                    "none"
+                  ],
+                  "description": "'file' is a file of the article, fetched through its archive; 'url' is an absolute address upstream gave; 'none' is no locator this tool can act on."
+                },
+                "file_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "An absolute URL only when upstream gave one. Relative file names are preserved separately."
+                },
+                "archive_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Europe PMC's zip of the article's files, when the article has supplementary files. The manifest does not fetch this URL or verify archive membership."
+                },
+                "archive_member": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The name the file is expected to have inside the archive."
+                }
+              }
+            },
+            "supplementary_materials": {
+              "type": "array",
+              "description": "Every supplementary item the article declares, in document order. Present when include_supplements is true. An empty list means the article declares none.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The article's id for it, e.g. 'MOESM1'."
+                  },
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Its label, when it has one."
+                  },
+                  "caption": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "What the article calls the file, e.g. 'Supplementary Tables'."
+                  },
+                  "href": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The upstream file reference exactly as the article XML gives it (a file name such as '41525_2023_353_MOESM1_ESM.pdf', or a URL). Null when the XML gives none."
+                  },
+                  "href_source": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Which element carried href, e.g. 'media/@xlink:href'."
+                  },
+                  "link_kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "url",
+                      "none"
+                    ],
+                    "description": "'file' is a file of the article, fetched through its archive; 'url' is an absolute address upstream gave; 'none' is no locator this tool can act on."
+                  },
+                  "file_url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "An absolute URL only when upstream gave one. Relative file names are preserved separately."
+                  },
+                  "archive_url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Europe PMC's zip of the article's files, when the article has supplementary files. The manifest does not fetch this URL or verify archive membership."
+                  },
+                  "archive_member": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The name the file is expected to have inside the archive."
+                  },
+                  "media_type": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Only what the article's own mimetype attributes say, e.g. 'application/pdf'. Null when it says nothing."
+                  },
+                  "cited_as": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "The supplementary labels the article's own cross-references bind to this file, in order of first appearance. A label missing from here is not evidence that the file lacks it."
+                  },
+                  "citation_count": {
+                    "type": "integer",
+                    "description": "How many cross-references point at this file."
+                  }
+                }
+              }
             }
           },
           "required": [
