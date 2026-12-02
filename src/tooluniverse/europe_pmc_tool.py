@@ -1518,6 +1518,42 @@ class EuropePMCRESTTool(BaseTool):
             }
 
 
+def _by_local(parent, name):
+    """Yield every element under *parent* whose name, minus its namespace, is *name*.
+
+    The same article arrives here with no namespace from Europe PMC
+    fullTextXML and efetch, and with one on every tag from the PMC OAI-PMH
+    host, which declares ``xmlns="https://jats.nlm.nih.gov/ns/archiving/1.4/"``
+    on ``<article>`` (measured 2026-12-02). A lookup by bare name finds
+    nothing in the second case, and an empty answer reads exactly like an
+    article that has no tables.
+    """
+    for el in parent.iter():
+        if isinstance(el.tag, str) and el.tag.rsplit("}", 1)[-1] == name:
+            yield el
+
+
+def _first_by_local(parent, name):
+    return next(_by_local(parent, name), None)
+
+
+def _direct_by_local(parent, name):
+    """Like `_by_local`, but over the direct children of *parent* only."""
+    if parent is None:
+        return
+    for el in parent:
+        if isinstance(el.tag, str) and el.tag.rsplit("}", 1)[-1] == name:
+            yield el
+
+
+def _text_of(el) -> str | None:
+    """The collapsed text of *el*, or None when there is no element or no text."""
+    if el is None:
+        return None
+    text = " ".join("".join(el.itertext()).split())
+    return text or None
+
+
 @register_tool("EuropePMCStructuredFullTextTool")
 class EuropePMCStructuredFullTextTool(BaseTool):
     """
@@ -1605,25 +1641,38 @@ class EuropePMCStructuredFullTextTool(BaseTool):
     # XML parsing
     # ------------------------------------------------------------------
 
-    def _parse_article_xml(self, xml_text: str) -> dict:
-        """Parse JATS/NLM article XML into structured sections."""
-        root = ET.fromstring(xml_text)
+    def _parse_article_xml(self, xml_text: str, root=None) -> dict:
+        """Parse JATS/NLM article XML into structured sections.
+
+        Elements are found by name without their namespace. For an article
+        served by Europe PMC or efetch that is the same lookup it always was;
+        for one served by the PMC OAI-PMH host, whose ``<article>`` carries a
+        JATS namespace on every tag, the bare-name lookups used here matched
+        nothing and returned an empty article -- title None, no sections, no
+        tables -- as a successful parse (measured 2026-12-02 against the
+        recorded article, which has three tables and 41 references).
+        """
+        if root is None:
+            root = ET.fromstring(xml_text)
+
+        def child(el, name):
+            return next(_direct_by_local(el, name), None)
 
         # --- title ---
-        title_el = root.find(".//article-title")
+        title_el = _first_by_local(root, "article-title")
         title = self._itertext(title_el) if title_el is not None else None
 
         # --- abstract ---
-        abstract_el = root.find(".//abstract")
+        abstract_el = _first_by_local(root, "abstract")
         abstract = self._itertext(abstract_el) if abstract_el is not None else None
 
         # --- body sections ---
         sections: dict[str, list[dict]] = {}
-        body = root.find(".//body")
+        body = _first_by_local(root, "body")
         if body is not None:
-            for sec in body.findall("sec"):
+            for sec in _direct_by_local(body, "sec"):
                 sec_type_attr = sec.attrib.get("sec-type", "")
-                title_el = sec.find("title")
+                title_el = child(sec, "title")
                 sec_title = self._itertext(title_el) if title_el is not None else ""
 
                 # Classify
@@ -1664,29 +1713,29 @@ class EuropePMCStructuredFullTextTool(BaseTool):
 
         # --- figures ---
         figures = []
-        for fig in root.iter("fig"):
+        for fig in _by_local(root, "fig"):
             fig_id = fig.attrib.get("id", "")
-            label_el = fig.find("label")
+            label_el = child(fig, "label")
             label = self._itertext(label_el) if label_el is not None else None
-            cap_el = fig.find(".//caption")
+            cap_el = _first_by_local(fig, "caption")
             caption = self._itertext(cap_el) if cap_el is not None else None
             if label or caption:
                 figures.append({"id": fig_id, "label": label, "caption": caption})
 
         # --- tables ---
         tables = []
-        for tbl in root.iter("table-wrap"):
+        for tbl in _by_local(root, "table-wrap"):
             tbl_id = tbl.attrib.get("id", "")
-            label_el = tbl.find("label")
+            label_el = child(tbl, "label")
             label = self._itertext(label_el) if label_el is not None else None
-            cap_el = tbl.find(".//caption")
+            cap_el = _first_by_local(tbl, "caption")
             caption = self._itertext(cap_el) if cap_el is not None else None
             if label or caption:
                 tables.append({"id": tbl_id, "label": label, "caption": caption})
 
         # --- references ---
         references = []
-        for ref in root.iter("ref"):
+        for ref in _by_local(root, "ref"):
             ref_id = ref.attrib.get("id", "")
             text = self._itertext(ref)
             if text:
@@ -1777,13 +1826,31 @@ class EuropePMCStructuredFullTextTool(BaseTool):
             }
 
         try:
-            parsed = self._parse_article_xml(content)
+            root = ET.fromstring(content)
         except ET.ParseError as exc:
             return {
                 "status": "error",
                 "error": f"XML parse error: {exc}",
                 "retrieval_trace": fetch.get("trace") or [],
             }
+
+        # An error page or a challenge served with HTTP 200 can be well formed,
+        # and parsing it found no title, section, table or reference, which was
+        # returned as a successful empty article (with `title: null`, which the
+        # tool's own schema rejects).
+        if _first_by_local(root, "article") is None:
+            head = " ".join(content[:300].split())
+            return {
+                "status": "error",
+                "error": (
+                    f"The document retrieved for {pmcid_norm} is not a JATS "
+                    "article: it has no <article> element, so nothing in it can "
+                    f"be read. It begins: {head}"
+                ),
+                "retrieval_trace": fetch.get("trace") or [],
+            }
+
+        parsed = self._parse_article_xml(content, root=root)
 
         # Truncate long section text
         sections = parsed.get("sections", {})

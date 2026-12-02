@@ -1,0 +1,90 @@
+{
+  "_note": "Digest of the default output of EuropePMC_get_full_text(pmcid='PMC10220040'), recorded from the unmodified adapter at 9b838151 on 2026-12-02. Section, abstract and reference text is digested rather than stored: len and sha256 of each.",
+  "envelope_keys": [
+    "data",
+    "metadata",
+    "status"
+  ],
+  "data_keys": [
+    "abstract",
+    "figure_count",
+    "figures",
+    "reference_count",
+    "references",
+    "sections",
+    "table_count",
+    "tables",
+    "title"
+  ],
+  "metadata": {
+    "pmcid": "PMC10220040",
+    "source": "Europe PMC fullTextXML",
+    "format": "xml"
+  },
+  "title": "Diagnostic yield of pediatric and prenatal exome sequencing in a diverse population",
+  "abstract": {
+    "len": 1359,
+    "sha256": "a836c4d56bb9d52293371e99cfa80f5f99fa4321f31cf05f68c286656b8af9bd"
+  },
+  "sections": {
+    "introduction": {
+      "len": 2978,
+      "sha256": "df68485c73568a2feb02c541dd9b6c6f6f0fc3b7ef25987ef3e514a3937f3eee"
+    },
+    "methods": {
+      "len": 11655,
+      "sha256": "a86555d52a406ef86f898edb8b449a28156c57d4070a5e80ff85629950fc7ad5"
+    },
+    "results": {
+      "len": 21446,
+      "sha256": "b46dfbbb17867ab6c89a5ba0be5510c1e911aa281dcb02312ef65b33756a71fb"
+    },
+    "discussion": {
+      "len": 8886,
+      "sha256": "ce380388b87608184e724219414391e0059e6014757fa87afe1f8586b52ea450"
+    },
+    "other_sections": [
+      {
+        "title": "",
+        "len": 64,
+        "sha256": "f28bb1ab3898947ae86633f8401eec8ee4e5e4a39966dd0095e3485138b2e4fb"
+      }
+    ]
+  },
+  "figures": [
+    {
+      "id": "Fig1",
+      "label": "Fig. 1",
+      "caption": "Distribution of ancestry in 845 patients enrolled in the Program in Prenatal and Prenatal Genomic Sequencing (P3EGS) study.Each chart shows the distribution of ancestry according to the arm of the study (Pediatric and Prenatal) and the sex of the participant. Ancestries depicted are American Indian, Native American (blue), Alaskan Native (Asian (orange), White/European (light blue), Middle Eastern/North African (green), Hispanic/Latino or Latina (dark blue), More than one race/ethnicity (brown), Unknown, none of the above (gray). A Pediatric patients, maternal ancestry. B Pediatric patients, paternal ancestry. C Prenatal patients, maternal ancestry. D Prenatal patients, paternal ancestry."
+    },
+    {
+      "id": "Fig2",
+      "label": "Fig. 2",
+      "caption": "Diagnostic yield by sequencing approach in 845 patients enrolled in the Program in Prenatal and Prenatal Genomic Sequencing (P3EGS) study.The percentages of definitive positive (orange), probable positive (yellow), inconclusive (green) and negative (brown) results are shown for proband first, duo and trio sequencing approaches. There was no statistically significant difference in diagnostic yield with any sequencing approach. A Diagnostic yield with ‘proband first’ sequencing in pediatric patients. B Diagnostic yield with duo sequencing in pediatric patients. C Diagnostic yield with trio sequencing in pediatric patients. D Diagnostic yield with ‘proband first’ sequencing in prenatal patients. E Diagnostic yield with duo sequencing in prenatal patients. F Diagnostic yield with trio sequencing in prenatal patients."
+    }
+  ],
+  "tables": [
+    {
+      "id": "Tab1",
+      "label": "Table 1",
+      "caption": "Participant demographics in the program in prenatal and pediatric genomic sequencing (P3EGS) study."
+    },
+    {
+      "id": "Tab2",
+      "label": "Table 2",
+      "caption": "Exome sequencing results of P3EGS patients (based on pediatric inclusion criteria and prenatal phenotypes with ultrasound)."
+    },
+    {
+      "id": "Tab3",
+      "label": "Table 3",
+      "caption": "Diagnostic yield and inconclusive rate by mode of inheritance."
+    }
+  ],
+  "reference_count": 41,
+  "references_digest": {
+    "len": 8590,
+    "sha256": "56ebaedb631b812c610b6794496853e06b7b46d8831db3ac0e99bdd41546789a"
+  },
+  "figure_count": 2,
+  "table_count": 3
+}
