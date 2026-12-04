@@ -950,6 +950,22 @@ class EuropePMCTool(BaseTool):
             enrich_missing_abstract=enrich_missing_abstract,
             extract_terms_from_fulltext=extract_terms_from_fulltext,
         )
+        if hit_count is None and articles and articles[0].get("error"):
+            failure = articles[0]
+            result = {
+                "status": "error",
+                "error": failure["error"],
+                "retryable": bool(failure.get("retryable")),
+                "metadata": {
+                    "query": query,
+                    "source": "Europe PMC",
+                    "total_results": None,
+                },
+            }
+            for key in ("status_code", "reason"):
+                if failure.get(key) is not None:
+                    result[key] = failure[key]
+            return result
         metadata = {
             "count": len(articles),
             "query": query,
@@ -1068,22 +1084,9 @@ class EuropePMCTool(BaseTool):
             max_attempts=3,
         )
 
-        # Then try lite mode to get journal information
-        lite_params = {
-            "query": query,
-            "resultType": "lite",
-            "pageSize": limit,
-            "format": "json",
-        }
-        lite_response = request_with_retry(
-            self.session,
-            "GET",
-            self.base_url,
-            params=lite_params,
-            timeout=20,
-            max_attempts=3,
-        )
-
+        # The core request is the mandatory one. Its status is checked before the
+        # lite request below, so a core failure is returned at once and an
+        # unavailable lite call can neither mask it nor delay it.
         if core_response.status_code != 200:
             return [
                 {
@@ -1099,6 +1102,7 @@ class EuropePMCTool(BaseTool):
                     "keywords": [],
                     "source": "Europe PMC",
                     "error": f"Europe PMC API error {core_response.status_code}",
+                    "status_code": core_response.status_code,
                     "reason": core_response.reason,
                     "retryable": core_response.status_code
                     in (408, 429, 500, 502, 503, 504),
@@ -1170,6 +1174,23 @@ class EuropePMCTool(BaseTool):
             hit_count = int(hit_count)
         except (TypeError, ValueError):
             hit_count = None
+
+        # Only now that the core search has succeeded: try lite mode for journal
+        # information.
+        lite_params = {
+            "query": query,
+            "resultType": "lite",
+            "pageSize": limit,
+            "format": "json",
+        }
+        lite_response = request_with_retry(
+            self.session,
+            "GET",
+            self.base_url,
+            params=lite_params,
+            timeout=20,
+            max_attempts=3,
+        )
 
         core_results = core_payload.get("resultList", {}).get("result", [])
         lite_results = []

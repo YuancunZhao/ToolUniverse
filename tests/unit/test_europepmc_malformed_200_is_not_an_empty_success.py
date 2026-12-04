@@ -4,8 +4,8 @@ Observed live: a query that normally has 66,695 hits came back as ``count: 0`` w
 ``total_results: None`` and no error. Europe PMC had answered HTTP 200 with a body that
 was not a search response (no ``hitCount``, no ``resultList``), which the tool read as an
 empty result list. A genuine empty search carries ``hitCount: 0``. A body with neither is
-now retried once and, if it is still not a search response, reported in the tool's
-documented error shape (an Error row, ``retryable: true``).
+now retried once and, if it is still not a search response, reported as a top-level
+retryable error without a manufactured publication row.
 """
 
 from unittest.mock import MagicMock, patch
@@ -55,12 +55,14 @@ def _run(bodies):
 
 
 def test_a_body_that_is_not_a_search_response_twice_is_a_retryable_error():
+    """An invalid payload must not become either an empty result or an Error article."""
     result, core_calls = _run([{"version": "6.9"}, {"version": "6.9"}])
     assert core_calls == 2  # one retry
-    (row,) = result["data"]
-    assert row["title"] == "Error" and row["retryable"] is True
-    assert "unexpected response" in row["error"]
+    assert result["status"] == "error"
+    assert result["retryable"] is True
+    assert "unexpected response" in result["error"]
     assert result["metadata"]["total_results"] is None
+    assert "data" not in result
 
 
 def test_a_transient_bad_body_recovers_on_the_retry():
@@ -82,3 +84,34 @@ def test_a_normal_response_makes_a_single_core_request():
     result, core_calls = _run([GOOD])
     assert core_calls == 1
     assert result["metadata"]["total_results"] == 66695
+
+
+def _run_failed_core(status):
+    """Serve ``status`` to every core request and record every request made."""
+    calls = []
+
+    def fake(session, method, url, params=None, **kwargs):
+        calls.append(params["resultType"])
+        return _response({"version": "6.9"}, status=status)
+
+    tool = EuropePMCTool({"name": "EuropePMC_search_articles"})
+    with (
+        patch("tooluniverse.europe_pmc_tool.request_with_retry", side_effect=fake),
+        patch("time.sleep"),
+    ):
+        result = tool.run({"query": "q", "limit": 5})
+    return result, calls
+
+
+def test_a_failed_core_request_returns_before_the_lite_request():
+    """The lite call only adds journal titles, so it must not delay a core failure.
+
+    The coordinator asked that the mandatory core error be returned before the
+    separate lite call, so an extra unavailable call cannot mask the original
+    failure.
+    """
+    result, calls = _run_failed_core(503)
+
+    assert calls == ["core"], "the lite request was still made after a core failure"
+    assert result["status"] == "error"
+    assert result["status_code"] == 503

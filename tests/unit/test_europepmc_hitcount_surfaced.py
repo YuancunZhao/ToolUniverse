@@ -98,7 +98,8 @@ def test_missing_hit_count_reports_unknown_rather_than_returned_count():
     assert "truncated" not in result
 
 
-def test_upstream_error_still_returns_the_documented_error_shape():
+def test_upstream_error_is_not_a_manufactured_publication_row():
+    """A provider outage must be an actionable error, never a successful article."""
     tool = EuropePMCTool({"name": "EuropePMC_search_articles"})
     response = MagicMock()
     response.status_code = 503
@@ -108,7 +109,10 @@ def test_upstream_error_still_returns_the_documented_error_shape():
     ):
         result = tool.run({"query": "q", "limit": 5})
 
-    assert result["status"] == "success"
-    assert result["data"][0]["error"].startswith("Europe PMC API error 503")
-    assert result["data"][0]["retryable"] is True
+    assert result["status"] == "error"
+    assert result["error"].startswith("Europe PMC API error 503")
+    assert result["status_code"] == 503
+    assert result["reason"] == "Service Unavailable"
+    assert result["retryable"] is True
     assert result["metadata"]["total_results"] is None
+    assert "data" not in result
