@@ -311,6 +311,7 @@ def test_invalid_missense_mechanism_is_a_structured_error():
         "invalid_missense_mechanism",
     )
     assert result["evidence_record"] is None
+    assert result["error"] == result["rationale"]
 
 
 def test_met_bp1_states_the_acgs_mechanism_context():

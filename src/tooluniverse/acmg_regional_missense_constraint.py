@@ -143,6 +143,7 @@ def assess_regional_missense_constraint(arguments: dict[str, Any]) -> dict[str, 
     result = {
         "criterion": None,
         "status": "error",
+        "error": None,
         "strength": None,
         "candidate_strength": None,
         "points": 0,
@@ -158,6 +159,10 @@ def assess_regional_missense_constraint(arguments: dict[str, Any]) -> dict[str, 
 
     def finish(status: str, reason: str, rationale: str) -> dict[str, Any]:
         result.update(status=status, reason=reason, rationale=rationale)
+        if status == "error":
+            result["error"] = rationale
+        else:
+            result.pop("error", None)
         return result
 
     calibration_id = arguments.get("calibration", _V3)

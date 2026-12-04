@@ -1612,6 +1612,10 @@
             "error"
           ]
         },
+        "error": {
+          "type": "string",
+          "description": "Top-level reason present on structural error results."
+        },
         "strength": {
           "type": [
             "string",
@@ -2083,7 +2087,8 @@
           "additionalProperties": false,
           "properties": {
             "status": {"type": "string", "enum": ["error"]},
-            "error": {"type": "string"}
+            "error": {"type": "string"},
+            "error_details": {"type": "object"}
           },
           "required": ["status", "error"]
         }

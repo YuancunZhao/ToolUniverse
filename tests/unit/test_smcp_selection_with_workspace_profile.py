@@ -70,6 +70,23 @@ def _built_in_json_names():
     return names
 
 
+def _built_in_names_of_type(tool_type):
+    """Shipped names selected by a tool-type allowlist."""
+    names = set()
+    for path in default_tool_files.values():
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, list):
+            names.update(
+                t.get("name")
+                for t in data
+                if isinstance(t, dict) and t.get("type") == tool_type
+            )
+    return names
+
+
 def _built_in_names_by_category():
     names = {}
     for category, path in default_tool_files.items():
@@ -230,7 +247,7 @@ def test_direct_server_applies_a_type_allowlist_with_a_workspace(seeded_workspac
         include_tool_types=["ClinicalCalculatorTool"],
         search_enabled=False,
     )
-    expected = {n for n in _built_in_json_names() if n.startswith("ClinicalCalc_")}
+    expected = _built_in_names_of_type("ClinicalCalculatorTool")
 
     assert expected, "the shipped calculators were renamed; pick another type"
     assert _subject_area_built_ins_loaded(server.tooluniverse) == expected
