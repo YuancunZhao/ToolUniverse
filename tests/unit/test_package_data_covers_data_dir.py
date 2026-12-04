@@ -116,3 +116,28 @@ def test_a_per_directory_glob_list_is_recognized_as_insufficient():
     assert _is_covered("data/packages/anything.json", shipped_1_5_6)
     assert _is_covered("data/opentargets_tools.json", shipped_1_5_6)
     assert _is_covered("data/remote_tools/boltz_tools.json", ["data/*", "data/**/*"])
+
+
+def test_default_hook_config_templates_are_covered_by_package_data():
+    """Hook config JSON templates read by default_config and output_hook must ship in wheels.
+
+    ``get_default_hook_config()`` and ``HookManager._get_config_file_path()`` load
+    ``template/hook_config.json`` at runtime. Without a matching ``package-data``
+    glob, non-editable wheel installs silently fall back to minimal defaults and
+    lose ``template/file_save_hook_config.json`` too.
+    """
+    template_dir = PACKAGE_ROOT / "template"
+    if not template_dir.is_dir():
+        pytest.skip("template directory not present in this layout")
+    globs = _declared_globs()
+    templates = sorted(template_dir.glob("*.json"))
+    assert templates, "expected hook config JSON templates in src/tooluniverse/template"
+    uncovered = [
+        path.relative_to(PACKAGE_ROOT).as_posix()
+        for path in templates
+        if not _is_covered(path.relative_to(PACKAGE_ROOT).as_posix(), globs)
+    ]
+    assert not uncovered, (
+        f"Hook template file(s) under src/tooluniverse/template/ are not matched by "
+        f"package-data {globs} and would be missing from built wheels: {uncovered}"
+    )

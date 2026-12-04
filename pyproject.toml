@@ -368,6 +368,7 @@ tooluniverse = [
     "remote/*/*.txt",         # per-provider requirements, read by setup
     "remote/*/environment/*", # pinned lock files, read by setup
     "remote/*/smoke/*",       # the input `tu remote setup` proves the model with
+    "template/*.json",        # default hook config templates, read by default_config/output_hook
 ]
 
 [dependency-groups]
