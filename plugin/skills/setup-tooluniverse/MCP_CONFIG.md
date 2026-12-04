@@ -167,10 +167,12 @@ A tool missing from `list_tools` is not necessarily nonexistent, because the ser
 
 - `requires API key(s) not set: X, Y` — every listed credential is required; set all of them.
 - `requires at least one API key: X, Y` — any one of the listed credentials is enough.
-- declared but not loaded — a workspace profile or a `--categories` / `--include-tools` / `--exclude-tools` / `--include-tool-types` / `--exclude-tool-types` filter did not select it; widen the selection and reload.
+- declared but not loaded — a workspace profile or a `--categories` / `--include-tools` / `--exclude-tools` / `--include-tool-types` / `--exclude-tool-types` filter did not select it; widen the selection and reload. Hidden agent tools also disclose that they need an LLM API key, and abbreviated spellings of long tool names resolve to the full name in the explanation.
 - only a bare `not found` means the name is unknown.
 
 Profiles and filters change what is loaded at startup, so absence from `list_tools` describes the current selection, not the full catalogue.
+
+**Large responses & transport-agnostic retrieval**: MCP responses are capped at 100 KB (`_truncated: true`) and still return valid JSON (trimmed items or a `_preview` slice). A server may also note a server-side `_full_result_file` path, but do not assume every client harness provides a literal local `Read` tool or shares the server's filesystem. Instead, stay within the transport by using bounded/summary parameters (`limit`, `max_section_chars`, snippet/summary modes), paginating (`row_offset`/`row_limit`, `offset`), falling back to an alternate provider or direct HTTPS URI, or stating an explicit evidence gap when a payload or attachment cannot be opened over the active transport.
 
 ### Specific Categories
 

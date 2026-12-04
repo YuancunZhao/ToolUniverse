@@ -31,6 +31,8 @@ EuropePMC_search_articles(
 
 Hits where snippet extraction succeeds gain `fulltext_snippets`, `fulltext_snippets_count`, `fulltext_snippets_source`, and `fulltext_snippets_retrieval_trace`. Good for checking a handful of terms across many OA papers. It covers OA full text only and returns no sections, tables or supplements.
 
+An upstream failure (such as HTTP 503) or malformed search body returns top-level `status: "error"` with `retryable` (and `status_code`/`reason` when HTTP failed) and no `data` list — never a manufactured publication row. Only `status: "success"` with `data: []` and `metadata.total_results: 0` is a genuine empty search.
+
 ## Tier 2: structured full text (evidence you will quote)
 
 ```python
@@ -66,15 +68,23 @@ EuropePMC_get_full_text(pmcid="PMC10220040", include_supplements=True)
 
 The manifest reads the XML and fetches nothing. Verify the member by listing the downloaded archive. The `cited_as` field is empty for a file no `<xref>` points at. PMC10220040 names "Supplementary Table 14" once in prose without an `<xref>`, so no file reference for it exists in the XML - do not report that table's contents from the article alone.
 
-## Tier 3: fetch the locator and inspect it
+## Tier 3: fetch the locator or use transport-agnostic fallbacks
 
-```python
-download_file(url=archive_url, output_path="/tmp/PMC10220040.zip", timeout=120)
-```
+Do not assume the client harness provides a literal local `Read` tool or can access files written on the MCP server's filesystem (such as server-side `/tmp/...` paths or `_full_result_file`). Choose the retrieval path that matches your active transport:
 
-`timeout` is bounded (1-300 seconds, default 30). For an archive, list members before extracting (`unzip -l`, or Python `zipfile`), take `archive_member`, then open the extracted file with the reader its type needs: `convert_to_markdown(uri="file:///tmp/41525_2023_353_MOESM1_ESM.pdf")` for a PDF or DOCX, a plain read for text or CSV. A `file_url` is usually a PDF and can be downloaded directly.
+1. **Bounded retrieval & pagination first (works on every transport)**:
+   - Keep responses under transport caps with `max_section_chars`, `limit`, `extract_terms_from_fulltext`, and `EuropePMC_get_fulltext_snippets`.
+   - Page through structured XML tables with `table_id`, `row_offset`, and `row_limit` (follow `next_row_offset` until `null`) rather than fetching an unpaginated dump.
+2. **Direct URI / provider fallbacks when server paths are not locally readable**:
+   - When the manifest exposes a direct HTTPS `file_url`, pass that HTTPS URI directly to `convert_to_markdown(uri=file_url)` (no shared filesystem needed).
+   - Otherwise use provider/source fallbacks: `EuropePMC_get_fulltext_snippets`, `SemanticScholar_get_pdf_snippets`, `ArXiv_get_pdf_snippets`, or the publisher DOI page via `get_webpage_text_from_url`.
+3. **Co-located local download (only when the client and tool runtime share a writable workspace)**:
+   ```python
+   download_file(url=archive_url, output_path="<writable-dir>/PMC10220040.zip", timeout=120)
+   ```
+   `timeout` is bounded (1-300 seconds, default 30). For an archive, list members before extracting (e.g., `zipfile` or `unzip -l`), select `archive_member`, and parse it with a format-appropriate reader (`convert_to_markdown` for PDF/DOCX/XLSX or a structured parser for CSV/TSV).
 
-An HTTP error, an HTML challenge body, or an archive without the named member means this route did not get the file. Record the exact failure and try the publisher page via the DOI. If the publisher requires institutional access, record that limit.
+An HTTP error, timeout, unreachable host, HTML challenge body, archive missing the named member, or a transport that cannot open a downloaded archive means this route did not retrieve the file. Preserve the article manifest and provenance, record an **explicit evidence gap** (the locator, exact failure or transport limit, and which table/supplement remains unverified), and try the publisher page via the DOI if available. If the publisher requires institutional access, record that limit.
 
 Other full-text routes:
 
