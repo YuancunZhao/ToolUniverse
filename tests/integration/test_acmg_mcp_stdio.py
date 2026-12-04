@@ -761,7 +761,10 @@ def _run_regional_session():
             async with ClientSession(read, write) as client:
                 await client.initialize()
                 listed = await client.list_tools()
-                schemas = {t.name: t.inputSchema for t in listed.tools}
+                schemas = {
+                    t.name: getattr(t, "inputSchema", None) or t.input_schema
+                    for t in listed.tools
+                }
                 names = sorted(schemas)
 
                 async def call(name, arguments):

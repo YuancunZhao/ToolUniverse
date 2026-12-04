@@ -737,7 +737,10 @@ def _route_log():
 
 async def _direct_script(client, call, execute, listed):
     """Direct (non-compact) mode: the replay tools are registered by name."""
-    schemas = {tool.name: tool.inputSchema for tool in listed.tools}
+    schemas = {
+        tool.name: getattr(tool, "inputSchema", None) or tool.input_schema
+        for tool in listed.tools
+    }
     pten = await call(RESOLVER, PTEN_SCENE)
     two_strong = _evidence(
         _met("PS1", "Strong", "ps1-fixture"), _met("PS3", "Strong", "ps3-fixture")
