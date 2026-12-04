@@ -960,7 +960,6 @@ def _bind_rule(
     binding.update(identity)
     page_url = (response.get("sources") or {}).get("official_page")
     binding["rule_refs"] = [page_url] if page_url else []
-    where = f"{identity['spec_id']} v{identity['version']} (rule set {identity['rule_set_id']})"
 
     problem = validate_resolution_scene(snapshot, variant_context)
     criterion = (response.get("scene") or {}).get("criterion")
@@ -978,8 +977,9 @@ def _bind_rule(
     if problem is not None:
         return stop("needs_review", "cspec_scene_binding_mismatch", problem)
     if response["resolution_status"] == "no_applicable_spec":
-        detail = f"The authenticated resolution confirms that no Released VCEP specification applies to this scene ({where})"
+        detail = "The authenticated resolution confirms that no Released VCEP specification applies to this scene"
         return stop("model_only", "no_applicable_vcep_rule", detail)
+    where = f"{identity['spec_id']} v{identity['version']} (rule set {identity['rule_set_id']})"
     if context.get("applicable_rules_complete") is False:
         detail = "rule_context.applicable_rules_complete is false: the material the rule depends on has not been fully verified"
         return stop("needs_review", "incomplete_rule_material", detail)
