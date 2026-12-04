@@ -15,6 +15,8 @@ import math
 from typing import Dict, Any, Callable, List, Optional
 from urllib.parse import urlparse
 
+from .acmg_ps4_lrcalc import assess_ps4_lrcalc
+from .acmg_recalculate import recalculate_classification
 from .acmg_regional_missense_constraint import assess_regional_missense_constraint
 from .base_tool import BaseTool
 from .cspec_calculator_runtime import (
@@ -1823,6 +1825,10 @@ _DISPATCH: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "ckd_epi": _ckd_epi,
     "ascvd": _ascvd,
     "acmg_classification": _acmg_classification,
+    "acmg_ps4_lrcalc": assess_ps4_lrcalc,
+    "acmg_recalculate_classification": lambda arguments: recalculate_classification(
+        arguments, _acmg_classification
+    ),
     "acmg_regional_missense_constraint": assess_regional_missense_constraint,
 }
 

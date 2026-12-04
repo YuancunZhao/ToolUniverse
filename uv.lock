@@ -6629,6 +6629,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+acmg-ps4 = [
+    { name = "scipy" },
+]
 all = [
     { name = "admet-ai" },
     { name = "aiohttp" },
@@ -6894,6 +6897,7 @@ requires-dist = [
     { name = "requests", marker = "extra == 'space'", specifier = ">=2.32.0" },
     { name = "requests-mock", marker = "extra == 'dev'", specifier = ">=1.12.1" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.14.5" },
+    { name = "scipy", marker = "extra == 'acmg-ps4'", specifier = ">=1.7.0" },
     { name = "scipy", marker = "extra == 'dev'", specifier = ">=1.7.0" },
     { name = "scipy", marker = "extra == 'graph'", specifier = ">=1.7.0" },
     { name = "scipy", marker = "extra == 'stats'", specifier = ">=1.7.0" },
@@ -6913,7 +6917,7 @@ requires-dist = [
     { name = "sphinx-tabs", marker = "extra == 'docs'", specifier = ">=3.5.0" },
     { name = "sympy", marker = "extra == 'visualization'", specifier = ">=1.12.0" },
     { name = "tiledbsoma", marker = "extra == 'singlecell'", specifier = ">=1.15.3" },
-    { name = "tooluniverse", extras = ["dev", "docs", "graph", "visualization", "space", "embedding", "ml", "bioinformatics", "openai", "gemini", "browser", "documents", "chem", "websearch", "stats", "protein-pka"], marker = "extra == 'all'", editable = "." },
+    { name = "tooluniverse", extras = ["dev", "docs", "graph", "visualization", "space", "embedding", "ml", "bioinformatics", "openai", "gemini", "browser", "documents", "chem", "websearch", "stats", "protein-pka", "acmg-ps4"], marker = "extra == 'all'", editable = "." },
     { name = "tooluniverse", extras = ["documents"], marker = "extra == 'dev'", editable = "." },
     { name = "tooluniverse", extras = ["documents"], marker = "extra == 'embedding'", editable = "." },
     { name = "tooluniverse", extras = ["documents"], marker = "extra == 'ml'", editable = "." },
@@ -6924,7 +6928,7 @@ requires-dist = [
     { name = "werkzeug", marker = "extra == 'graph'", specifier = ">=2.0.0" },
     { name = "xmltodict", specifier = ">=1.0.0" },
 ]
-provides-extras = ["protein-pka", "pdf", "ocr", "openai", "gemini", "client", "smolagents", "singlecell", "dev", "docs", "embedding", "ml", "graph", "visualization", "space", "bioinformatics", "browser", "documents", "chem", "websearch", "stats", "all", "build"]
+provides-extras = ["acmg-ps4", "protein-pka", "pdf", "ocr", "openai", "gemini", "client", "smolagents", "singlecell", "dev", "docs", "embedding", "ml", "graph", "visualization", "space", "bioinformatics", "browser", "documents", "chem", "websearch", "stats", "all", "build"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "tooluniverse", extras = ["dev", "embedding"], editable = "." }]

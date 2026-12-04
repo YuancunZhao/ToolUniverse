@@ -221,6 +221,18 @@ An unresolved or failed lookup returns `needs_review` from the assessor as
 well, so a research calibration never stands in for an unresolved Released
 CSpec.
 
+**3c. Use PS4-LRCalc only with independent case-control facts and an authorizing rule.**
+Call `ACMG_assess_ps4_lrcalc(variant_context=..., target_or_association=..., target_or_association_rationale=..., cohorts=[...], target_or_non_association=1.0, cohort_overlap=..., rule_context=...)`. The variant context requires `zygosity`; this standard model covers autosomal-dominant heterozygous variants. Each cohort requires unique `cohort_id`, separate case/control source IDs, carrier counts and verified totals, phenotype match, non-empty `provenance.source_refs` and `fact_ids`, comparability, and ascertainment. Multi-cohort aggregation also requires an explicit independent/overlapping/unknown `cohort_overlap`; never sum shared cases or controls. Install `tooluniverse[acmg-ps4]` to provide the lazily imported SciPy dependency.
+
+The result always retains the cohort ledger, LR/logLR, continuous evidence points, model direction/strength and provenance. `model_only` is a research result, not a criterion record. Only `status="met"` with a non-null `evidence_record` may enter the 28-item review, and only when the exact resolved CSpec version authorizes `ps4_lrcalc_standard_v1`, the caller's target odds ratios, and the resulting strength after any rule cap. Never invent VCEP authorization or turn benign-direction model output into a benign criterion. `needs_review`, gated counts, shared/unknown overlap, phenotype mismatch and missing denominators remain unscored. Keep the PS4 and PP4 fact identities distinct only when the underlying proband sets are actually independent.
+
+**3d. Recalculate after a targeted evidence correction without rebuilding the scenario.**
+First-time classification still requires the complete four-key, 28-record request in step 6. For a later strength change, retraction, or reference correction, call `ACMG_recalculate_classification(original_request=<that valid four-key request>, replacements=[<complete replacement evidence records>])`. The Python helper signature used by integration is `recalculate_classification(arguments, calculate)`; the public tool injects the real P0 calculator itself.
+
+Each replacement is the complete seven-field record for one known criterion (plus only its sanctioned optional fields), not a partial patch. Duplicate or unknown criteria, point/classification overrides, and attempts to change variant/rule context or blocking issues are rejected. The tool runs P0 validation and calculation on both original and edited 28-record sets, preserves order and the CSpec receipt, and returns `before`, `after`, `point_delta`, bounded `changes`, and `affected_contributions`. Both old/new records and actual contributions are included even when the original request used `response_mode="summary"`. `point_delta` is null unless both receipts are computed with numeric totals; needs-review reasons and original blockers remain authoritative.
+
+These PS4 and recalculation results are bounded and need no host-side `_full_result_file` read. Prefer bounded resolver output, literature table pagination/supplementary locators, and calculator summary output elsewhere; if required text or an artifact remains unavailable, disclose that gap instead of assuming a server path is locally readable.
+
 **4. Evaluate all 28 criteria, one record each.**
 For every code (PVS1, PS1–PS4, PM1–PM6, PP1–PP5, BA1, BS1–BS4, BP1–BP7) record
 seven required fields: `criterion`, `status`, `strength`, `rationale`,
@@ -377,8 +389,10 @@ not performing this workflow's classification.
 | Clinical DBs | `ClinVar_search_variants`, `ClinVar_get_variant_details`, `ClinVar_get_submitted_records` (per-submitter rows, typed), `civic_get_variants_by_gene`, `ClinGen_get_variant_classifications` (VCEP-classified variants) |
 | Domains/mechanism | `UniProt_get_function_by_accession`, `InterPro_get_entries_for_protein`, `alphafold_get_prediction` |
 | Regional missense evidence | `ACMG_assess_regional_missense_constraint` after the CSpec resolution and source verification |
+| Case-control PS4 model | `ACMG_assess_ps4_lrcalc` with independent cohort provenance and exact rule authorization |
 | Literature | `PubMed_search_articles`, `EuropePMC_search_articles` |
 | Classification | `ACMG_calculate_classification` (the only classifier) |
+| Targeted evidence replacement | `ACMG_recalculate_classification` after a valid initial 28-item request |
 
 ## Standing Rules
 

@@ -107,6 +107,10 @@ requires-python = ">=3.10"
 readme = "README.md"
 
 [project.optional-dependencies]
+acmg-ps4 = [
+    # Lazy Rowlands PS4 likelihood integration; the base install stays SciPy-free.
+    "scipy>=1.7.0",
+]
 protein-pka = [
     # Local empirical protein pKa diagnostics; never imported at startup.
     "propka>=3.5,<4",
@@ -302,7 +306,7 @@ stats = [
 ]
 
 all = [
-    "tooluniverse[dev,docs,graph,visualization,space,embedding,ml,bioinformatics,openai,gemini,browser,documents,chem,websearch,stats,protein-pka]",
+    "tooluniverse[dev,docs,graph,visualization,space,embedding,ml,bioinformatics,openai,gemini,browser,documents,chem,websearch,stats,protein-pka,acmg-ps4]",
 ]
 build = [
     "pyinstaller>=6.0.0",

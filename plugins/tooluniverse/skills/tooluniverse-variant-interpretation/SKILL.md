@@ -193,7 +193,7 @@ ClinGen CSpec (`ClinGen_resolve_cspec`, including same-version official
 materials) -> collect and validate facts -> evaluate all 28
 criteria (per that skill's `SVI_REFERENCE.md`) -> check dependencies and
 double counting -> call `ACMG_calculate_classification` -> present its output
-verbatim. Do not compute classifications, point totals, or thresholds inline
+verbatim. Use `ACMG_assess_ps4_lrcalc` for sourced case-control carrier counts before the initial 28-item calculation; use `ACMG_recalculate_classification` only for complete per-criterion replacements in an already valid request. Do not compute classifications, point totals, or thresholds inline
 here. PP5/BP6 are retired; ClinVar/VCEP conclusions are attributed separately
 and never scored. When a specification pauses the calculator
 (`needs_review`), report the reasons -- never silently fall back to generic

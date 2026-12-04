@@ -4,23 +4,21 @@ EuropePMC_get_full_text
 Retrieve structured full text for a PMC ID or PMID when accessible. The default output includes a...
 """
 
-from collections.abc import Callable
-from typing import Any, Optional
-
+from typing import Any, Optional, Callable
 from ._shared_client import get_shared_client
 
 
 def EuropePMC_get_full_text(
-    pmcid: str | None = None,
-    pmid: str | None = None,
-    max_section_chars: int | None = 50000,
-    table_id: str | None = None,
-    row_offset: int | None = 0,
-    row_limit: int | None = 100,
-    max_cell_chars: int | None = 5000,
-    include_supplements: bool | None = False,
+    pmcid: Optional[str] = None,
+    pmid: Optional[str] = None,
+    max_section_chars: Optional[int] = 50000,
+    table_id: Optional[str] = None,
+    row_offset: Optional[int] = 0,
+    row_limit: Optional[int] = 100,
+    max_cell_chars: Optional[int] = 5000,
+    include_supplements: Optional[bool] = False,
     *,
-    stream_callback: Callable[[str], None] | None = None,
+    stream_callback: Optional[Callable[[str], None]] = None,
     use_cache: bool = False,
     validate: bool = True,
 ) -> dict[str, Any]:

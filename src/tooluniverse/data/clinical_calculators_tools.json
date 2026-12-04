@@ -1763,5 +1763,384 @@
       ]
     },
     "test_examples": []
+  },
+  {
+    "name": "ACMG_assess_ps4_lrcalc",
+    "description": "Evaluate independent case-control carrier counts with the Rowlands 2024 PS4-LRCalc standard model for autosomal-dominant heterozygous germline variants. Requires SciPy via the acmg-ps4 extra. Returns the full cohort ledger, likelihood ratio, evidence points, model strength and provenance. A scorable PS4 evidence record is emitted only when the exact released VCEP rule version authorizes this method and strength; otherwise the result is explicitly model_only, not_met, needs_review, or error. Research decision support only; benign-direction model evidence is not coded.",
+    "type": "ClinicalCalculatorTool",
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "variant_context": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "variant": {"type": "string", "minLength": 1},
+            "gene": {"type": "string", "minLength": 1},
+            "disease": {"type": "string", "minLength": 1},
+            "inheritance_mode": {"type": "string", "minLength": 1},
+            "zygosity": {"type": "string", "minLength": 1},
+            "genomic_id": {"type": "string", "minLength": 1},
+            "reference_genome": {"type": "string", "enum": ["GRCh37", "GRCh38"]}
+          },
+          "required": ["variant", "gene", "disease", "inheritance_mode", "zygosity"]
+        },
+        "target_or_association": {
+          "type": "number",
+          "exclusiveMinimum": 1,
+          "description": "Prespecified odds ratio under the association hypothesis; must be finite and greater than 1."
+        },
+        "target_or_association_rationale": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Prospective rationale for the selected target odds ratio."
+        },
+        "target_or_non_association": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1.0,
+          "description": "Odds ratio under non-association; must not exceed the association target."
+        },
+        "cohorts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cohort_id": {"type": "string", "minLength": 1},
+              "case_source_id": {"type": "string", "minLength": 1},
+              "control_source_id": {"type": "string", "minLength": 1},
+              "case_carriers": {"type": "integer", "minimum": 0},
+              "control_carriers": {"type": "integer", "minimum": 0},
+              "case_total": {"type": ["integer", "null"], "minimum": 1},
+              "control_total": {"type": ["integer", "null"], "minimum": 1},
+              "phenotype": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "case_definition": {"type": "string", "minLength": 1},
+                  "matches_variant_context_disease": {"type": "boolean"}
+                },
+                "required": ["case_definition", "matches_variant_context_disease"]
+              },
+              "provenance": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "source_refs": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                  "fact_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+                },
+                "required": ["source_refs", "fact_ids"]
+              },
+              "comparability": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "status": {"type": "string", "enum": ["confirmed", "incompatible", "unknown"]},
+                  "justification": {"type": "string", "minLength": 1},
+                  "denominators_verified": {"type": "boolean"}
+                },
+                "required": ["status", "justification", "denominators_verified"]
+              },
+              "ascertainment": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "status": {"type": "string", "enum": ["independent", "enriched", "unknown"]},
+                  "justification": {"type": "string", "minLength": 1}
+                },
+                "required": ["status", "justification"]
+              }
+            },
+            "required": ["cohort_id", "case_source_id", "control_source_id", "case_carriers", "control_carriers", "case_total", "control_total", "phenotype", "provenance", "comparability", "ascertainment"]
+          }
+        },
+        "cohort_overlap": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {"type": "string", "enum": ["independent", "overlapping", "unknown"]},
+            "justification": {"type": "string", "minLength": 1}
+          },
+          "required": ["status"],
+          "description": "Required for aggregation of two or more cohorts; unknown or overlapping cohorts are not silently summed."
+        },
+        "rule_context": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "resolution_id": {"type": "string", "minLength": 1},
+            "specification": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "version": {"type": "string", "minLength": 1},
+                "source_url": {"type": "string", "minLength": 1},
+                "vcep": {"type": "string", "minLength": 1}
+              },
+              "required": ["id", "version", "source_url", "vcep"]
+            },
+            "applicable_rules_complete": {"type": "boolean", "default": true},
+            "cspec_lookup_status": {"type": "string", "enum": ["released_spec_found", "no_released_spec", "unresolved", "failed"]}
+          }
+        }
+      },
+      "required": ["variant_context", "target_or_association", "target_or_association_rationale", "cohorts"]
+    },
+    "fields": {"calculator": "acmg_ps4_lrcalc"},
+    "return_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {"type": "string", "enum": ["met", "model_only", "not_met", "needs_review", "error"]},
+        "reason": {"type": ["string", "null"]},
+        "rationale": {"type": "string"},
+        "error": {"type": ["string", "null"]},
+        "reasons": {"type": "array", "items": {"type": "object"}},
+        "missing_dependency": {"type": ["object", "null"]},
+        "model": {"type": "object"},
+        "variant_context": {"type": ["object", "null"]},
+        "cohort_ledger": {"type": "array", "items": {"type": "object"}},
+        "aggregation": {"type": "object"},
+        "checks": {"type": "object"},
+        "rule_authorization": {"type": ["object", "null"]},
+        "recommendation": {"type": "object"},
+        "evidence_record": {"type": ["object", "null"]},
+        "source_refs": {"type": "array", "items": {"type": "string"}},
+        "fact_ids": {"type": "array", "items": {"type": "string"}},
+        "rule_refs": {"type": "array", "items": {"type": "string"}},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "limitations": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["status", "reason", "rationale", "error", "reasons", "missing_dependency", "model", "variant_context", "cohort_ledger", "aggregation", "checks", "rule_authorization", "recommendation", "evidence_record", "source_refs", "fact_ids", "rule_refs", "warnings", "limitations"]
+    },
+    "test_examples": [
+      {
+        "variant_context": {
+          "variant": "NM_999999.1:c.1000C>T",
+          "gene": "TESTGENE",
+          "disease": "MONDO:0000001",
+          "inheritance_mode": "Autosomal dominant inheritance",
+          "zygosity": "heterozygous"
+        },
+        "target_or_association": 5.0,
+        "target_or_association_rationale": "Prespecified before reading carrier counts",
+        "cohorts": [
+          {
+            "cohort_id": "study_1",
+            "case_carriers": 5,
+            "case_total": 10000,
+            "control_carriers": 1,
+            "control_total": 10000,
+            "case_source_id": "synthetic:study_1/cases",
+            "control_source_id": "synthetic:study_1/controls",
+            "phenotype": {
+              "case_definition": "Synthetic dominant phenotype",
+              "matches_variant_context_disease": true
+            },
+            "provenance": {
+              "source_refs": ["synthetic:study_1/table-2"],
+              "fact_ids": ["synthetic:study_1/fact-carrier-counts"]
+            },
+            "comparability": {
+              "status": "confirmed",
+              "justification": "Same synthetic platform and QC",
+              "denominators_verified": true
+            },
+            "ascertainment": {
+              "status": "independent",
+              "justification": "Unselected synthetic case-control series"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "ACMG_recalculate_classification",
+    "description": "Statelessly replace complete evidence records in an original fully valid ACMG_calculate_classification request and recalculate both 28-criterion ledgers with the real P0 calculator. Returns before/after classification status and totals, actual point delta when both are computed, changed records and effective contributions, plus bounded affected contributions for untouched criteria. Variant context, CSpec rule receipt and blocking issues remain invariant. Summary input is internally expanded to full output for an auditable bounded diff.",
+    "type": "ClinicalCalculatorTool",
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "original_request": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "variant_context": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "variant": {"type": "string", "minLength": 1},
+                "gene": {"type": "string", "minLength": 1},
+                "disease": {"type": ["string", "null"]},
+                "inheritance_mode": {"type": ["string", "null"]},
+                "genomic_id": {"type": "string", "minLength": 1},
+                "reference_genome": {"type": "string", "enum": ["GRCh37", "GRCh38"]}
+              },
+              "required": ["variant", "gene", "disease", "inheritance_mode"]
+            },
+            "rule_context": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "cspec_lookup_status": {"type": "string", "enum": ["released_spec_found", "no_released_spec", "unresolved", "failed"]},
+                "specification": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {"type": "string", "minLength": 1},
+                    "version": {"type": "string", "minLength": 1},
+                    "source_url": {"type": "string", "minLength": 1},
+                    "vcep": {"type": "string", "minLength": 1}
+                  },
+                  "required": ["id", "version", "source_url", "vcep"]
+                },
+                "applicable_rules_complete": {"type": "boolean"},
+                "combination_method": {"type": "string", "minLength": 1},
+                "resolution_id": {"type": "string", "minLength": 1},
+                "response_mode": {"type": "string", "enum": ["full", "summary"], "default": "full"}
+              },
+              "required": ["cspec_lookup_status", "specification", "applicable_rules_complete", "combination_method"]
+            },
+            "evidence": {
+              "type": "array",
+              "minItems": 28,
+              "maxItems": 28,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "criterion": {"type": "string", "enum": ["PVS1", "PS1", "PS2", "PS3", "PS4", "PM1", "PM2", "PM3", "PM4", "PM5", "PM6", "PP1", "PP2", "PP3", "PP4", "PP5", "BA1", "BS1", "BS2", "BS3", "BS4", "BP1", "BP2", "BP3", "BP4", "BP5", "BP6", "BP7"]},
+                  "status": {"type": "string", "enum": ["met", "not_met", "not_assessed", "not_applicable", "needs_review", "deprecated"]},
+                  "strength": {"type": ["string", "null"], "enum": ["Supporting", "Moderate", "Strong", "VeryStrong", "StandAlone", null]},
+                  "rationale": {"type": "string"},
+                  "source_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                  "rule_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                  "evidence_ids": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                  "svi_points": {"type": "number", "exclusiveMinimum": 0},
+                  "frequency_observation_ids": {"type": "array", "items": {"type": "string", "minLength": 1}}
+                },
+                "required": ["criterion", "status", "strength", "rationale", "source_refs", "rule_refs", "evidence_ids"]
+              }
+            },
+            "blocking_issues": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          },
+          "required": ["variant_context", "rule_context", "evidence", "blocking_issues"]
+        },
+        "replacements": {
+          "type": "array",
+          "maxItems": 28,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "criterion": {"type": "string", "enum": ["PVS1", "PS1", "PS2", "PS3", "PS4", "PM1", "PM2", "PM3", "PM4", "PM5", "PM6", "PP1", "PP2", "PP3", "PP4", "PP5", "BA1", "BS1", "BS2", "BS3", "BS4", "BP1", "BP2", "BP3", "BP4", "BP5", "BP6", "BP7"]},
+              "status": {"type": "string", "enum": ["met", "not_met", "not_assessed", "not_applicable", "needs_review", "deprecated"]},
+              "strength": {"type": ["string", "null"], "enum": ["Supporting", "Moderate", "Strong", "VeryStrong", "StandAlone", null]},
+              "rationale": {"type": "string"},
+              "source_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "rule_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "evidence_ids": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "svi_points": {"type": "number", "exclusiveMinimum": 0},
+              "frequency_observation_ids": {"type": "array", "items": {"type": "string", "minLength": 1}}
+            },
+            "required": ["criterion", "status", "strength", "rationale", "source_refs", "rule_refs", "evidence_ids"]
+          }
+        }
+      },
+      "required": ["original_request", "replacements"]
+    },
+    "fields": {"calculator": "acmg_recalculate_classification"},
+    "return_schema": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {"type": "string", "enum": ["success"]},
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "before": {"type": "object"},
+                "after": {"type": "object"},
+                "point_delta": {"type": ["number", "null"]},
+                "changes": {"type": "array", "maxItems": 28, "items": {"type": "object"}},
+                "affected_contributions": {"type": "array", "maxItems": 28, "items": {"type": "object"}}
+              },
+              "required": ["before", "after", "point_delta", "changes", "affected_contributions"]
+            }
+          },
+          "required": ["status", "data"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {"type": "string", "enum": ["error"]},
+            "error": {"type": "string"}
+          },
+          "required": ["status", "error"]
+        }
+      ]
+    },
+    "test_examples": [
+      {
+        "original_request": {
+          "variant_context": {
+            "variant": "NM_999999.1:c.1000C>T",
+            "gene": "TESTGENE",
+            "disease": "MONDO:0000001",
+            "inheritance_mode": "Autosomal dominant inheritance"
+          },
+          "rule_context": {
+            "cspec_lookup_status": "no_released_spec",
+            "combination_method": "tavtigian2020",
+            "specification": null,
+            "applicable_rules_complete": true,
+            "response_mode": "summary"
+          },
+          "evidence": [
+            {"criterion": "PVS1", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PS1", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PS2", "status": "met", "strength": "Supporting", "rationale": "Synthetic PS2 assessment", "source_refs": ["synthetic:ps2"], "rule_refs": ["synthetic:rule"], "evidence_ids": ["synthetic:ps2-fact"]},
+            {"criterion": "PS3", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PS4", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PM1", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PM2", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PM3", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PM4", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PM5", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PM6", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PP1", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PP2", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PP3", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PP4", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "PP5", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BA1", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BS1", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BS2", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BS3", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BS4", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BP1", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BP2", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BP3", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BP4", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BP5", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BP6", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []},
+            {"criterion": "BP7", "status": "not_assessed", "strength": null, "rationale": "", "source_refs": [], "rule_refs": [], "evidence_ids": []}
+          ],
+          "blocking_issues": []
+        },
+        "replacements": [
+          {"criterion": "PS2", "status": "met", "strength": "Moderate", "rationale": "Synthetic PS2 assessment", "source_refs": ["synthetic:ps2"], "rule_refs": ["synthetic:rule"], "evidence_ids": ["synthetic:ps2-fact"]}
+        ]
+      }
+    ]
   }
 ]
