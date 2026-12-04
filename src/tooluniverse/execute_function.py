@@ -2095,7 +2095,16 @@ class ToolUniverse:
         cached = getattr(self, "_unloaded_category_index", None)
         if cached is not None and cached[0] == state:
             return cached[1]
+        from .tool_name_utils import shorten_tool_name
+
         index: Dict[str, tuple] = {}
+        # Registered abbreviation -> full name, for the tools whose name is too
+        # long to register as is. Built with the pure shortening function on a
+        # table of its own: the registry's name mapper hands out ``_2`` suffixes
+        # in registration order, and priming it with names that are not loaded
+        # could give a loaded tool's abbreviation to another tool.
+        abbreviations: Dict[str, str] = {}
+        ambiguous = set()
         for category in state[1] - state[0]:
             try:
                 data = read_json_list(tool_files[category])
@@ -2107,8 +2116,28 @@ class ToolUniverse:
             for tool in data if isinstance(data, list) else [data]:
                 if isinstance(tool, dict) and tool.get("name"):
                     index[tool["name"]] = (category, tool)
-        self._unloaded_category_index = (state, index)
+                    if len(tool["name"]) > self.MAX_TOOL_NAME_LENGTH:
+                        short = shorten_tool_name(
+                            tool["name"], self.MAX_TOOL_NAME_LENGTH
+                        )
+                        if short in index and short not in ambiguous:
+                            ambiguous.add(short)  # it is a real tool's own name
+                        elif (
+                            short in abbreviations
+                            and abbreviations[short] != tool["name"]
+                        ):
+                            ambiguous.add(short)
+                        else:
+                            abbreviations.setdefault(short, tool["name"])
+        for short in ambiguous:
+            abbreviations.pop(short, None)
+        self._unloaded_category_index = (state, index, abbreviations)
         return index
+
+    def _unloaded_abbreviations(self) -> Dict[str, str]:
+        """``abbreviation -> full name`` among the tools this selection did not load."""
+        self._index_of_unloaded_categories()
+        return self._unloaded_category_index[2]
 
     def _unloaded_tool_candidates(self) -> Dict[str, Dict[str, Any]]:
         """Every declared tool that is not loaded, with the structured reason.
@@ -2134,6 +2163,11 @@ class ToolUniverse:
             keys = config.get("required_api_keys")
             if isinstance(keys, list) and keys:
                 candidates[name]["required_api_keys"] = [str(k) for k in keys]
+            # An agent's LLM-key gate is not a declared ``required_api_keys``
+            # entry; it is how AgenticTool is held back. Loading the category is
+            # only the first step, and the second was left for the user to find.
+            if config.get("type") == "AgenticTool":
+                candidates[name]["agent"] = True
         return candidates
 
     def _unloaded_tool_explanation(
@@ -2146,13 +2180,20 @@ class ToolUniverse:
         the catalogue or in the current selection accounts for it: then it is
         an unknown name and the caller's own "not found" is the right answer.
 
+        Either spelling of a name too long to register is accepted, as it is
+        for a loaded tool, and the message names the full one.
+
         The message deliberately does not contain the words "not found": the
         CLI reads those as "the name is wrong" and answers with alternatives,
         and here the name is right -- what is wrong is the selection.
         """
         if not function_name or function_name in self.all_tool_dict:
             return None
-        why = self._unloaded_tool_candidates().get(function_name)
+        candidates = self._unloaded_tool_candidates()
+        why = candidates.get(function_name)
+        if why is None:
+            function_name = self._unloaded_abbreviations().get(function_name, "")
+            why = candidates.get(function_name)
         if why is None:
             return None
         details: Dict[str, Any] = {
@@ -2165,6 +2206,8 @@ class ToolUniverse:
         }
         if why.get("required_api_keys"):
             details["required_api_keys"] = list(why["required_api_keys"])
+        if why.get("agent") or why.get("tool_type") == "AgenticTool":
+            details["agent"] = True
         if why.get("tool_type") and why["reason"] == "excluded_by_filter":
             details["tool_type"] = why["tool_type"]
         message, next_steps = self._describe_unloaded_tool(function_name, details)
@@ -2193,36 +2236,43 @@ class ToolUniverse:
             if keys:
                 message += f" It also requires API key(s): {', '.join(keys)}."
                 steps.append(f"Set {' and '.join(keys)} before calling it")
-            return message, steps
-        which = details.get("filter")
-        named = f" (type {details['tool_type']})" if details.get("tool_type") else ""
-        if which == "exclude_tools":
-            return (
-                f"{head}it was excluded by name (exclude_tools).",
-                [f"Remove '{name}' from exclude_tools (--exclude-tools) to load it"],
+        else:
+            which = details.get("filter")
+            named = (
+                f" (type {details['tool_type']})" if details.get("tool_type") else ""
             )
-        if which == "include_tools":
-            return (
-                f"{head}it is not on the include list (include_tools).",
-                [f"Add '{name}' to include_tools (--include-tools) to load it"],
-            )
-        if which == "include_tool_types":
-            return (
-                f"{head}its type is not on the include_tool_types filter{named}.",
-                [
+            if which == "exclude_tools":
+                message = f"{head}it was excluded by name (exclude_tools)."
+                steps = [
+                    f"Remove '{name}' from exclude_tools (--exclude-tools) to load it"
+                ]
+            elif which == "include_tools":
+                message = f"{head}it is not on the include list (include_tools)."
+                steps = [f"Add '{name}' to include_tools (--include-tools) to load it"]
+            elif which == "include_tool_types":
+                message = (
+                    f"{head}its type is not on the include_tool_types filter{named}."
+                )
+                steps = [
                     f"Add {details.get('tool_type') or 'its type'} to "
                     "include_tool_types (--include-tool-types), or load without that filter"
-                ],
-            )
-        if which == "exclude_tool_types":
-            return (
-                f"{head}it was dropped by the exclude_tool_types filter{named}.",
-                [
+                ]
+            elif which == "exclude_tool_types":
+                message = (
+                    f"{head}it was dropped by the exclude_tool_types filter{named}."
+                )
+                steps = [
                     f"Remove {details.get('tool_type') or 'its type'} from "
                     "exclude_tool_types (--exclude-tool-types) to load it"
-                ],
-            )
-        return f"{head}it was dropped by this selection.", []
+                ]
+            else:
+                message, steps = f"{head}it was dropped by this selection.", []
+        if details.get("agent"):
+            message += " As an agent tool it also needs an LLM API key."
+            steps = steps + [
+                "Set an LLM API key before calling it (any one that AgenticTool accepts)"
+            ]
+        return message, steps
 
     @staticmethod
     def _unloaded_tool_details(

@@ -210,6 +210,133 @@ def test_a_gated_tool_in_an_unloaded_category_still_says_which_category():
     ]
 
 
+def test_a_hidden_agent_tool_also_says_it_needs_an_llm_key(tu_categories):
+    """An agent's LLM-key gate is not declared as ``required_api_keys``.
+
+    Loading its category is only the first step; the second is the key. A
+    REST tool with a declared key is already told so, and the agent was not.
+    """
+    from tooluniverse.tool_discovery_tools import GetToolInfoTool
+
+    name = "ADMETAnalyzerAgent"
+    assert _declared_in("drug_discovery_agents", name)
+    assert name not in tu_categories.all_tool_dict
+
+    result = tu_categories.run_one_function({"name": name, "arguments": {}})
+    info = GetToolInfoTool({"name": "get_tool_info"}, tooluniverse=tu_categories).run(
+        {"tool_names": name, "detail_level": "description"}
+    )
+
+    details = result["error_details"]["details"]
+    assert details["reason"] == "category_not_loaded"
+    assert details["agent"] is True
+    assert "required_api_keys" not in details
+    assert "LLM API key" in result["error"]
+    assert "LLM API key" in info["error"]
+    assert any("LLM API key" in step for step in result["error_details"]["next_steps"])
+
+
+def test_a_hidden_ordinary_tool_does_not_mention_an_llm_key(tu_categories):
+    result = tu_categories.run_one_function({"name": HIDDEN, "arguments": {}})
+
+    assert set(result["error_details"]["details"]) == {
+        "availability",
+        "reason",
+        "filter",
+        "category",
+        "loaded_categories",
+        "available_categories",
+    }
+    assert "LLM" not in result["error"]
+
+
+def _first_hidden_long_name(tu):
+    """A shipped tool with a name too long to register, in a category not loaded."""
+    from tooluniverse.tool_name_utils import shorten_tool_name
+
+    loaded = set(tu.tool_category_dicts)
+    for category in sorted(default_tool_files):
+        if category in loaded:
+            continue
+        data = json.loads(
+            Path(default_tool_files[category]).read_text(encoding="utf-8")
+        )
+        for tool in sorted(
+            (t for t in data if isinstance(t, dict)), key=lambda t: t.get("name", "")
+        ):
+            name = tool.get("name", "")
+            if len(name) > tu.MAX_TOOL_NAME_LENGTH:
+                shortened = shorten_tool_name(name, tu.MAX_TOOL_NAME_LENGTH)
+                assert shortened != name and shortened not in tu.all_tool_dict
+                return name, shortened, category
+    pytest.fail("no shipped tool has a name longer than MAX_TOOL_NAME_LENGTH")
+
+
+def test_the_abbreviated_spelling_of_a_hidden_long_name_is_explained_too(tu_categories):
+    """Either spelling resolves for a loaded tool; a hidden one must not differ.
+
+    Measured on the candidate build: under ``--categories pubmed`` the full
+    name of ``ADMETAI_predict_solubility_lipophilicity_hydration`` was
+    explained and its registered abbreviation answered a bare "not found".
+    """
+    from tooluniverse.tool_discovery_tools import GetToolInfoTool
+
+    original, shortened, category = _first_hidden_long_name(tu_categories)
+    by_short = tu_categories.run_one_function({"name": shortened, "arguments": {}})
+    by_original = tu_categories.run_one_function({"name": original, "arguments": {}})
+
+    assert "not found" not in by_short["error"].lower(), by_short
+    assert original in by_short["error"], "the documented spelling was not named"
+    assert f"category '{category}'" in by_short["error"]
+    assert (
+        by_short["error_details"]["details"] == by_original["error_details"]["details"]
+    )
+
+    info = GetToolInfoTool({"name": "get_tool_info"}, tooluniverse=tu_categories).run(
+        {"tool_names": shortened, "detail_level": "description"}
+    )
+    assert info["name"] == shortened
+    assert info["error"] == by_short["error"]
+
+
+def test_an_abbreviation_that_matches_no_declared_tool_is_still_not_found(
+    tu_categories,
+):
+    result = tu_categories.run_one_function(
+        {"name": "ADMETAI_pred_solu_lipo_hydrX", "arguments": {}}
+    )
+
+    assert (
+        result["error"]
+        == "Tool 'ADMETAI_pred_solu_lipo_hydrX' not found even after loading tools"
+    )
+    assert result["error_details"]["details"] == {}
+
+
+def test_resolving_an_abbreviation_leaves_the_loaded_registry_names_alone(
+    tu_categories,
+):
+    """The abbreviation index is separate from the registry's own name mapper.
+
+    The mapper hands out ``_2`` suffixes in registration order, so priming it
+    with names that are not loaded could give a loaded tool's abbreviation to
+    another tool. The tables must be byte-identical after a lookup.
+    """
+    _original, shortened, _category = _first_hidden_long_name(tu_categories)
+    mapper = tu_categories.name_mapper
+    before = (
+        dict(mapper._original_to_short),
+        dict(mapper._short_to_original),
+    )
+
+    explained = tu_categories._unloaded_tool_explanation(shortened)
+
+    assert explained is not None, "nothing was explained; this case proves nothing"
+    # Whatever the mapper already holds (ordinary lookups of unknown names cache
+    # themselves in it), resolving an abbreviation must add nothing.
+    assert (mapper._original_to_short, mapper._short_to_original) == before
+
+
 def test_the_explanation_is_dropped_once_the_category_is_loaded():
     tu = ToolUniverse()
     tu.load_tools(categories=[LOADED_CATEGORY], clear_existing=True)
@@ -465,3 +592,47 @@ def test_cmd_run_offers_no_alternatives_for_a_tool_whose_name_is_already_right(
     out = capsys.readouterr().out
     assert "exclude_tools" in out
     assert '"suggestions"' not in out
+
+
+# ---------------------------------------------------------------------------
+# tu info -- the command a person types, rendering the same reason
+# ---------------------------------------------------------------------------
+
+
+def _tu_info(name, monkeypatch, capsys):
+    """What ``tu info <name>`` prints for a tool it could not show."""
+    import argparse
+
+    import tooluniverse.cli as cli
+
+    tu = ToolUniverse()
+    tu.load_tools(categories=[LOADED_CATEGORY, "compact_mode"], clear_existing=True)
+    monkeypatch.setattr(cli, "_get_tu", lambda: tu)
+    with pytest.raises(SystemExit) as exc:
+        cli.cmd_info(
+            argparse.Namespace(tool_names=[name], detail="brief", json=False, raw=False)
+        )
+    assert exc.value.code == 1
+    return capsys.readouterr().err
+
+
+def test_tu_info_tells_a_hidden_agent_about_its_llm_key(monkeypatch, capsys):
+    """``get_tool_info`` and ``tu info`` must give one reason for one name."""
+    out = _tu_info("ADMETAnalyzerAgent", monkeypatch, capsys)
+
+    assert "LLM API key" in out
+    assert "not found" not in out.lower()
+    assert "Did you mean" not in out
+
+
+def test_tu_info_explains_the_abbreviated_spelling_by_its_full_name(
+    tu_categories, monkeypatch, capsys
+):
+    """The card names the documented spelling, not the one that was typed."""
+    original, shortened, category = _first_hidden_long_name(tu_categories)
+    out = _tu_info(shortened, monkeypatch, capsys)
+
+    assert original in out, "the documented spelling was not named"
+    assert f"category '{category}'" in out
+    assert "not found" not in out.lower()
+    assert "Did you mean" not in out

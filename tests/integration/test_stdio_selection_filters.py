@@ -327,3 +327,72 @@ def test_an_agent_gated_on_an_llm_key_is_not_reported_as_nonexistent():
     assert grep["total_matches"] == 0
     assert grep["gated_matches"][0]["name"] == AGENT
     assert grep["gated_matches"][0]["any_of"] is True
+
+
+# ---------------------------------------------------------------------------
+# A hidden agent names its second gate; either spelling of a long name resolves
+# ---------------------------------------------------------------------------
+
+AGENT_CATEGORY = "drug_discovery_agents"
+LONG_TOOL = "ADMETAI_predict_solubility_lipophilicity_hydration"
+LONG_CATEGORY = "admetai"
+
+
+def _abbreviation(name):
+    """The registered spelling of a name too long to register, by the real rule."""
+    from tooluniverse import ToolUniverse
+    from tooluniverse.tool_name_utils import shorten_tool_name
+
+    return shorten_tool_name(name, ToolUniverse.MAX_TOOL_NAME_LENGTH)
+
+
+def test_compact_says_a_hidden_agent_also_needs_an_llm_key():
+    """Loading the category is only the first gate an agent has to pass."""
+    with _Server(["--compact-mode", "--categories", "pubmed"], "seeded") as server:
+        info = server.call(
+            "get_tool_info", {"tool_names": AGENT, "detail_level": "description"}
+        )
+        run = server.call("execute_tool", {"tool_name": AGENT, "arguments": {}})
+        ordinary = server.call(
+            "get_tool_info", {"tool_names": HIDDEN, "detail_level": "description"}
+        )
+
+    assert info["name"] == AGENT and _is_unloaded(info, AGENT_CATEGORY), info
+    assert "LLM API key" in info["error"]
+    assert "not found" not in info["error"].lower()
+    assert run["error"] == info["error"], "get_tool_info and execute_tool disagreed"
+    assert run["error_details"]["details"]["agent"] is True
+    assert any("LLM API key" in step for step in run["error_details"]["next_steps"])
+    # A hidden tool that is not an agent is not sent looking for a key.
+    assert "LLM" not in ordinary["error"], ordinary
+
+
+def test_compact_explains_the_abbreviated_spelling_of_a_hidden_long_name():
+    """Either spelling of a loaded long name resolves; a hidden one must not differ."""
+    short = _abbreviation(LONG_TOOL)
+    assert short != LONG_TOOL, "the fixture name is not abbreviated at all"
+    with _Server(["--compact-mode", "--categories", "pubmed"], "seeded") as server:
+        by_short = server.call(
+            "get_tool_info", {"tool_names": short, "detail_level": "description"}
+        )
+        run = server.call("execute_tool", {"tool_name": short, "arguments": {}})
+        unknown = server.call(
+            "get_tool_info", {"tool_names": short + "X", "detail_level": "description"}
+        )
+
+    assert by_short["name"] == short and _is_unloaded(by_short, LONG_CATEGORY), by_short
+    assert LONG_TOOL in by_short["error"], "the documented spelling was not named"
+    assert run["status"] == "error" and run["error"] == by_short["error"], run
+    assert f"--categories {LONG_CATEGORY}" in " ".join(
+        run["error_details"]["next_steps"]
+    )
+    assert unknown == {"name": short + "X", "error": "not found"}
+
+
+def test_direct_advertises_a_long_name_under_its_registered_spelling():
+    """The abbreviation table is for tools that are not loaded. A loaded one keeps
+    the name the registry gave it, which is what the host is told to call."""
+    with _Server(["--include-tools", LONG_TOOL], "seeded") as server:
+        advertised = set(server.list_tools())
+
+    assert advertised == {_abbreviation(LONG_TOOL), "find_tools"}, advertised
