@@ -958,6 +958,63 @@ def test_exact_scene_records_are_capped_and_the_sentence_names_a_few():
     assert "25 more record(s) not named here" in result["message"]
 
 
+def test_capped_refutation_keeps_the_decisive_record_and_a_supporting_record():
+    rows = [
+        gencc_row("TCF12", HH26, "Strong", AD, f"Support {index:02d}")
+        for index in range(25)
+    ]
+    rows.append(
+        dict(
+            gencc_row("TCF12", HH26, "Refuted Evidence", AD, "Decisive Refuter"),
+            submitted_as_submission_id="decisive-refutation",
+            submitted_as_public_report_url="https://example.test/decisive-refutation",
+        )
+    )
+
+    result = check("TCF12", HH26, AD, gencc_rows=rows)
+
+    assert result["status"] == "conflict"
+    assert result["rule"] == "scene_refuted"
+    assert result["exact_scene_total"] == 26
+    assert len(result["exact_scene_records"]) == 25
+    refuting = next(
+        record
+        for record in result["exact_scene_records"]
+        if record["stance"] == "refutes"
+    )
+    assert refuting["citation"]["submitter"] == "Decisive Refuter"
+    assert refuting["citation"]["submission_id"] == "decisive-refutation"
+    assert refuting["citation"]["public_report_url"] == (
+        "https://example.test/decisive-refutation"
+    )
+    assert any(
+        record["stance"] == "supports" for record in result["exact_scene_records"]
+    )
+
+
+def test_capped_source_disagreement_keeps_supporting_and_contested_records():
+    rows = [
+        gencc_row("TCF12", HH26, "Strong", AD, f"Support {index:02d}")
+        for index in range(25)
+    ]
+    rows.append(gencc_row("TCF12", HH26, "Disputed Evidence", AD, "Contesting Panel"))
+
+    result = check("TCF12", HH26, AD, gencc_rows=rows)
+
+    assert result["status"] == "unverified"
+    assert "source_disagreement" in codes(result)
+    assert result["exact_scene_total"] == 26
+    assert len(result["exact_scene_records"]) == 25
+    assert {record["stance"] for record in result["exact_scene_records"]} == {
+        "supports",
+        "disputed",
+    }
+    assert any(
+        record["citation"]["submitter"] == "Contesting Panel"
+        for record in result["exact_scene_records"]
+    )
+
+
 def test_an_unverified_message_names_the_codes_and_states_each_reason_once():
     result = check(
         "TCF12",
@@ -1266,6 +1323,56 @@ def test_live_clingen_adapter_reads_the_real_file_layout(monkeypatch, clear_cach
     assert source["rows_returned"] == 2
     assert source["curated_genes_in_file"] == 1
     assert result["exact_scene_records"][0]["inheritance_matches_request"] is True
+
+
+def test_blank_clingen_http_200_is_unavailable_not_consistent(
+    monkeypatch, clear_caches
+):
+    monkeypatch.setattr(
+        "tooluniverse.clingen_tool.requests.get",
+        lambda url, **_kwargs: _Response("", url),
+    )
+    monkeypatch.setattr(
+        "tooluniverse.acmg_scene_preflight._default_gencc",
+        lambda: {
+            "rows": [gencc_row("TCF12", HH26, "Strong", AD)],
+            "provenance": {"url": GENCC_TSV_URL},
+        },
+    )
+
+    result = check_gene_disease_scene(
+        {"gene": "TCF12", "mondo_id": HH26, "inheritance_id": AD}
+    )
+
+    assert result["status"] == "unverified"
+    assert result["sources"]["clingen_gene_validity"]["status"] == "unavailable"
+    assert codes(result) == ["provider_unavailable"]
+
+
+def test_valid_clingen_table_with_no_gene_match_is_a_successful_read(
+    monkeypatch, clear_caches
+):
+    csv_text = _validity_csv(clingen_row("OTHERGENE", HH15, "Definitive", "AD"))
+    monkeypatch.setattr(
+        "tooluniverse.clingen_tool.requests.get",
+        lambda url, **_kwargs: _Response(csv_text, url),
+    )
+    monkeypatch.setattr(
+        "tooluniverse.acmg_scene_preflight._default_gencc",
+        lambda: {
+            "rows": [gencc_row("TCF12", HH26, "Strong", AD)],
+            "provenance": {"url": GENCC_TSV_URL},
+        },
+    )
+
+    result = check_gene_disease_scene(
+        {"gene": "TCF12", "mondo_id": HH26, "inheritance_id": AD}
+    )
+
+    assert result["status"] == "consistent"
+    assert result["sources"]["clingen_gene_validity"]["status"] == "ok"
+    assert result["sources"]["clingen_gene_validity"]["rows_returned"] == 0
+    assert result["sources"]["clingen_gene_validity"]["curated_genes_in_file"] == 1
 
 
 def test_live_clingen_adapter_failure_is_reported_as_unread(monkeypatch, clear_caches):

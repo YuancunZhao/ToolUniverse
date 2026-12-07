@@ -1378,6 +1378,13 @@
             "position": {
               "type": "integer",
               "minimum": 1
+            },
+            "reference_genome": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional assembly of `chrom` and `position`: GRCh37 or GRCh38. When it is supplied and differs from the assembly `oe_source` is built on, the assessment pauses with the reason variant_assembly_mismatch; nothing is lifted over between assemblies. Any other value is invalid_variant_position."
             }
           },
           "required": [

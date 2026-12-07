@@ -1,0 +1,2 @@
+# Exact bytes are bound by SHA-256 in manifest.json: no EOL conversion.
+* -text

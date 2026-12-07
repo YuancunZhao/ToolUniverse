@@ -1,0 +1,110 @@
+{
+  "schema": "acmg-evidence-replay-fixtures/v1",
+  "built_at": "2026-12-07",
+  "integrated": "C 247733e8 (final A a0c9da27 and final B 0612ebce already included); scene-preflight patch SHA-256 6524a30580a8483d8979abbd1d2cd184f55f9a961efa247ec16595967d6f2511",
+  "synthetic_identities": {
+    "gene": "TESTGENE (ENSG00000123456, transcript ENST00000123456.2, chr3)",
+    "other_genes": [
+      "SECONDGENE",
+      "OTHERSYNTHGENE"
+    ],
+    "diseases": {
+      "MONDO:9000001": "established (Definitive, HP:0000006) in both sources",
+      "MONDO:9000002": "explicitly Refuted (HP:0000006) in both sources",
+      "MONDO:9000003": "GenCC 'No Known Disease Relationship' (HP:0000006): an insufficiency, never a refutation",
+      "MONDO:9000004": "GenCC Strong; its ClinGen row is what the outage withholds"
+    },
+    "curated_subtype": "MONDO:0030534 is a real entry of the bundled subtype map (curated gene TCF12); the replay pairs it with the synthetic gene.",
+    "variants": [
+      "10-87900000-C-T (P0 replay synthetic variant, reused by reference)",
+      "1-55039910-A-G (P0 replay public locus, reused by reference)"
+    ],
+    "note": "No synthetic identity is a real gene, disease, record, patient or diagnosis."
+  },
+  "declared_doubles": {
+    "inspected_snapshots": "The server process re-pins gnomad_regional_missense_constraint.INSPECTED_SNAPSHOTS to the MD5, size and generation of the two synthetic tables -- the same double tests/unit/test_gnomad_regional_missense_constraint.py uses. The real tables are not shipped; without the re-pin a synthetic table is reported as differing from the inspected snapshot and its OE is withheld.",
+    "pinned_mane": "The server process re-pins gnomad_regional_missense_constraint.PINNED_MANE to the SHA-256 and size of the two synthetic MANE v0.95 gzip objects. Their bytes are generated deterministically from the existing unit-test constants; the real release objects are not shipped. The source still verifies, decompresses, parses, maps and caches them through its production path.",
+    "clingen_outage": "The ClinGen gene-validity route answers a valid HTTP 200 once, then HTTP 503, then a blank HTTP 200: the first gene read succeeds and is cached for the hour, the next gene meets the outage, and its retry meets the empty successful response.",
+    "mcr_cache_dir": "TOOLUNIVERSE_MCR_CACHE_DIR is pointed into the replay's state directory so the copy the tool keeps of a verified table never lands under a home directory."
+  },
+  "reused_fixtures_bound_elsewhere": {
+    "tests/integration/fixtures/acmg_p0_replay/gnomad/variant_SYNTHETIC.json": "tests/integration/fixtures/acmg_p0_replay/manifest.json",
+    "tests/integration/fixtures/acmg_p0_replay/gnomad/graphql_not_found.json": "tests/integration/fixtures/acmg_p0_replay/manifest.json"
+  },
+  "files": {
+    "tests/integration/fixtures/acmg_evidence_replay/gnomad/gnomad_v4.1.1_non_outlier_mcrs.tsv": {
+      "kind": "fixture",
+      "label": "SYNTHETIC",
+      "sha256": "2adfaa1984ae612b64e3ecb861e2e3651650fd3cf5085d175ecece1311816034",
+      "size": 896,
+      "what": "Synthetic rows in the layout of the published non-outlier MCR table: eleven columns, every statistic a five-significant-digit string, an unversioned ENST transcript and no gene column. The rows are the ones tests/unit/test_gnomad_regional_missense_constraint.py uses for invented transcripts.",
+      "url": "https://storage.googleapis.com/gcp-public-data--gnomad/papers/2026-rmc/gnomad_v4.1.1_non_outlier_mcrs.tsv",
+      "served_as": "HTTP 200 with the validators Cloud Storage sends for a stored object, then HTTP 304 to a request carrying the same ETag.",
+      "generation": "9900000000000001"
+    },
+    "tests/integration/fixtures/acmg_evidence_replay/gnomad/gnomad_v4.1.1_all_mcrs.tsv": {
+      "kind": "fixture",
+      "label": "SYNTHETIC",
+      "sha256": "3d12c2d63c69dedf57c9a3cac028007e641ed341f27dff0994ae0a94e67f61ca",
+      "size": 1082,
+      "what": "The all-regions table of the same release: the non-outlier rows plus one transcript with an outlier region. It is read only for a transcript the non-outlier table does not hold.",
+      "url": "https://storage.googleapis.com/gcp-public-data--gnomad/papers/2026-rmc/gnomad_v4.1.1_all_mcrs.tsv",
+      "served_as": "HTTP 200 with the validators Cloud Storage sends for a stored object, then HTTP 304 to a request carrying the same ETag.",
+      "generation": "9900000000000002"
+    },
+    "tests/integration/fixtures/acmg_evidence_replay/gnomad/gene_TESTGENE_GRCh38.json": {
+      "kind": "fixture",
+      "label": "SYNTHETIC",
+      "sha256": "4c9059fce848d518cbeaf48bbfbcc66ad2ae33aa969abdded4e3ab72fea10154",
+      "size": 2128,
+      "what": "The provider's GRCh38 gene document for an invented symbol, restricted to the fields the source tool's query selects. Coding exons carry the published feature_type CDS; the v2 regional field is null on this assembly.",
+      "url": "https://gnomad.broadinstitute.org/api",
+      "served_as": "HTTP 200 to the GraphQL query whose variables are geneSymbol=TESTGENE and referenceGenome=GRCh38."
+    },
+    "tests/integration/fixtures/acmg_evidence_replay/gnomad/gene_TESTGENE_GRCh37.json": {
+      "kind": "fixture",
+      "label": "SYNTHETIC",
+      "sha256": "c14b6a75e8eb44c7ed4bfa74aa15d3e361747d20797fd3dc55654557ed28037e",
+      "size": 2996,
+      "what": "The GRCh37 gene document of the same invented gene, carrying the gene-level v2 regional record: an unprefixed chromosome label, full-precision floats and no transcript of its own.",
+      "url": "https://gnomad.broadinstitute.org/api",
+      "served_as": "HTTP 200 to the GraphQL query whose variables are geneSymbol=TESTGENE and referenceGenome=GRCh37."
+    },
+    "tests/integration/fixtures/acmg_evidence_replay/mane/MANE.GRCh38.v0.95.summary.txt.gz": {
+      "kind": "fixture",
+      "label": "SYNTHETIC",
+      "sha256": "a8a2f587ab7a38d847c6e1be9416061e50a20269ef3070ba98a171b41f4bf7b1",
+      "size": 260,
+      "what": "Gzip MANE v0.95-layout summary with a MANE Select row for the invented TESTGENE transcript and a MANE Plus Clinical control, generated deterministically from the existing unit-test constants.",
+      "url": "https://ftp.ncbi.nlm.nih.gov/refseq/MANE/MANE_human/release_0.95/MANE.GRCh38.v0.95.summary.txt.gz",
+      "served_as": "HTTP 200 application/x-gzip; the module's release pin is rebound to this fixture's SHA-256 and size."
+    },
+    "tests/integration/fixtures/acmg_evidence_replay/mane/MANE.GRCh38.v0.95.select_ensembl_genomic.gtf.gz": {
+      "kind": "fixture",
+      "label": "SYNTHETIC",
+      "sha256": "145e9666eb36445c8dc654998ee538b3463d0e8669ab568b218d4a07cb9e95b3",
+      "size": 432,
+      "what": "Gzip same-release GTF with the invented gene, versioned transcript and coding exons used by the MCR mapping, generated deterministically from the existing unit-test constants.",
+      "url": "https://ftp.ncbi.nlm.nih.gov/refseq/MANE/MANE_human/release_0.95/MANE.GRCh38.v0.95.select_ensembl_genomic.gtf.gz",
+      "served_as": "HTTP 200 application/x-gzip; the module's release pin is rebound to this fixture's SHA-256 and size."
+    },
+    "tests/integration/fixtures/acmg_evidence_replay/gencc/submissions-export-synthetic.tsv": {
+      "kind": "fixture",
+      "label": "SYNTHETIC",
+      "sha256": "f930dc0871307541f69597f51ab8d5d80ae2e926601e58c587c9f602e8f40c56",
+      "size": 2096,
+      "what": "Five synthetic GenCC submissions in the export's own columns: an established, an explicitly Refuted and a 'No Known Disease Relationship' record for the invented gene, the established disease under another invented gene, and one record for a second invented gene. All state HP:0000006.",
+      "url": "https://search.thegencc.org/download/action/submissions-export-tsv",
+      "served_as": "HTTP 200 with an ETag and a Last-Modified date."
+    },
+    "tests/integration/fixtures/acmg_evidence_replay/clingen/gene-validity-synthetic.csv": {
+      "kind": "fixture",
+      "label": "SYNTHETIC",
+      "sha256": "a8b64164cac2702ecdf3f121d14ae34a0de7255fac1953993bbb8006aab33aa2",
+      "size": 951,
+      "what": "Three synthetic ClinGen gene-disease validity curations in the file's own layout (metadata lines, a quoted header and the +++++++ separator): Definitive, Refuted and -- for the second invented gene -- Definitive.",
+      "url": "https://search.clinicalgenome.org/kb/gene-validity/download",
+      "served_as": "Valid HTTP 200 once, then HTTP 503, then a blank HTTP 200; later calls repeat the blank response."
+    }
+  }
+}

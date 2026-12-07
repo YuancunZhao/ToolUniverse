@@ -1,0 +1,8 @@
+"CLINGEN GENE DISEASE VALIDITY CURATIONS"
+"FILE CREATED: 2026-12-07"
+"https://search.clinicalgenome.org/kb/gene-validity/download"
+"GENE SYMBOL","GENE ID (HGNC)","DISEASE LABEL","DISEASE ID (MONDO)","MOI","SOP","CLASSIFICATION","ONLINE REPORT","CLASSIFICATION DATE","GCEP"
++++++++
+"TESTGENE","HGNC:0","synthetic disease MONDO:9000001","MONDO:9000001","AD","SOP8","Definitive","https://search.clinicalgenome.org/kb/gene-validity/testgene","2021-01-28T17:00:00.000Z","Synthetic Gene Curation Expert Panel"
+"TESTGENE","HGNC:0","synthetic disease MONDO:9000002","MONDO:9000002","AD","SOP8","Refuted","https://search.clinicalgenome.org/kb/gene-validity/testgene","2021-01-28T17:00:00.000Z","Synthetic Gene Curation Expert Panel"
+"SECONDGENE","HGNC:0","synthetic disease MONDO:9000004","MONDO:9000004","AD","SOP8","Definitive","https://search.clinicalgenome.org/kb/gene-validity/secondgene","2021-01-28T17:00:00.000Z","Synthetic Gene Curation Expert Panel"

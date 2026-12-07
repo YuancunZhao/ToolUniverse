@@ -186,7 +186,12 @@ is not a zero either: it means the id was not found in that dataset, which is
 what PM2 needs only once the exact dataset, release, assembly and callset are
 confirmed. Check `dataset`, `dataset_release`, `reference_genome` and
 `callset` on every retained observation; a dataset other than the rule names
-is a mismatch, not a substitute.
+is a mismatch, not a substitute. `gnomad_get_variant` also repeats the actual
+request in its top-level `query` on successes and errors: preserve
+`query.variant_id`, `query.dataset`, `query.reference_genome` and
+`query.dataset_release`. A checked `not_found` is a miss only for that exact
+variant, dataset, release and assembly; a null release never broadens it into
+absence from every release.
 
 `gnomad_get_site_allele_number` answers a different question: whether the
 locus was callable. Its per-callset `status` is site interpretability —
@@ -223,27 +228,28 @@ criterion, and a somatic or oncogenicity row is routed to the somatic
 workflow, not averaged into this one.
 
 For a missense variant with a published missense constraint region (MCR)
-record, verify the versioned MANE transcript, genomic position, and released
-region with the original data. Supply the original missense
-observed/expected (OE) field, source release, and region identity to
-`ACMG_assess_regional_missense_constraint`. Where the release uses a
-stable, unversioned transcript ID, verify the MANE mapping first. For a
-release without a region ID, use its transcript ID and original genomic
-interval to identify that row. Provide the CSpec context from step 2, the
-disease mechanism, and the source for any significant local depletion.
-For a legacy PM1 assessment, also provide an independently sourced
-hotspot or critical-domain fact and the strength it supports.
+record, call `gnomad_get_regional_missense_constraint` with
+an explicit release, assembly, gene, versioned transcript and one-based
+genomic position. Only an eligible `matched` receipt supplies evidence. Pass
+`data.oe` and `data.oe_source` unchanged to
+`ACMG_assess_regional_missense_constraint`, with `data.query.chrom`,
+`data.query.position` and `data.query.reference_genome` in `variant_position`.
+Provide the CSpec context from step 2, the disease mechanism, and the source
+for any significant local depletion. For a legacy PM1 assessment, also provide
+an independently sourced hotspot or critical-domain fact and its strength.
 
+For 4.1.1/GRCh38, eligibility rests on `mapping.historical`: the pinned MANE
+Select v0.95 summary and same-release CDS GTF, including the versioned
+transcript and coding position. `mapping.current_model` is optional rolling
+corroboration only; agreement, disagreement or unavailability never changes
+that eligibility. For 2.1.1/GRCh37, use the provider's gene-level regional
+record and its canonical GRCh37 transcript.
 The OE record is bound to one release and one assembly: the default `2026_v3`
 calibration reads gnomAD v4.1.1 on GRCh38, and the legacy `2024_pm1`
-calibration reads gnomAD v2.1.1 on GRCh37. Pass the release and assembly the
-published record itself states. A record from another release or assembly
-returns `needs_review` with `source_release_mismatch`; it is never switched to
-the other calibration, lifted over or replaced by a row from another release.
-Where a release uses a stable, unversioned transcript ID, the mapping to the
-versioned MANE transcript is verified from a pinned source before the assessor
-is called: never strip a transcript version or substitute a transcript to make
-a row fit.
+calibration reads gnomAD v2.1.1 on GRCh37.
+A record from another release or assembly returns `needs_review` with
+`source_release_mismatch`; never strip a transcript version or substitute a
+transcript to make a row fit, lift over, or apply the v3 policy to v2.1.1.
 
 The default calibration is `2026_v3`, the Wang/Chao 2026 v3 preprint
 research calibration. Use `2024_pm1` only when explicitly requested,

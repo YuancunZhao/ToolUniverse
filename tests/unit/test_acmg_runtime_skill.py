@@ -186,6 +186,24 @@ def test_published_copies_match_canonical_runtime_skills():
                 assert actual == expected, target
 
 
+def test_source_handoffs_keep_final_mapping_and_query_provenance():
+    text = (SPECIALIST / "SKILL.md").read_text()
+    for marker in (
+        "`gnomad_get_regional_missense_constraint`",
+        "`data.oe` and `data.oe_source`",
+        "`data.query.chrom`",
+        "`data.query.position`",
+        "`data.query.reference_genome`",
+        "`mapping.historical`",
+        "`mapping.current_model`",
+        "`query.variant_id`",
+        "`query.dataset`",
+        "`query.reference_genome`",
+        "`query.dataset_release`",
+    ):
+        assert marker in text
+
+
 def test_regional_assessor_sits_between_the_resolver_and_the_calculator():
     """The regional OE guidance is wired into the CSpec-aware pipeline order."""
     text = (SPECIALIST / "SKILL.md").read_text()

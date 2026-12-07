@@ -1,0 +1,85 @@
+{
+  "data": {
+    "gene": {
+      "reference_genome": "GRCh38",
+      "gene_id": "ENSG00000123456",
+      "gene_version": "4",
+      "symbol": "TESTGENE",
+      "chrom": "3",
+      "start": 52451100,
+      "stop": 52454041,
+      "strand": "-",
+      "canonical_transcript_id": "ENST00000123456",
+      "transcripts": [
+        {
+          "reference_genome": "GRCh38",
+          "transcript_id": "ENST00000123456",
+          "transcript_version": "2",
+          "chrom": "3",
+          "start": 52451100,
+          "stop": 52454041,
+          "strand": "-",
+          "exons": [
+            {
+              "feature_type": "UTR",
+              "start": 52451100,
+              "stop": 52451277
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52451278,
+              "stop": 52451300
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52451407,
+              "stop": 52451543
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52451760,
+              "stop": 52451874
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52452122,
+              "stop": 52452268
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52452499,
+              "stop": 52452529
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52453808,
+              "stop": 52454015
+            },
+            {
+              "feature_type": "UTR",
+              "start": 52454016,
+              "stop": 52454041
+            }
+          ]
+        },
+        {
+          "reference_genome": "GRCh38",
+          "transcript_id": "ENST00000987654",
+          "transcript_version": "1",
+          "chrom": "3",
+          "start": 52452000,
+          "stop": 52453000,
+          "strand": "-",
+          "exons": [
+            {
+              "feature_type": "exon",
+              "start": 52452000,
+              "stop": 52453000
+            }
+          ]
+        }
+      ],
+      "gnomad_v2_regional_missense_constraint": null
+    }
+  }
+}

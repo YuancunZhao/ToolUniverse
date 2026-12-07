@@ -1,0 +1,114 @@
+{
+  "data": {
+    "gene": {
+      "reference_genome": "GRCh37",
+      "gene_id": "ENSG00000123456",
+      "gene_version": "3",
+      "symbol": "TESTGENE",
+      "chrom": "3",
+      "start": 52485118,
+      "stop": 52488086,
+      "strand": "-",
+      "canonical_transcript_id": "ENST00000123456",
+      "transcripts": [
+        {
+          "reference_genome": "GRCh37",
+          "transcript_id": "ENST00000123456",
+          "transcript_version": "2",
+          "chrom": "3",
+          "start": 52485118,
+          "stop": 52488086,
+          "strand": "-",
+          "exons": [
+            {
+              "feature_type": "UTR",
+              "start": 52485118,
+              "stop": 52485293
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52485294,
+              "stop": 52485322
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52485407,
+              "stop": 52485543
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52485760,
+              "stop": 52485874
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52486122,
+              "stop": 52486268
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52486499,
+              "stop": 52486529
+            },
+            {
+              "feature_type": "CDS",
+              "start": 52488008,
+              "stop": 52488031
+            },
+            {
+              "feature_type": "UTR",
+              "start": 52488032,
+              "stop": 52488086
+            }
+          ]
+        },
+        {
+          "reference_genome": "GRCh37",
+          "transcript_id": "ENST00000461086",
+          "transcript_version": "1",
+          "chrom": "3",
+          "start": 52485455,
+          "stop": 52486007,
+          "strand": "-",
+          "exons": [
+            {
+              "feature_type": "CDS",
+              "start": 52485455,
+              "stop": 52486007
+            }
+          ]
+        }
+      ],
+      "gnomad_v2_regional_missense_constraint": {
+        "has_no_rmc_evidence": false,
+        "passed_qc": true,
+        "regions": [
+          {
+            "chrom": "3",
+            "start": 52485294,
+            "stop": 52486122,
+            "aa_start": "Glu161",
+            "aa_stop": "Gly68",
+            "obs_mis": 41,
+            "exp_mis": 55.12041181701235,
+            "obs_exp": 0.7438201134398712,
+            "chisq_diff_null": 3.7204118291002346,
+            "p_value": 0.053761128447109875
+          },
+          {
+            "chrom": "3",
+            "start": 52486123,
+            "stop": 52488031,
+            "aa_start": "Asp67",
+            "aa_stop": "Met1",
+            "obs_mis": 2,
+            "exp_mis": 36.42549256655613,
+            "obs_exp": 0.05490660136841332,
+            "chisq_diff_null": 32.53530576929296,
+            "p_value": 1.1704675872784807e-08
+          }
+        ]
+      }
+    }
+  }
+}

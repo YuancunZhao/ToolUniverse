@@ -546,6 +546,29 @@ def _default_clingen_gene_validity(gene: str) -> dict[str, Any]:
             else "lookup failed"
         )
         raise ProviderUnavailable("clingen_gene_validity", str(detail))
+    curated_genes = response.get("curated_genes_in_file")
+    if (
+        isinstance(curated_genes, bool)
+        or not isinstance(curated_genes, int)
+        or curated_genes <= 0
+    ):
+        raise ProviderUnavailable(
+            "clingen_gene_validity",
+            "the validity file has no positive curated-gene total; the read is not usable",
+        )
+    expected_fields = {
+        "GENE SYMBOL",
+        "DISEASE ID (MONDO)",
+        "MOI",
+        "CLASSIFICATION",
+    }
+    if any(
+        not isinstance(row, dict) or not expected_fields <= set(row)
+        for row in response["data"]
+    ):
+        raise ProviderUnavailable(
+            "clingen_gene_validity", "the validity rows lack expected fields"
+        )
     result = {
         "rows": response["data"],
         "provenance": {
@@ -687,6 +710,17 @@ def _public_record(
         "stance": record["stance"],
         "citation": record["citation"],
     }
+
+
+def _prioritize_exact_records(
+    exact: list[dict[str, Any]], *groups: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Keep every decisive stance represented before filling the bounded receipt."""
+    prioritized = [record for group in groups for record in group[:1]]
+    prioritized.extend(record for group in groups for record in group[1:])
+    selected = {id(record) for record in prioritized}
+    prioritized.extend(record for record in exact if id(record) not in selected)
+    return prioritized
 
 
 def _short(record: dict[str, Any]) -> str:
@@ -897,6 +931,12 @@ def _decide(
                     )
                 ],
             )
+            receipt["exact_scene_records"] = [
+                _public_record(record, inheritance)
+                for record in _prioritize_exact_records(exact, refuting, support)[
+                    :_EXACT_RECORD_LIMIT
+                ]
+            ]
             if support:
                 receipt["notes"].append(
                     f"{len(support)} exact-scene record(s) support the scene and "
@@ -922,7 +962,8 @@ def _decide(
                 receipt["notes"].append(
                     f"{len(support)} validity record(s) for the requested scene support "
                     "it and disagree with the curated map. The conflict stands for "
-                    "review; both sides are listed in exact_scene_records."
+                    "review; supporting records are in exact_scene_records and the "
+                    "mapping and its citations are in curated_subtype."
                 )
             return receipt
 
@@ -1111,6 +1152,13 @@ def _decide(
                 )
             )
     receipt["reasons"] = reasons + _unavailable_reasons(sources, unavailable)
+    if contested or no_relationship:
+        receipt["exact_scene_records"] = [
+            _public_record(record, inheritance)
+            for record in _prioritize_exact_records(
+                exact, contested, no_relationship, support
+            )[:_EXACT_RECORD_LIMIT]
+        ]
     if receipt["status"] == "consistent":
         receipt["message"] = (
             f"{len(support)} curated validity record(s) support the exact scene "
