@@ -87,8 +87,8 @@ summary you should reason on:
 | `alternate_observed` | AN > 0 and AC > 0 | the allele is present |
 | `zero_denominator` | an explicit `AN=0` row (region flags explain why) | no calls at the site |
 | `no_row` | the locus is absent from the file: per the release note zero samples had any genotype call there | no calls at the site |
-| `unavailable` | no source configured, the chromosome label is not in the source, the file is missing | nothing |
-| `mismatch` | release, dataset, assembly, provider, source URL or variant/locus identity differ | nothing; never substituted |
+| `unavailable` | the deployment cannot answer. `reason` says which: `source_not_configured` (the setting is empty), `manifest_missing` (a configured path has no `manifest.json`, or does not exist), `callset_not_prepared` (the manifest has no entry for this callset), `source_file_missing` (the manifest names a file that is not there), `chrom_label_not_in_source`. AN is `null` | nothing |
+| `mismatch` | release, dataset, assembly, provider or source URL differ; or the request contradicts itself (`variant_locus_mismatch`, `variant_response_mismatch`, `variant_assembly_mismatch`) | nothing; never substituted |
 | `transport_error` | the variant lookup hit a rate limit or network failure; the local AN is still reported | nothing about the allele |
 | `source_error` | the configured source failed an integrity check | nothing |
 
@@ -111,6 +111,104 @@ Two limits are written into the result rather than left to the reader:
 **None of these statuses is PM2 evidence by itself.** `pm2_note` says so on
 every response. Apply the applicable rule (Released CSpec or ACMG/AMP) to the
 verified observation.
+
+## When the deployment cannot answer
+
+`source_not_configured` used to be the reason both when the setting had never
+been made and when it pointed at a directory holding no manifest, and nothing
+on the response said what a ready source had to be. The reasons are kept apart
+now because they are fixed differently: one by setting a variable, one by
+preparing — or correcting the path of — a directory, one by preparing the
+missing callset, one by re-running the preparation over a file that changed.
+
+| state of the deployment | per-callset `status` | `reason` | `data.diagnostics` | receipt |
+|---|---|---|---|---|
+| the setting is empty | `unavailable` | `source_not_configured` | a block | none |
+| a path is configured and has no `manifest.json` (or does not exist) | `unavailable` | `manifest_missing` | a block | none |
+| the directory is prepared, but not for this callset | `unavailable` | `callset_not_prepared` or `source_file_missing` | a block | none |
+| the source is present but failed a check (integrity, provenance, identity) | `source_error` or `mismatch` | the check that failed | a block | none |
+| a **validated** source has no row for the locus | `no_row` | — | `null` | yes — an authoritative absence |
+
+`no_row` is not another kind of failure. It is a row outcome read from a
+validated source and stored as a receipt; it never produces a diagnostics
+block. Conversely an `unavailable` never produces a receipt, so a deployment
+that cannot answer cannot leave a stored observation behind.
+
+`data.diagnostics` is `null` whenever every requested callset answered from a
+validated source. Otherwise it says why, and what the deployment needs:
+
+```json
+"diagnostics": {
+  "ready": false,
+  "setting": "TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR",
+  "configured_path": null,
+  "directory_exists": false,
+  "expected": { "…": "what a ready source for THIS request must be: provider, release, dataset, assembly, and per callset the official file, source URL and size" },
+  "callsets": {
+    "exome":  { "status": "unavailable", "reason": "source_not_configured" },
+    "genome": { "status": "unavailable", "reason": "source_not_configured" }
+  },
+  "actions": [ "Set TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR to a directory prepared with scripts/gnomad_prepare_all_sites_index.py for each callset (see docs/gnomad_all_sites_allele_number.md), then restart the server. …" ],
+  "variant_locus_an_note": "…"
+}
+```
+
+`actions` holds one line per distinct reason, naming the callsets it applies
+to. `configured_path` and `directory_exists` separate "the variable points at
+the wrong place" from "it was never set". The block carries no allele number
+and is not a receipt. Nothing in it downloads or writes anything: the tool
+reads only, at call time.
+
+A mismatch about the request itself — a `variant_id` that disagrees with the
+`chrom`/`pos` given beside it, or a gnomAD answer about another variant or
+another assembly — is `mismatch` with its reason (`variant_locus_mismatch`,
+`variant_response_mismatch`, `variant_assembly_mismatch`) and **no**
+diagnostics block: there is nothing to redeploy.
+
+## Check the deployment before the first lookup
+
+```bash
+python -c "import json; from tooluniverse.gnomad_allele_number import \
+check_all_sites_source; print(json.dumps(check_all_sites_source(), indent=2))"
+```
+
+Reads, never writes. It validates the manifest and then **each callset on its
+own** — identity, provenance, size, BGZF magic, head and tail digests, index —
+so a deployment can see that exomes are ready while genomes are not. Pass
+`directory=` to check a directory other than the configured one, and
+`callsets=("exome",)` to check one.
+
+`ready: true` means a lookup will be answered from the files. It carries no
+allele number and is not a receipt. Each callset is validated again when a
+lookup first uses it, so one damaged file does not silence the other callset.
+
+## A sibling ALT's AN is corroboration, not a receipt
+
+When a `variant_id` is requested, each callset entry has an `alternate` block
+(`status`, `ac`, `an`) for **that** allele, as gnomAD's variant records report
+it. Its `an` comes from gnomAD's variant API, which reports an AN on *variant
+records* only.
+
+- `alternate.an` is reported beside the all-sites AN and never in its place.
+  The callset's `status` comes from the all-sites file.
+- The `an` on **another** ALT's record at the same locus — a sibling allele,
+  fetched separately, for example with `gnomad_get_variant` — only
+  corroborates that the locus had called genotypes in that callset. It is
+  never the target allele's AC, it says nothing about whether the target
+  allele is absent, and no receipt is stored for it.
+
+Illustration, public gnomAD API, 2026-12-07, `gnomad_r4`: `2-128318254-G-A`
+answers with exome `AN=1423460, AC=0` and `genome: null`. For an allele at the
+same locus that gnomAD does not have a record of, that AN says "1,423,460 exome
+alleles were called at chr2:128318254" and nothing more. It is not the other
+allele's AC, and it is not a stand-in for the all-sites receipt, which is the
+only statement about the locus that this tool stores.
+
+The same rule is repeated on every diagnostics block
+(`variant_locus_an_note`).
+
+To bind the allele first, and to see which assembly a lookup was made in, use
+[`gnomad_get_variant`](gnomad_get_variant_request_provenance.md).
 
 ## Receipts
 
