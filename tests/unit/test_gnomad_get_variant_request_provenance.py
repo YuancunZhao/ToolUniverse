@@ -583,7 +583,7 @@ class TestCallerErrorsAreNamed:
     @pytest.mark.parametrize("dataset", ["gnomad_r9_future", "GNOMAD_R4"])
     def test_invalid_dataset_is_a_caller_error_not_an_outage(self, dataset):
         body = DATASET_500_BODY.replace("gnomad_r9_future", dataset)
-        result, calls = _run(
+        result, _ = _run(
             {"variant_id": "13-20189546-AC-A", "dataset": dataset},
             lambda _v, _n: _Response(None, 500, body),
         )
