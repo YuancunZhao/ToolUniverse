@@ -17,12 +17,14 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import requests
 
 from helpers.gnomad_all_sites_fixture import (
     EXOME_FILE,
+    GENOME_FILE,
     build_fixture_directory,
     fixture_digests,
     fixture_lines,
@@ -37,12 +39,14 @@ from tooluniverse.frequency_evidence import (
 from tooluniverse.gnomad_allele_number import (
     ALL_SITES_ENV,
     AlleleNumberSourceError,
+    check_all_sites_source,
     gnomADGetSiteAlleleNumber,
     iter_bgzf_blocks,
     load_all_sites_source,
     normalize_chrom,
     parse_variant_id,
     prepare_all_sites_index,
+    source_failures,
 )
 from tooluniverse.gnomad_tool import gnomADGetVariantPopulations
 
@@ -321,25 +325,66 @@ def test_chrom_label_missing_from_the_source_is_unavailable_not_no_row(configure
 # --- unavailable / mismatch / source errors ----------------------------------
 
 
-def test_unconfigured_source_is_unavailable_not_no_row(monkeypatch, tmp_path):
+def test_no_configured_source_is_unavailable_and_stores_no_receipt(monkeypatch):
+    """The setting is absent or blank: there is nothing to read and nothing stored."""
     monkeypatch.delenv(ALL_SITES_ENV, raising=False)
     result = _tool([_Response(_variant_payload())]).run(
         {"variant_id": "1-55039909-T-G"}
     )
     entries = _by_callset(result)
 
-    for entry in entries.values():
+    for entry in entries.values():  # both callsets
         assert entry["status"] == "unavailable"
         assert entry["reason"] == "source_not_configured"
         assert entry["an"] is None
+        assert entry["observation_id"] is None
     assert result["data"]["observations"] == []
+    assert result["data"]["source"] is None
     assert result["data"]["variant_lookup"]["callsets"]["exome"] == {
         "ac": None,
         "an": None,
     }
-    monkeypatch.setenv(ALL_SITES_ENV, str(tmp_path / "missing"))
+    # A blank value is the same state as an unset one.
+    for blank in ("", "   "):
+        monkeypatch.setenv(ALL_SITES_ENV, blank)
+        entries = _by_callset(_tool().run({"chrom": "1", "pos": 55039909}))
+        assert {entry["reason"] for entry in entries.values()} == {
+            "source_not_configured"
+        }
+
+
+def test_a_configured_path_with_no_manifest_is_a_different_reason(
+    monkeypatch, tmp_path
+):
+    """A path IS configured and holds no source.
+
+    Both states are `unavailable`, but they are fixed differently, and an
+    operator told "not configured" here re-exports a variable that is set.
+    """
+    missing = tmp_path / "missing"
+    monkeypatch.setenv(ALL_SITES_ENV, str(missing))
     entries = _by_callset(_tool().run({"chrom": "1", "pos": 55039909}))
-    assert entries["exome"]["reason"] == "source_not_configured"
+
+    for entry in entries.values():
+        assert entry["status"] == "unavailable"  # the same status ...
+        assert entry["reason"] == "manifest_missing"  # ... a different reason
+        assert entry["an"] is None
+        assert entry["observation_id"] is None
+    assert "does not exist" in entries["exome"]["detail"]
+
+    # An existing directory with no manifest is the same reason, stated exactly.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv(ALL_SITES_ENV, str(empty))
+    result = _tool().run({"chrom": "1", "pos": 55039909})
+    entries = _by_callset(result)
+    assert {entry["reason"] for entry in entries.values()} == {"manifest_missing"}
+    assert "manifest.json not found" in entries["genome"]["detail"]
+    assert result["data"]["observations"] == []
+
+    # Diagnosing it neither downloads nor creates anything at the path.
+    assert not missing.exists()
+    assert [path.name for path in empty.iterdir()] == []
 
 
 def test_release_dataset_and_assembly_mismatch(configured):
@@ -495,6 +540,389 @@ def test_source_errors_never_become_receipts(configured):
         assert [o["callset"] for o in result["data"]["observations"]] == ["genome"]
     finally:
         data_path.write_bytes(original)
+
+
+# --- deployment diagnostics --------------------------------------------------
+
+
+def _diagnostics(result):
+    return result["data"]["diagnostics"]
+
+
+def _copy_of(source_dir, tmp_path):
+    """An isolated copy of the prepared fixture, safe to damage."""
+    copy = tmp_path / "source"
+    shutil.copytree(source_dir, copy)
+    return copy
+
+
+class TestTheThreeDeploymentStatesStayThree:
+    """`unavailable`, an integrity failure and an authoritative `no_row` are
+    different outcomes. A receipt is stored for exactly one of them."""
+
+    def test_nothing_configured(self, monkeypatch):
+        monkeypatch.delenv(ALL_SITES_ENV, raising=False)
+        entries = _by_callset(_tool().run({"chrom": "1", "pos": 55039909}))
+
+        for entry in entries.values():
+            assert (entry["status"], entry["reason"]) == (
+                "unavailable",
+                "source_not_configured",
+            )
+            assert entry["observation_id"] is None
+
+    def test_configured_path_without_a_manifest(self, monkeypatch, tmp_path):
+        monkeypatch.setenv(ALL_SITES_ENV, str(tmp_path / "nowhere"))
+        entries = _by_callset(_tool().run({"chrom": "1", "pos": 55039909}))
+
+        for entry in entries.values():
+            assert (entry["status"], entry["reason"]) == (
+                "unavailable",
+                "manifest_missing",
+            )
+            assert entry["observation_id"] is None
+
+    def test_integrity_failure(self, configured):
+        data_path = configured / EXOME_FILE
+        original = data_path.read_bytes()
+        data_path.write_bytes(original + b"\x00")
+        try:
+            result = _tool().run({"chrom": "1", "pos": 55039909})
+        finally:
+            data_path.write_bytes(original)
+        entries = _by_callset(result)
+
+        assert (entries["exome"]["status"], entries["exome"]["reason"]) == (
+            "source_error",
+            "data_size_mismatch",
+        )
+        assert entries["exome"]["observation_id"] is None
+        # The other callset is not silenced by it, and does get its receipt.
+        assert entries["genome"]["status"] == "verified_positive_an"
+        assert entries["genome"]["observation_id"] is not None
+
+    def test_authoritative_absent_row(self, configured):
+        entries = _by_callset(_tool().run({"chrom": "1", "pos": 12345}))
+
+        for entry in entries.values():
+            assert (entry["status"], entry["an_status"]) == ("no_row", "no_row")
+            assert "reason" not in entry
+            # An authoritative absence IS stored; the three above never are.
+            assert entry["observation_id"] is not None
+
+
+class TestDiagnosticsExplainTheDeployment:
+    def test_nothing_configured_names_the_setting_and_the_step(self, monkeypatch):
+        monkeypatch.delenv(ALL_SITES_ENV, raising=False)
+        diagnostics = _diagnostics(_tool().run({"chrom": "1", "pos": 55039909}))
+
+        assert diagnostics["ready"] is False
+        assert diagnostics["setting"] == ALL_SITES_ENV
+        assert diagnostics["configured_path"] is None
+        assert diagnostics["directory_exists"] is False
+        assert diagnostics["callsets"] == {
+            "exome": {"status": "unavailable", "reason": "source_not_configured"},
+            "genome": {"status": "unavailable", "reason": "source_not_configured"},
+        }
+        assert diagnostics["expected"]["release"] == "4.1"
+        assert diagnostics["expected"]["dataset"] == "gnomad_r4"
+        assert diagnostics["expected"]["reference_genome"] == "GRCh38"
+        assert diagnostics["expected"]["manifest"] == "manifest.json"
+        assert diagnostics["expected"]["callsets"]["exome"]["source_url"] == EXOME_URL
+        assert diagnostics["expected"]["callsets"]["genome"]["source_url"] == GENOME_URL
+        (action,) = diagnostics["actions"]
+        assert ALL_SITES_ENV in action
+        assert "gnomad_prepare_all_sites_index.py" in action
+        assert "downloads nothing" in action
+
+    def test_a_missing_manifest_reports_the_path_and_whether_it_exists(
+        self, monkeypatch, tmp_path
+    ):
+        missing = tmp_path / "nowhere"
+        monkeypatch.setenv(ALL_SITES_ENV, str(missing))
+        diagnostics = _diagnostics(_tool().run({"chrom": "1", "pos": 55039909}))
+
+        assert diagnostics["configured_path"] == str(missing)
+        assert diagnostics["directory_exists"] is False
+        assert set(diagnostics["callsets"]) == {"exome", "genome"}
+        (action,) = diagnostics["actions"]
+        assert "manifest.json" in action
+        assert "--out-dir" in action
+        # "Not configured" would be the wrong instruction: the variable IS set.
+        assert "Set TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR" not in action
+
+    def test_an_existing_directory_is_reported_as_existing(self, monkeypatch, tmp_path):
+        monkeypatch.setenv(ALL_SITES_ENV, str(tmp_path))
+        diagnostics = _diagnostics(_tool().run({"chrom": "1", "pos": 55039909}))
+
+        assert diagnostics["directory_exists"] is True
+        assert diagnostics["callsets"]["genome"]["reason"] == "manifest_missing"
+
+    def test_an_integrity_failure_is_diagnosed_by_its_own_reason(
+        self, source_dir, monkeypatch, tmp_path
+    ):
+        copy = _copy_of(source_dir, tmp_path)
+        monkeypatch.setenv(ALL_SITES_ENV, str(copy))
+        data_path = copy / EXOME_FILE
+        data_path.write_bytes(data_path.read_bytes() + b"\x00")
+
+        diagnostics = _diagnostics(_tool().run({"chrom": "1", "pos": 55039909}))
+
+        assert diagnostics["ready"] is False
+        assert diagnostics["configured_path"] == str(copy)
+        assert diagnostics["directory_exists"] is True
+        assert diagnostics["callsets"] == {
+            "exome": {"status": "source_error", "reason": "data_size_mismatch"}
+        }
+        (action,) = diagnostics["actions"]
+        assert "gnomad_prepare_all_sites_index.py" in action
+        assert "exome" in action
+        # It is not told apart from `unavailable` just by this block.
+        assert diagnostics["callsets"]["exome"]["status"] != "unavailable"
+
+    def test_only_the_callset_that_failed_is_diagnosed(
+        self, source_dir, monkeypatch, tmp_path
+    ):
+        copy = _copy_of(source_dir, tmp_path)
+        monkeypatch.setenv(ALL_SITES_ENV, str(copy))
+        manifest_path = copy / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        del manifest["callsets"]["genome"]
+        manifest_path.write_text(json.dumps(manifest))
+
+        result = _tool().run({"chrom": "1", "pos": 55039909})
+        entries = _by_callset(result)
+
+        assert entries["exome"]["observation_id"] is not None
+        assert entries["genome"]["reason"] == "callset_not_prepared"
+        assert set(_diagnostics(result)["callsets"]) == {"genome"}
+        (action,) = _diagnostics(result)["actions"]
+        assert "--callset" in action
+
+    def test_an_identity_mismatch_names_what_was_expected(self, configured):
+        diagnostics = _diagnostics(
+            _tool().run({"chrom": "1", "pos": 55039909, "release": "4.0"})
+        )
+
+        assert diagnostics["expected"]["release"] == "4.0"
+        assert diagnostics["expected"]["supported_releases"] == ["4.1"]
+        assert diagnostics["expected"]["callsets"]["exome"] is None
+        assert {c["reason"] for c in diagnostics["callsets"].values()} == {
+            "release_not_supported"
+        }
+        assert ALL_SITES_ENV in diagnostics["actions"][0]
+
+    def test_a_chromosome_the_source_does_not_cover_needs_no_redeployment(
+        self, configured
+    ):
+        diagnostics = _diagnostics(_tool().run({"chrom": "GL000009.2", "pos": 100}))
+
+        (action,) = diagnostics["actions"]
+        assert "Nothing to redeploy" in action
+
+    def test_a_request_mismatch_is_not_a_deployment_problem(self, configured):
+        """The id and the locus disagree: that is the caller's to fix."""
+        entries = _by_callset(
+            _tool().run({"chrom": "1", "pos": 55039910, "variant_id": "1-55039909-T-G"})
+        )
+
+        assert {e["status"] for e in entries.values()} == {"mismatch"}
+        assert (
+            _diagnostics(
+                _tool().run(
+                    {"chrom": "1", "pos": 55039910, "variant_id": "1-55039909-T-G"}
+                )
+            )
+            is None
+        )
+
+    def test_every_answer_from_a_validated_source_has_no_diagnostics(self, configured):
+        for arguments in (
+            {"chrom": "1", "pos": 55039909},  # positive
+            {"chrom": "1", "pos": 11719},  # explicit zero
+            {"chrom": "1", "pos": 12345},  # no row
+        ):
+            assert _diagnostics(_tool().run(arguments)) is None
+
+    def test_diagnostics_neither_download_nor_write(self, monkeypatch, tmp_path):
+        """No configured source, no network guard tripped, nothing created."""
+        import urllib.request
+
+        monkeypatch.delenv(ALL_SITES_ENV, raising=False)
+        target = tmp_path / "deployment"
+        monkeypatch.setenv(ALL_SITES_ENV, str(target))
+
+        def refuse(*_args, **_kwargs):
+            pytest.fail("the diagnostics path must not open a network connection")
+
+        with (
+            patch("requests.Session.request", refuse),
+            patch("urllib.request.urlopen", refuse),
+        ):
+            result = _tool().run({"chrom": "1", "pos": 55039909})
+
+        assert _diagnostics(result)["callsets"]["exome"]["reason"] == "manifest_missing"
+        assert not target.exists()
+
+
+class TestAVariantLocusAnIsCorroborationOnly:
+    """The field case: no all-sites source, while gnomAD's variant API does
+    return an AN on the allele's own record (HS6ST1 c.310C>A's G>A sibling)."""
+
+    def test_the_variant_an_is_reported_but_never_becomes_the_site_an(
+        self, monkeypatch
+    ):
+        monkeypatch.delenv(ALL_SITES_ENV, raising=False)
+        payload = _variant_payload(
+            "2-128318254-G-A", chrom="2", pos=128318254, exome={"ac": 0, "an": 1423460}
+        )
+        result = _tool([_Response(payload)]).run({"variant_id": "2-128318254-G-A"})
+        entries = _by_callset(result)
+
+        assert entries["exome"]["alternate"] == {
+            "status": "ac_zero",
+            "ac": 0,
+            "an": 1423460,
+        }
+        assert entries["exome"]["status"] == "unavailable"  # not covered_no_alternate
+        assert entries["exome"]["an"] is None  # the variant AN is not the site AN
+        assert entries["exome"]["observation_id"] is None
+        assert result["data"]["observations"] == []
+
+    def test_the_note_forbids_the_sibling_shortcut(self, monkeypatch):
+        monkeypatch.delenv(ALL_SITES_ENV, raising=False)
+        note = _diagnostics(_tool().run({"chrom": "2", "pos": 128318254}))[
+            "variant_locus_an_note"
+        ]
+
+        for phrase in (
+            "other ALT's record at the same locus",
+            "never the target allele's AC",
+            "not a substitute for the all-sites receipt",
+            "no receipt is stored for it",
+        ):
+            assert phrase in note
+
+    def test_source_failures_are_only_the_deployment_ones(self, configured):
+        entries = _by_callset(_tool().run({"chrom": "1", "pos": 55039909}))
+
+        assert source_failures(list(entries.values())) == []
+        assert (
+            source_failures(
+                [
+                    {
+                        "callset": "exome",
+                        "status": "mismatch",
+                        "reason": "variant_locus_mismatch",
+                    }
+                ]
+            )
+            == []
+        )
+        failed = [{"callset": "genome", "status": "unavailable", "reason": "x"}]
+        assert source_failures(failed) == failed
+
+
+class TestDeployTimeReadinessCheck:
+    """`check_all_sites_source` validates each callset on its own, and only reads."""
+
+    def test_an_unconfigured_deployment_is_not_ready(self, monkeypatch):
+        monkeypatch.delenv(ALL_SITES_ENV, raising=False)
+        report = check_all_sites_source()
+
+        assert report["ready"] is False
+        assert report["configured_path"] is None
+        assert report["problem"]["reason"] == "source_not_configured"
+        assert ALL_SITES_ENV in report["actions"][0]
+
+    def test_a_prepared_deployment_is_ready_for_both_callsets(
+        self, source_dir, monkeypatch
+    ):
+        monkeypatch.setenv(ALL_SITES_ENV, str(source_dir))
+        report = check_all_sites_source()
+
+        assert report["ready"] is True
+        assert report["actions"] == []
+        assert report["source"]["manifest_kind"] == "fixture"
+        for callset in ("exome", "genome"):
+            assert report["callsets"][callset]["status"] == "ready"
+            assert report["callsets"][callset]["checkpoints"] > 0
+            assert "chr1" in report["callsets"][callset]["chrom_labels"]
+        assert (
+            report["expected"]["callsets"]["genome"]["official_size_bytes"]
+            == 12012641029
+        )
+
+    def test_each_callset_is_validated_on_its_own(
+        self, source_dir, monkeypatch, tmp_path
+    ):
+        copy = _copy_of(source_dir, tmp_path)
+        monkeypatch.setenv(ALL_SITES_ENV, str(copy))
+        data_path = copy / EXOME_FILE
+        data_path.write_bytes(data_path.read_bytes() + b"\x00")
+
+        report = check_all_sites_source()
+
+        assert report["ready"] is False
+        assert report["callsets"]["exome"]["reason"] == "data_size_mismatch"
+        assert report["callsets"]["genome"]["status"] == "ready"
+        assert "exome" in report["actions"][0]
+
+    def test_an_unprepared_callset_is_reported_while_the_other_is_ready(
+        self, source_dir, monkeypatch, tmp_path
+    ):
+        copy = _copy_of(source_dir, tmp_path)
+        monkeypatch.setenv(ALL_SITES_ENV, str(copy))
+        manifest_path = copy / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        del manifest["callsets"]["genome"]
+        manifest_path.write_text(json.dumps(manifest))
+
+        report = check_all_sites_source()
+
+        assert report["callsets"]["exome"]["status"] == "ready"
+        assert report["callsets"]["genome"]["reason"] == "callset_not_prepared"
+        assert "--callset" in report["actions"][0]
+
+    def test_a_source_for_another_release_is_not_ready(self, source_dir, monkeypatch):
+        monkeypatch.setenv(ALL_SITES_ENV, str(source_dir))
+
+        report = check_all_sites_source(release="4.0")
+
+        assert report["ready"] is False
+        assert report["problem"]["reason"] == "dataset_release_mismatch"
+        assert report["callsets"] == {}
+
+    def test_a_missing_manifest_is_not_ready_and_names_the_path(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv(ALL_SITES_ENV, str(tmp_path / "nowhere"))
+
+        report = check_all_sites_source()
+
+        assert report["problem"]["reason"] == "manifest_missing"
+        assert report["configured_path"] == str(tmp_path / "nowhere")
+        assert report["directory_exists"] is False
+
+    def test_the_check_only_reads_and_carries_no_allele_number(self, configured):
+        before = fixture_digests(configured)
+
+        report = check_all_sites_source()
+
+        assert fixture_digests(configured) == before
+        for entry in report["callsets"].values():
+            assert "an" not in entry
+        assert "an" not in report
+
+    def test_an_explicit_directory_can_be_checked_instead_of_the_setting(
+        self, source_dir, monkeypatch, tmp_path
+    ):
+        monkeypatch.delenv(ALL_SITES_ENV, raising=False)
+
+        assert check_all_sites_source(directory=source_dir)["ready"] is True
+        assert check_all_sites_source(directory=tmp_path / "x")["problem"][
+            "reason"
+        ] == ("manifest_missing")
 
 
 # --- variant binding and the "no alternate" distinction ---------------------
@@ -786,10 +1214,82 @@ def test_catalog_entry_and_sdk_wrapper_are_in_sync():
         "include_observation",
     }
     assert "TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR" in entry["description"]
+    # The two `unavailable` reasons and the corroboration rule are documented
+    # where a caller reads the contract, not only in the standalone doc.
+    for phrase in (
+        "`source_not_configured`",
+        "`manifest_missing`",
+        "`diagnostics`",
+        "other ALT's record at the same locus",
+        "never a substitute for the all-sites receipt",
+    ):
+        assert phrase in entry["description"]
+    diagnostics = entry["return_schema"]["properties"]["diagnostics"]["anyOf"][0]
+    assert diagnostics["required"] == [
+        "ready",
+        "setting",
+        "expected",
+        "callsets",
+        "actions",
+    ]
+    alternate_an = entry["return_schema"]["properties"]["callsets"]["items"][
+        "properties"
+    ]["alternate"]["properties"]["an"]["description"]
+    assert "never the target allele's AC" in alternate_an
     wrapper = importlib.import_module(
         "tooluniverse.tools.gnomad_get_site_allele_number"
     )
     assert callable(wrapper.gnomad_get_site_allele_number)
+
+
+def _catalog_schema():
+    catalog = json.loads(
+        (
+            Path(__file__).parents[2] / "src/tooluniverse/data/gnomad_tools.json"
+        ).read_text()
+    )
+    entry = next(e for e in catalog if e["name"] == "gnomad_get_site_allele_number")
+    return entry["return_schema"]
+
+
+def test_every_response_shape_satisfies_the_catalog_schema(
+    configured, monkeypatch, tmp_path
+):
+    """`tu test` validates the unwrapped `data`, so each state's real shape is
+    checked against the catalog: with a diagnostics block and without one."""
+    import jsonschema
+
+    schema = _catalog_schema()
+    shapes = {
+        "nothing configured": (
+            {"chrom": "1", "pos": 55039909},
+            None,
+        ),
+        "manifest missing": (
+            {"chrom": "1", "pos": 55039909},
+            str(tmp_path / "nowhere"),
+        ),
+    }
+    for name, (arguments, setting) in shapes.items():
+        if setting is None:
+            monkeypatch.delenv(ALL_SITES_ENV, raising=False)
+        else:
+            monkeypatch.setenv(ALL_SITES_ENV, setting)
+        result = _tool().run(arguments)
+        assert result["data"]["diagnostics"] is not None, name
+        jsonschema.validate(result["data"], schema)
+
+    monkeypatch.setenv(ALL_SITES_ENV, str(configured))
+    for arguments in (
+        {"chrom": "1", "pos": 55039909},  # positive
+        {"chrom": "1", "pos": 11719},  # explicit zero
+        {"chrom": "1", "pos": 12345},  # no row
+        {"variant_id": "1-55039909-T-G"},  # variant-bound
+        {"chrom": "GL000009.2", "pos": 100},  # chromosome not in the source
+    ):
+        result = _tool([_Response(NOT_FOUND)]).run(arguments)
+        jsonschema.validate(result["data"], schema)
+    assert _tool().run({"chrom": "1", "pos": 12345})["data"]["diagnostics"] is None
 
 
 def test_existing_frequency_receipts_are_unchanged_by_the_an_adapter(monkeypatch):

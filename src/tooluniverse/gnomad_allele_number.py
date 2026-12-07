@@ -670,6 +670,14 @@ class AllSitesSource:
         return header, rows
 
 
+def configured_all_sites_directory() -> Optional[Path]:
+    """The directory named by the deployment setting, or None when it is blank."""
+    setting = os.environ.get(ALL_SITES_ENV)
+    if setting is None or not str(setting).strip():
+        return None
+    return Path(str(setting).strip()).expanduser()
+
+
 def load_all_sites_source(
     directory: Optional[Any],
     *,
@@ -680,23 +688,30 @@ def load_all_sites_source(
     """Load and validate the configured all-sites directory for the requested identity.
 
     Raises :class:`AlleleNumberSourceError` whose ``outcome`` is ``unavailable``
-    (nothing configured or present), ``mismatch`` (the source is for another
-    release/provider) or ``source_error`` (present but not trustworthy).
-    Per-callset integrity is checked when the callset is first used, so one
-    damaged file does not silence the other callset.
+    (nothing configured -- ``source_not_configured``; or a path is configured
+    and holds no manifest -- ``manifest_missing``), ``mismatch`` (the source is
+    for another release/provider) or ``source_error`` (present but not
+    trustworthy). The two ``unavailable`` reasons are kept apart because they
+    are fixed differently: one by setting a variable, the other by preparing,
+    or correcting the path of, a directory. Per-callset integrity is checked
+    when the callset is first used, so one damaged file does not silence the
+    other callset.
     """
     if directory is None or not str(directory).strip():
-        raise AlleleNumberSourceError("source_not_configured", None, "unavailable")
+        raise AlleleNumberSourceError(
+            "source_not_configured", f"{ALL_SITES_ENV} is not set", "unavailable"
+        )
     directory = Path(str(directory)).expanduser()
     manifest_path = directory / MANIFEST_NAME
     if manifest_path.is_symlink():
         raise AlleleNumberSourceError("symlink_not_allowed", str(manifest_path))
     if not manifest_path.is_file():
-        raise AlleleNumberSourceError(
-            "source_not_configured",
-            f"{MANIFEST_NAME} not found under {directory}",
-            "unavailable",
+        where = (
+            f"{directory} does not exist"
+            if not directory.is_dir()
+            else f"{MANIFEST_NAME} not found under {directory}"
         )
+        raise AlleleNumberSourceError("manifest_missing", where, "unavailable")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -726,6 +741,329 @@ def load_all_sites_source(
     if manifest.get("kind") not in {"official", "fixture"}:
         raise AlleleNumberSourceError("manifest_kind_invalid", manifest.get("kind"))
     return AllSitesSource(directory, manifest)
+
+
+# --- Deployment diagnostics ---------------------------------------------------
+#
+# `unavailable` carried one reason, `source_not_configured`, for two different
+# states of a deployment: the setting had never been made, or it pointed at a
+# directory holding no manifest. The first is fixed by setting a variable, the
+# second by preparing -- or correcting the path of -- a directory, and an
+# operator told the first while in the second re-exports the variable and
+# learns nothing. They are separate reasons now, and every failure that is
+# about the source also says what a ready source for that request has to
+# contain and the step that gets there.
+#
+# Three states stay three states. `unavailable` and `mismatch` and
+# `source_error` (an integrity failure) are about the deployment and get a
+# diagnostics block. `no_row` is none of them: it is a row outcome read from a
+# validated source -- an authoritative absence, stored as a receipt -- and is a
+# result rather than a fault. A lookup never gets a diagnostics block because
+# of a `no_row`, and never gets a receipt because of an `unavailable`.
+#
+# Nothing here downloads or writes. The actions are text for the operator; the
+# tool itself does not fetch the all-sites files at call time.
+
+_PREPARE_SCRIPT = "scripts/gnomad_prepare_all_sites_index.py"
+_DOC = "docs/gnomad_all_sites_allele_number.md"
+
+# Reasons that mean a file, index or manifest is not what the preparation
+# script wrote or has changed since.
+_INTEGRITY_REASONS = frozenset(
+    {
+        "manifest_invalid",
+        "manifest_format_unsupported",
+        "manifest_kind_invalid",
+        "symlink_not_allowed",
+        "invalid_file_name",
+        "source_file_missing",
+        "data_size_mismatch",
+        "official_size_mismatch",
+        "not_bgzf",
+        "truncated_bgzf",
+        "corrupt_bgzf_block",
+        "index_format_unsupported",
+        "index_label_unknown",
+        "index_not_sorted",
+        "index_offset_out_of_block",
+        "index_scan_exceeded",
+        "index_digest_mismatch",
+        "data_digest_mismatch",
+        "index_identity_mismatch",
+        "index_truncated",
+    }
+)
+
+# Reasons that mean a manifest entry does not describe the official object.
+_PROVENANCE_REASONS = frozenset(
+    {
+        "source_url_mismatch",
+        "official_provenance_mismatch",
+        "fixture_claims_official_digest",
+    }
+)
+
+# Mismatches about the request itself, not the deployment: the variant_id and
+# the chrom/pos disagree, or gnomAD's answer is not the variant asked for.
+_REQUEST_MISMATCH_REASONS = frozenset(
+    {"variant_locus_mismatch", "variant_response_mismatch", "variant_assembly_mismatch"}
+)
+_SOURCE_FAILURE_STATUSES = ("unavailable", "mismatch", "source_error")
+
+_VARIANT_LOCUS_AN_NOTE = (
+    "An AN from gnomAD's variant API -- `alternate.an` here, or the `an` on any "
+    "other ALT's record at the same locus -- only corroborates that the locus "
+    "had called genotypes in that callset. It is never the target allele's AC, "
+    "it says nothing about whether the target allele is absent, and it is not a "
+    "substitute for the all-sites receipt: no receipt is stored for it and the "
+    "callset's status stays as reported."
+)
+
+
+def all_sites_expectation(
+    release: str,
+    dataset: str,
+    reference_genome: str,
+    callsets: Tuple[str, ...] = ALL_SITES_CALLSETS,
+) -> Dict[str, Any]:
+    """What a ready source for this request must be, stated without reading anything."""
+    info = OFFICIAL_ALL_SITES_RELEASES.get(release)
+    callsets_info = (info or {}).get("callsets", {})
+    return {
+        "setting": ALL_SITES_ENV,
+        "manifest": MANIFEST_NAME,
+        "manifest_format": ALL_SITES_MANIFEST_FORMAT,
+        "provider": PROVIDER,
+        "release": release,
+        "dataset": dataset,
+        "reference_genome": reference_genome,
+        "supported_releases": list(OFFICIAL_ALL_SITES_RELEASES),
+        "callsets": {
+            callset: (
+                {
+                    "file": callsets_info[callset]["file"],
+                    "source_url": callsets_info[callset]["source_url"],
+                    "official_size_bytes": callsets_info[callset][
+                        "official_size_bytes"
+                    ],
+                }
+                if callset in callsets_info
+                else None
+            )
+            for callset in callsets
+        },
+    }
+
+
+def _remedy(reason: str, callsets: List[str]) -> str:
+    """The one step that addresses `reason`, naming the callsets it applies to."""
+    names = ", ".join(callsets) or "both callsets"
+    if reason == "source_not_configured":
+        return (
+            f"Set {ALL_SITES_ENV} to a directory prepared with {_PREPARE_SCRIPT} "
+            f"for each callset (see {_DOC}), then restart the server. This tool "
+            "downloads nothing at call time; until a prepared directory is "
+            "configured, every site allele number is unknown."
+        )
+    if reason == "manifest_missing":
+        return (
+            "A path is configured but holds no prepared source: either it is the "
+            "wrong directory, or the directory was never prepared. Run "
+            f"{_PREPARE_SCRIPT} once per callset with --out-dir set to that path "
+            f"(it writes {MANIFEST_NAME}), or point {ALL_SITES_ENV} at the "
+            "directory that was prepared."
+        )
+    if reason == "callset_not_prepared":
+        return (
+            "The manifest has no entry for this callset. Run "
+            f"{_PREPARE_SCRIPT} --callset <callset> --out-dir <the configured "
+            "directory> for it."
+        )
+    if reason in _INTEGRITY_REASONS:
+        return (
+            f"A manifest, data file or index for {names} was not produced by the "
+            "preparation script, or has changed since. A manifest or index is "
+            f"only trusted when the script wrote it: re-run {_PREPARE_SCRIPT} "
+            "for the affected callset into the configured directory."
+        )
+    if reason in _PROVENANCE_REASONS:
+        return (
+            f"The manifest entry for {names} does not describe the official "
+            f"object. Re-run {_PREPARE_SCRIPT}; a file that is not the official "
+            "object needs --fixture and is then labelled kind=fixture on every "
+            "receipt."
+        )
+    if reason == "chrom_label_not_in_source":
+        return (
+            "Nothing to redeploy: the all-sites files list only the chromosomes "
+            "gnomAD called, and this locus's chromosome is not among them (the "
+            "labels present are in `chrom_labels`)."
+        )
+    if reason == "source_unreadable":
+        return (
+            "The server process cannot read a source file. Check that the user "
+            "it runs as can read the configured directory and everything in it."
+        )
+    if reason in {
+        "release_not_supported",
+        "dataset_version_mismatch",
+        "assembly_mismatch",
+        "provider_mismatch",
+        "dataset_release_mismatch",
+    }:
+        return (
+            "The configured source is for another release, dataset, assembly or "
+            "provider than this request asked for. Point "
+            f"{ALL_SITES_ENV} at a source prepared for the identity listed in "
+            "`expected`; nothing is substituted from another release."
+        )
+    return f"See {_DOC} for `{reason}`."
+
+
+def source_failures(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The callset entries whose failure is about the deployment, not the request."""
+    return [
+        entry
+        for entry in entries
+        if entry.get("status") in _SOURCE_FAILURE_STATUSES
+        and entry.get("reason") not in _REQUEST_MISMATCH_REASONS
+    ]
+
+
+def deployment_diagnostics(
+    request: Dict[str, Any], failures: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """Say why no site AN could be read, and what the deployment needs.
+
+    `failures` are :func:`source_failures` entries. The block states the
+    setting, the path it names and whether that path exists, what a ready
+    source for this exact request has to contain, which callset failed why, and
+    one action per distinct reason. It carries no allele number and is not a
+    receipt.
+    """
+    by_reason: Dict[str, List[str]] = {}
+    for entry in failures:
+        by_reason.setdefault(entry.get("reason"), []).append(entry["callset"])
+    directory = configured_all_sites_directory()
+    return {
+        "ready": False,
+        "setting": ALL_SITES_ENV,
+        "configured_path": str(directory) if directory is not None else None,
+        "directory_exists": directory.is_dir() if directory is not None else False,
+        "expected": all_sites_expectation(
+            request["release"],
+            request["dataset"],
+            request["reference_genome"],
+            tuple(request["callsets"]),
+        ),
+        "callsets": {
+            entry["callset"]: {"status": entry["status"], "reason": entry.get("reason")}
+            for entry in failures
+        },
+        "actions": [_remedy(reason, names) for reason, names in by_reason.items()],
+        "variant_locus_an_note": _VARIANT_LOCUS_AN_NOTE,
+    }
+
+
+def check_all_sites_source(
+    release: str = "4.1",
+    dataset: str = "gnomad_r4",
+    reference_genome: str = "GRCh38",
+    callsets: Tuple[str, ...] = ALL_SITES_CALLSETS,
+    directory: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Readiness report for the deployment's all-sites source. Reads, never writes.
+
+    Run this once when deploying, instead of discovering the state from a
+    lookup. It validates the manifest and then EACH requested callset on its
+    own -- identity, provenance, size, BGZF magic, head/tail digests and index
+    -- so a deployment can see that exomes are ready while genomes are not.
+
+    A ``ready`` report means a lookup will be answered from the files. It is
+    not an allele-number receipt and carries no AN. Call it with no arguments
+    to check the configured deployment::
+
+        python -c "import json; from tooluniverse.gnomad_allele_number import \\
+check_all_sites_source; print(json.dumps(check_all_sites_source(), indent=2))"
+
+    Args:
+        release: gnomAD release the source must be prepared for.
+        dataset: dataset the all-sites files must belong to.
+        reference_genome: assembly of the all-sites coordinates.
+        callsets: callsets that must each be ready.
+        directory: directory to check; defaults to the deployment setting.
+
+    Returns:
+        ``ready`` plus, per callset, ``ready`` or the failure that stopped it.
+    """
+    report: Dict[str, Any] = {
+        "ready": False,
+        "setting": ALL_SITES_ENV,
+        "configured_path": None,
+        "directory_exists": False,
+        "source": None,
+        "expected": all_sites_expectation(release, dataset, reference_genome, callsets),
+        "callsets": {},
+        "actions": [],
+    }
+    if directory is None:
+        directory = configured_all_sites_directory()
+    else:
+        directory = Path(str(directory)).expanduser()
+    if directory is None:
+        report["problem"] = {
+            "status": "unavailable",
+            "reason": "source_not_configured",
+            "detail": f"{ALL_SITES_ENV} is not set",
+        }
+        report["actions"] = [_remedy("source_not_configured", [])]
+        return report
+    report["configured_path"] = str(directory)
+    report["directory_exists"] = directory.is_dir()
+    try:
+        source = load_all_sites_source(
+            directory,
+            release=release,
+            dataset=dataset,
+            reference_genome=reference_genome,
+        )
+    except AlleleNumberSourceError as exc:
+        report["problem"] = {
+            "status": exc.outcome,
+            "reason": exc.reason,
+            "detail": exc.detail,
+        }
+        report["actions"] = [_remedy(exc.reason, list(callsets))]
+        return report
+    report["source"] = source.describe()
+    problems: Dict[str, List[str]] = {}
+    for callset in callsets:
+        try:
+            index = source.callset(callset)
+        except AlleleNumberSourceError as exc:
+            report["callsets"][callset] = {
+                "status": exc.outcome,
+                "reason": exc.reason,
+                "detail": exc.detail,
+            }
+            problems.setdefault(exc.reason, []).append(callset)
+        except OSError as exc:
+            report["callsets"][callset] = {
+                "status": "source_error",
+                "reason": "source_unreadable",
+                "detail": str(exc),
+            }
+            problems.setdefault("source_unreadable", []).append(callset)
+        else:
+            report["callsets"][callset] = {
+                "status": "ready",
+                "manifest_kind": source.manifest["kind"],
+                "checkpoints": len(index.checkpoints),
+                "chrom_labels": list(index.labels),
+            }
+    report["ready"] = not problems
+    report["actions"] = [_remedy(reason, names) for reason, names in problems.items()]
+    return report
 
 
 # --- Helpers ------------------------------------------------------------------
@@ -814,6 +1152,11 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
 
     Reads the deployment's prepared copy of the official v4.1 all-sites files
     (``TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR``); nothing is downloaded per call.
+    When the deployment cannot answer, `data.diagnostics` says which of the
+    three deployment states it is -- nothing configured
+    (``source_not_configured``), a configured path with no manifest
+    (``manifest_missing``), or a source that failed a check -- and what to do.
+    A validated source's `no_row` is an answer, not a failure, and gets none.
     """
 
     def run(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -1181,6 +1524,7 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
     def _respond(
         request, detect, source, variant_lookup, entries, observations=None
     ) -> Dict[str, Any]:
+        failures = source_failures(entries)
         data = {
             "request": {
                 "chrom": request["chrom"],
@@ -1198,6 +1542,12 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
             "variant_lookup": variant_lookup,
             "callsets": entries,
             "observations": observations or [],
+            # Why the deployment could not answer, when it could not. Null when
+            # every requested callset answered from a validated source -- a
+            # `no_row` is such an answer and never produces a block here.
+            "diagnostics": (
+                deployment_diagnostics(request, failures) if failures else None
+            ),
             "queried_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "pm2_note": _PM2_NOTE,
         }

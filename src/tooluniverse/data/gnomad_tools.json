@@ -1808,7 +1808,7 @@
   {
     "type": "gnomADGetSiteAlleleNumber",
     "name": "gnomad_get_site_allele_number",
-    "description": "Auditable per-callset site allele number (AN) for a GRCh38 locus from the official gnomAD v4.1 all-sites files (https://gnomad.broadinstitute.org/news/2024-04-gnomad-v4-1/), reported separately for `exome` and `genome`. The browser does not display these numbers and the GraphQL API cannot answer for a non-variant locus, and the public files (1.15 GB / 12.0 GB) have no tabix index, so this tool reads an opt-in per-deployment preindexed copy: set `TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR` to a directory prepared with `scripts/gnomad_prepare_all_sites_index.py` (see docs/gnomad_all_sites_allele_number.md). Nothing is downloaded per call. Without the source every callset is `unavailable`, never `no_row`. Give `chrom`+`pos` (1-based; `chr` prefix optional) and/or a gnomAD `variant_id` (chrom-pos-ref-alt) whose chrom/pos/ref must agree. Each callset reports `an_status` (positive | zero | no_row | unavailable | mismatch | transport_error | source_error), `alternate.status` when a variant is given (observed | ac_zero | absent_from_callset | not_found | transport_error | unavailable | mismatch) and a summary `status`: `verified_positive_an` (row with AN > 0), `covered_no_alternate` (SNV only: positive AN and the allele verified absent from that callset), `alternate_observed`, `zero_denominator` (explicit AN=0 row), `no_row` (locus absent from the file: per the release note zero gnomAD samples had any genotype call there), or the failure states. `no_row` and `zero_denominator` are coverage facts, not zero frequencies; a rate limit (429) or network failure is `transport_error`, never a not-found; a source for another release/dataset/assembly is `mismatch`; an indel's site AN does not establish indel detectability (`detectability.status=uncertain`). AN status is not PM2 evidence by itself. Receipts are stored in the frequency-observation store (`observation_kind=allele_number`) and bind variant, release, assembly and callset exactly; `evaluate_allele_number_observation` refuses any substitution.",
+    "description": "Auditable per-callset site allele number (AN) for a GRCh38 locus from the official gnomAD v4.1 all-sites files (https://gnomad.broadinstitute.org/news/2024-04-gnomad-v4-1/), reported separately for `exome` and `genome`. The browser does not display these numbers and the GraphQL API cannot answer for a non-variant locus, and the public files (1.15 GB / 12.0 GB) have no tabix index, so this tool reads an opt-in per-deployment preindexed copy: set `TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR` to a directory prepared with `scripts/gnomad_prepare_all_sites_index.py` (see docs/gnomad_all_sites_allele_number.md). Nothing is downloaded per call. Without the source every callset is `unavailable`, never `no_row`, and no receipt is stored; the `reason` says which deployment state it is -- `source_not_configured` (the setting is absent or blank) or `manifest_missing` (a path is configured and holds no manifest.json) -- while a source that fails a check is `source_error` with its own reason (e.g. `data_size_mismatch`). Whenever a callset is `unavailable`, `mismatch` or `source_error` for a reason about the deployment, `diagnostics` says what a ready source for that exact request must contain and the step that gets there; it is text for the operator and downloads nothing. `diagnostics` is null when every requested callset answered from a validated source: a `no_row` is such an answer (an authoritative absence, stored as a receipt), not a failure. An AN from gnomAD's variant API -- `alternate.an`, or the `an` on any other ALT's record at the same locus such as a sibling allele looked up through gnomad_get_variant -- only corroborates that the locus had called genotypes in that callset. It is never the target allele's AC, it says nothing about whether the target allele is absent, and it is never a substitute for the all-sites receipt. Give `chrom`+`pos` (1-based; `chr` prefix optional) and/or a gnomAD `variant_id` (chrom-pos-ref-alt) whose chrom/pos/ref must agree. Each callset reports `an_status` (positive | zero | no_row | unavailable | mismatch | transport_error | source_error), `alternate.status` when a variant is given (observed | ac_zero | absent_from_callset | not_found | transport_error | unavailable | mismatch) and a summary `status`: `verified_positive_an` (row with AN > 0), `covered_no_alternate` (SNV only: positive AN and the allele verified absent from that callset), `alternate_observed`, `zero_denominator` (explicit AN=0 row), `no_row` (locus absent from the file: per the release note zero gnomAD samples had any genotype call there), or the failure states. `no_row` and `zero_denominator` are coverage facts, not zero frequencies; a rate limit (429) or network failure is `transport_error`, never a not-found; a source for another release/dataset/assembly is `mismatch`; an indel's site AN does not establish indel detectability (`detectability.status=uncertain`). AN status is not PM2 evidence by itself. Receipts are stored in the frequency-observation store (`observation_kind=allele_number`) and bind variant, release, assembly and callset exactly; `evaluate_allele_number_observation` refuses any substitution.",
     "parameter": {
       "type": "object",
       "properties": {
@@ -2097,13 +2097,13 @@
                       "null"
                     ]
                   },
-                  "an": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "description": "Variant-locus AN from the variant API; never used as the all-sites AN."
-                  }
+                "an": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Variant-locus AN from gnomAD's variant API. Locus/callset-only corroboration that the site had called genotypes: never used as the all-sites AN, never the target allele's AC, and never a substitute for the all-sites receipt. The same holds for the `an` on any other ALT's record at the same locus."
+                }
                 }
               },
               "source": {
@@ -2260,9 +2260,179 @@
           "items": {
             "type": "object"
           },
-          "description": "The stored receipts (same content as callsets[] plus observation_id)."
-        },
-        "queried_at": {
+        "description": "The stored receipts (same content as callsets[] plus observation_id)."
+      },
+      "diagnostics": {
+        "anyOf": [
+          {
+            "type": "object",
+            "description": "Why the deployment could not answer, when it could not. Present whenever a callset is unavailable, mismatch or source_error for a reason about the deployment. Carries no allele number and is not a receipt; the actions are text for the operator and the tool downloads and writes nothing.",
+            "properties": {
+              "ready": {
+                "type": "boolean",
+                "description": "Always false when this block is present."
+              },
+              "setting": {
+                "type": "string",
+                "description": "The environment variable that names the source directory."
+              },
+              "configured_path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The directory the setting names, or null when the setting is blank."
+              },
+              "directory_exists": {
+                "type": "boolean"
+              },
+              "expected": {
+                "type": "object",
+                "description": "What a ready source for this exact request must contain.",
+                "properties": {
+                  "setting": {
+                    "type": "string"
+                  },
+                  "manifest": {
+                    "type": "string"
+                  },
+                  "manifest_format": {
+                    "type": "string"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "release": {
+                    "type": "string"
+                  },
+                  "dataset": {
+                    "type": "string"
+                  },
+                  "reference_genome": {
+                    "type": "string"
+                  },
+                  "supported_releases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "callsets": {
+                    "type": "object",
+                    "description": "Per requested callset, the official file, its URL and size; null for a callset that has no all-sites file at the requested release.",
+                    "properties": {
+                      "exome": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "description": "The official v4.1 all-sites object for this callset, or null when none exists at the requested release.",
+                        "properties": {
+                          "file": {
+                            "type": "string"
+                          },
+                          "source_url": {
+                            "type": "string"
+                          },
+                          "official_size_bytes": {
+                            "type": "integer"
+                          }
+                        }
+                      },
+                      "genome": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "description": "The official v4.1 all-sites object for this callset, or null when none exists at the requested release.",
+                        "properties": {
+                          "file": {
+                            "type": "string"
+                          },
+                          "source_url": {
+                            "type": "string"
+                          },
+                          "official_size_bytes": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "callsets": {
+                "type": "object",
+                "description": "The callsets that failed for a reason about the deployment.",
+                "properties": {
+                  "exome": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "unavailable",
+                          "mismatch",
+                          "source_error"
+                        ]
+                      },
+                      "reason": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "status",
+                      "reason"
+                    ]
+                  },
+                  "genome": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "unavailable",
+                          "mismatch",
+                          "source_error"
+                        ]
+                      },
+                      "reason": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "status",
+                      "reason"
+                    ]
+                  }
+                }
+              },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "One actionable step per distinct reason."
+              },
+              "variant_locus_an_note": {
+                "type": "string",
+                "description": "Why an AN from gnomAD's variant API (alternate.an, or the an on any other ALT's record at the same locus) is locus/callset-only corroboration: never the target allele's AC, never a substitute receipt."
+              }
+            },
+            "required": [
+              "ready",
+              "setting",
+              "expected",
+              "callsets",
+              "actions"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "queried_at": {
           "type": "string",
           "description": "UTC ISO-8601 time of the lookup."
         },
