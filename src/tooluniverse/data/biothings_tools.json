@@ -379,17 +379,17 @@
   },
   {
     "name": "MyVariant_query_variants",
-    "description": "Search for genetic variants by various criteria including rsID, gene, chromosome position, or clinical significance. Returns variant annotations from sources like dbSNP, ClinVar, gnomAD, and CADD. Coordinates default to hg19/GRCh37 -- set assembly='hg38' for hg38/GRCh38 (e.g. rs4244285 is chr10:g.96541616G>C on hg19 and chr10:g.94781859G>C on hg38). Any HGVS coordinate in the query must be written in the assembly you request; an rsID works in either. The response reports the frame in a top-level 'coordinate_assembly' key. Results use explicit offset pagination with pages up to 1000 records. BioThings exposes at most the first 10,000 matches through offset pagination; metadata distinguishes total_results from accessible_results and reports upstream_truncated when a broad query must be narrowed or partitioned. Use a stable sort such as sort='vcf.position' across pages.",
+    "description": "Search for genetic variants by various criteria including rsID, gene, chromosome position, or clinical significance. Returns variant annotations from sources like dbSNP, ClinVar, gnomAD, and CADD. Coordinates default to hg19/GRCh37 -- set assembly='hg38' for hg38/GRCh38 (e.g. rs4244285 is chr10:g.96541616G>C on hg19 and chr10:g.94781859G>C on hg38). Any HGVS coordinate in the query must be written in the assembly you request; an rsID works in either. The response reports the frame in a top-level 'coordinate_assembly' key. Results use explicit offset pagination with pages up to 1000 records. BioThings exposes at most the first 10,000 matches through offset pagination; metadata distinguishes total_results from accessible_results and reports upstream_truncated when a broad query must be narrowed or partitioned. Use a stable sort such as sort='vcf.position' across pages. A positional query returns every ALT filed at that position: with assembly='hg38', query='chr2:128318254' returned chr2:g.128318254G>C, chr2:g.128318254G>A and chr2:g.128318254G>T (verified 2026-12-07), so add vcf.ref,vcf.alt to `fields` and match both REF and ALT against the alleles you mean before using a score on a hit. An HGVS id as the whole query is not a reliable way to select one allele: on 2026-12-07 chr7:g.55249071G>A, chr2:g.128318254G>T and chr2:g.128318254G>A each returned 0 hits with status 'success'. Fetch one allele by id with MyVariant_get_variant_annotation or MyVariant_get_pathogenicity_scores instead. `_id` is MyVariant's provider identifier for the record, not a cross-database accession: it is the HGVS string in the requested assembly and it identifies the record to MyVariant only. The same string files different records under the two assemblies (chr2:g.128318254G>A resolves to an HS6ST1 record with assembly='hg38' and to a different record without it), so an `_id` means something only together with the coordinate_assembly beside it, and no other database is guaranteed to share it as a key. A failed request to MyVariant returns {status: 'error', coordinate_assembly, error, error_code, request_host} and no data. error_code is one of `tls_error`, `timeout`, `connection_error`, `http_error`, `invalid_response`, `request_failed`. `tls_error` means the HTTPS endpoint could not be reached securely: it carries a `reason` (certificate_hostname_mismatch, certificate_verify_failed, tls_handshake_failed or hostname_resolution_failed) and a `hint`, `request_host` names the host that was asked, and coordinate_assembly is still the frame the request was bound to, so a failure can never be read in another assembly. TLS verification is never disabled and the endpoint is never swapped for another host or for plain HTTP: a `tls_error` is a property of the path from this deployment to that host and is diagnosed from the same environment, not bypassed. A rejected argument (a missing query or variant_id, an unknown assembly, an out-of-range page) returns only {status: 'error', error}.",
     "parameter": {
       "type": "object",
       "properties": {
         "query": {
           "type": "string",
-          "description": "Search query. Examples: 'rs58991260' (rsID), 'chr7:g.55249071G>A' (HGVS), 'clinvar.gene.symbol:BRCA1' (gene in ClinVar), 'cadd.phred:>30' (high CADD score)."
+          "description": "Search query. Examples: 'rs58991260' (rsID), 'chr2:128318254' (a position: every ALT filed there, in the requested assembly), 'clinvar.gene.symbol:BRCA1' (gene in ClinVar), 'cadd.phred:>30' (high CADD score). An HGVS id as the whole query does not reliably select a record (0 hits for every id checked on 2026-12-07); fetch an id with MyVariant_get_variant_annotation instead."
         },
         "fields": {
           "type": "string",
-          "description": "Comma-separated fields to return. Common: dbsnp, clinvar, cadd, gnomad_genome, dbnsfp.",
+          "description": "Comma-separated fields to return. Common: dbsnp, clinvar, cadd, gnomad_genome, dbnsfp. Add vcf.ref,vcf.alt to see which alleles a positional query's hits carry.",
           "default": "dbsnp.rsid,clinvar.rcv.clinical_significance,cadd.phred,gnomad_genome.af.af"
         },
         "size": {
@@ -435,330 +435,408 @@
       {
         "query": "clinvar.gene.symbol:BRCA1 AND clinvar.rcv.clinical_significance:Pathogenic",
         "size": 5
+      },
+      {
+        "query": "chr2:128318254",
+        "assembly": "hg38"
       }
     ],
     "return_schema": {
-      "type": "object",
-      "properties": {
-        "took": {
-          "type": "integer"
-        },
-        "total": {
-          "type": "integer"
-        },
-        "hits": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "_id": {
-                "type": "string",
-                "description": "Variant ID in HGVS format"
-              },
-              "dbsnp": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "took": {
+              "type": "integer"
+            },
+            "total": {
+              "type": "integer"
+            },
+            "hits": {
+              "type": "array",
+              "items": {
                 "type": "object",
                 "properties": {
-                  "rsid": {
-                    "type": "string"
+                  "_id": {
+                    "type": "string",
+                    "description": "MyVariant's provider identifier for the record (HGVS form in the requested assembly), not a cross-database accession."
                   },
-                  "_license": {
+                  "dbsnp": {
+                    "type": "object",
+                    "properties": {
+                      "rsid": {
+                        "type": "string"
+                      },
+                      "_license": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Licence URL for the dbSNP data."
+                      },
+                      "alt": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Alternate allele."
+                      },
+                      "chrom": {
+                        "type": [
+                          "integer",
+                          "null",
+                          "string"
+                        ],
+                        "description": "Chromosome, as dbSNP records it."
+                      },
+                      "dbsnp_build": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "dbSNP build the record comes from, e.g. 156. rsIDs are merged and retired between builds, so this dates the record."
+                      },
+                      "hg19": {
+                        "description": "The variant's hg19/GRCh37 coordinates, as start and end. The top-level coordinates are hg38, so this is what a GRCh37 pipeline needs - and conflating the two is a silent error."
+                      },
+                      "ref": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Reference allele."
+                      },
+                      "vartype": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Variant type, e.g. 'snv', 'del', 'ins'."
+                      },
+                      "alleles": {
+                        "type": [
+                          "array",
+                          "null",
+                          "string"
+                        ],
+                        "items": {
+                          "type": "object"
+                        },
+                        "description": "dbSNP's allele records for the variant, each with the allele and its frequency observations. The variant's own ref/alt are the single pair; this is every allele dbSNP has seen at the position."
+                      }
+                    }
+                  },
+                  "clinvar": {
+                    "type": "object",
+                    "properties": {
+                      "rcv": {
+                        "type": "array",
+                        "description": "ClinVar RCV records"
+                      }
+                    }
+                  },
+                  "cadd": {
+                    "type": "object",
+                    "properties": {
+                      "phred": {
+                        "type": "number",
+                        "description": "CADD Phred score"
+                      },
+                      "1000g": {
+                        "description": "1000 Genomes allele frequencies as CADD recorded them, overall and per super-population (afr, amr, eur)."
+                      },
+                      "_license": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Licence URL for the CADD data."
+                      },
+                      "alt": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Alternate allele."
+                      },
+                      "anc": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Inferred ancestral allele, e.g. 'G'. Differs from `ref` where the reference carries the derived allele."
+                      },
+                      "annotype": {
+                        "type": [
+                          "array",
+                          "null",
+                          "string"
+                        ],
+                        "description": "What the position is, e.g. 'Intergenic', 'CodingTranscript'. The context every other CADD field has to be read in."
+                      },
+                      "bstatistic": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "Background-selection statistic, e.g. 802. Low values mean strong linked selection."
+                      },
+                      "chmm": {
+                        "description": "ChromHMM state coverage at the position, keyed by state (enh, het, quies, tssa and the rest). The regulatory context."
+                      },
+                      "chrom": {
+                        "description": "Chromosome, as CADD records it."
+                      },
+                      "consdetail": {
+                        "type": [
+                          "array",
+                          "null",
+                          "string"
+                        ],
+                        "description": "Consequence detail, e.g. 'intergenic'."
+                      },
+                      "consequence": {
+                        "type": [
+                          "array",
+                          "null",
+                          "string"
+                        ],
+                        "description": "CADD's consequence term for the variant, e.g. 'DOWNSTREAM', 'NON_SYNONYMOUS'."
+                      },
+                      "consscore": {
+                        "type": [
+                          "array",
+                          "integer",
+                          "null"
+                        ],
+                        "description": "CADD's numeric consequence severity rank."
+                      },
+                      "cpg": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "description": "CpG content of the surrounding window."
+                      },
+                      "dna": {
+                        "description": "DNA shape features at the position: helt, mgw, prot, roll."
+                      },
+                      "encode": {
+                        "description": "ENCODE signal at the position: h3k27ac, h3k4me1, h3k4me3 and nucleosome occupancy."
+                      },
+                      "fitcons": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "description": "fitCons functional-constraint score, e.g. 0.065712: the fraction of sites in this class under selection."
+                      },
+                      "gc": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "description": "GC content of the surrounding window, e.g. 0.29."
+                      },
+                      "gerp": {
+                        "description": "GERP constraint scores: `n` the neutral rate and `s` the observed substitution deficit."
+                      },
+                      "isderived": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "'TRUE' when the alternate allele is the derived one."
+                      },
+                      "isknownvariant": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "'TRUE' when the variant was already in the training data - a CADD score on a known variant is not an independent prediction."
+                      },
+                      "istv": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "'TRUE' for a transversion, 'FALSE' for a transition."
+                      },
+                      "length": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "Length of the change; 0 for a substitution."
+                      },
+                      "mapability": {
+                        "description": "Mappability at 20bp and 35bp read lengths. Low mappability means the call itself is less trustworthy, which is a caveat on everything else."
+                      },
+                      "min_dist_tse": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "Distance to the nearest transcription end site."
+                      },
+                      "min_dist_tss": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "Distance to the nearest transcription start site, e.g. 24354."
+                      },
+                      "motif": {
+                        "description": "Transcription-factor motif evidence: distance to the motif and how much it overlaps."
+                      },
+                      "mutindex": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "Mutability index for the position."
+                      },
+                      "phast_cons": {
+                        "description": "PhastCons conservation probabilities, per clade: mammalian, primate, vertebrate."
+                      },
+                      "phylop": {
+                        "description": "PhyloP conservation scores, per clade: mammalian, primate, vertebrate. Positive means conserved. One of the main inputs to the CADD score, and a caller checking whether a position is constrained needs it directly."
+                      },
+                      "pos": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "Position on that chromosome."
+                      },
+                      "rawscore": {
+                        "type": [
+                          "number",
+                          "null"
+                        ],
+                        "description": "CADD's raw deleteriousness score, e.g. -0.106892. Unscaled: compare it only within one CADD version. The PHRED-scaled form is the one usually quoted, and neither was declared."
+                      },
+                      "ref": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Reference allele."
+                      },
+                      "segway": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Segway genome-segmentation label for the position, e.g. 'F0'."
+                      },
+                      "type": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Variant type, e.g. 'SNV'."
+                      }
+                    }
+                  },
+                  "_score": {
                     "type": [
-                      "string",
+                      "number",
                       "null"
                     ],
-                    "description": "Licence URL for the dbSNP data."
+                    "description": "This hit's relevance score; hits come back in descending order of it."
                   },
-                  "alt": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Alternate allele."
-                  },
-                  "chrom": {
-                    "type": [
-                      "integer",
-                      "null",
-                      "string"
-                    ],
-                    "description": "Chromosome, as dbSNP records it."
-                  },
-                  "dbsnp_build": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "description": "dbSNP build the record comes from, e.g. 156. rsIDs are merged and retired between builds, so this dates the record."
-                  },
-                  "hg19": {
-                    "description": "The variant's hg19/GRCh37 coordinates, as start and end. The top-level coordinates are hg38, so this is what a GRCh37 pipeline needs - and conflating the two is a silent error."
-                  },
-                  "ref": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Reference allele."
-                  },
-                  "vartype": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Variant type, e.g. 'snv', 'del', 'ins'."
-                  },
-                  "alleles": {
-                    "type": [
-                      "array",
-                      "null",
-                      "string"
-                    ],
-                    "items": {
-                      "type": "object"
-                    },
-                    "description": "dbSNP's allele records for the variant, each with the allele and its frequency observations. The variant's own ref/alt are the single pair; this is every allele dbSNP has seen at the position."
+                  "gnomad_genome": {
+                    "description": "gnomAD genome frequencies for the variant: overall allele frequency, allele count and number, and the per-population breakdown. An allele that is rare overall and common in one population is the case this block exists to show."
                   }
                 }
-              },
-              "clinvar": {
-                "type": "object",
-                "properties": {
-                  "rcv": {
-                    "type": "array",
-                    "description": "ClinVar RCV records"
-                  }
-                }
-              },
-              "cadd": {
-                "type": "object",
-                "properties": {
-                  "phred": {
-                    "type": "number",
-                    "description": "CADD Phred score"
-                  },
-                  "1000g": {
-                    "description": "1000 Genomes allele frequencies as CADD recorded them, overall and per super-population (afr, amr, eur)."
-                  },
-                  "_license": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Licence URL for the CADD data."
-                  },
-                  "alt": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Alternate allele."
-                  },
-                  "anc": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Inferred ancestral allele, e.g. 'G'. Differs from `ref` where the reference carries the derived allele."
-                  },
-                  "annotype": {
-                    "type": [
-                      "array",
-                      "null",
-                      "string"
-                    ],
-                    "description": "What the position is, e.g. 'Intergenic', 'CodingTranscript'. The context every other CADD field has to be read in."
-                  },
-                  "bstatistic": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "description": "Background-selection statistic, e.g. 802. Low values mean strong linked selection."
-                  },
-                  "chmm": {
-                    "description": "ChromHMM state coverage at the position, keyed by state (enh, het, quies, tssa and the rest). The regulatory context."
-                  },
-                  "chrom": {
-                    "description": "Chromosome, as CADD records it."
-                  },
-                  "consdetail": {
-                    "type": [
-                      "array",
-                      "null",
-                      "string"
-                    ],
-                    "description": "Consequence detail, e.g. 'intergenic'."
-                  },
-                  "consequence": {
-                    "type": [
-                      "array",
-                      "null",
-                      "string"
-                    ],
-                    "description": "CADD's consequence term for the variant, e.g. 'DOWNSTREAM', 'NON_SYNONYMOUS'."
-                  },
-                  "consscore": {
-                    "type": [
-                      "array",
-                      "integer",
-                      "null"
-                    ],
-                    "description": "CADD's numeric consequence severity rank."
-                  },
-                  "cpg": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
-                    "description": "CpG content of the surrounding window."
-                  },
-                  "dna": {
-                    "description": "DNA shape features at the position: helt, mgw, prot, roll."
-                  },
-                  "encode": {
-                    "description": "ENCODE signal at the position: h3k27ac, h3k4me1, h3k4me3 and nucleosome occupancy."
-                  },
-                  "fitcons": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
-                    "description": "fitCons functional-constraint score, e.g. 0.065712: the fraction of sites in this class under selection."
-                  },
-                  "gc": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
-                    "description": "GC content of the surrounding window, e.g. 0.29."
-                  },
-                  "gerp": {
-                    "description": "GERP constraint scores: `n` the neutral rate and `s` the observed substitution deficit."
-                  },
-                  "isderived": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "'TRUE' when the alternate allele is the derived one."
-                  },
-                  "isknownvariant": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "'TRUE' when the variant was already in the training data - a CADD score on a known variant is not an independent prediction."
-                  },
-                  "istv": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "'TRUE' for a transversion, 'FALSE' for a transition."
-                  },
-                  "length": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "description": "Length of the change; 0 for a substitution."
-                  },
-                  "mapability": {
-                    "description": "Mappability at 20bp and 35bp read lengths. Low mappability means the call itself is less trustworthy, which is a caveat on everything else."
-                  },
-                  "min_dist_tse": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "description": "Distance to the nearest transcription end site."
-                  },
-                  "min_dist_tss": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "description": "Distance to the nearest transcription start site, e.g. 24354."
-                  },
-                  "motif": {
-                    "description": "Transcription-factor motif evidence: distance to the motif and how much it overlaps."
-                  },
-                  "mutindex": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "description": "Mutability index for the position."
-                  },
-                  "phast_cons": {
-                    "description": "PhastCons conservation probabilities, per clade: mammalian, primate, vertebrate."
-                  },
-                  "phylop": {
-                    "description": "PhyloP conservation scores, per clade: mammalian, primate, vertebrate. Positive means conserved. One of the main inputs to the CADD score, and a caller checking whether a position is constrained needs it directly."
-                  },
-                  "pos": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ],
-                    "description": "Position on that chromosome."
-                  },
-                  "rawscore": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
-                    "description": "CADD's raw deleteriousness score, e.g. -0.106892. Unscaled: compare it only within one CADD version. The PHRED-scaled form is the one usually quoted, and neither was declared."
-                  },
-                  "ref": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Reference allele."
-                  },
-                  "segway": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Segway genome-segmentation label for the position, e.g. 'F0'."
-                  },
-                  "type": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Variant type, e.g. 'SNV'."
-                  }
-                }
-              },
-              "_score": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "description": "This hit's relevance score; hits come back in descending order of it."
-              },
-              "gnomad_genome": {
-                "description": "gnomAD genome frequencies for the variant: overall allele frequency, allele count and number, and the per-population breakdown. An allele that is rare overall and common in one population is the case this block exists to show."
               }
+            },
+            "max_score": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Highest relevance score among the hits, from MyVariant's Elasticsearch backend."
             }
+          },
+          "not": {
+            "required": [
+              "error"
+            ]
           }
         },
-        "max_score": {
-          "type": [
-            "number",
-            "null"
+        {
+          "type": "object",
+          "description": "A failed request to MyVariant, or a rejected argument. Carries no data.",
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "error"
+              ]
+            },
+            "error": {
+              "type": "string",
+              "description": "What failed, as text."
+            },
+            "error_code": {
+              "type": "string",
+              "enum": [
+                "tls_error",
+                "timeout",
+                "connection_error",
+                "http_error",
+                "invalid_response",
+                "request_failed"
+              ],
+              "description": "Present when the request itself failed. Absent when an argument was rejected before any request was made."
+            },
+            "request_host": {
+              "type": "string",
+              "description": "The host the failed request was sent to, e.g. 'myvariant.info'."
+            },
+            "coordinate_assembly": {
+              "type": "string",
+              "enum": [
+                "hg19 (GRCh37)",
+                "hg38 (GRCh38)"
+              ],
+              "description": "The assembly the failed request was bound to. A failure is never read in another frame."
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "certificate_hostname_mismatch",
+                "certificate_verify_failed",
+                "tls_handshake_failed",
+                "hostname_resolution_failed"
+              ],
+              "description": "Only with error_code 'tls_error': why the HTTPS endpoint could not be reached securely."
+            },
+            "hint": {
+              "type": "string",
+              "description": "Only with `reason`: what to check, from the same deployment. TLS verification is never disabled and the endpoint is never swapped."
+            }
+          },
+          "required": [
+            "error"
           ],
-          "description": "Highest relevance score among the hits, from MyVariant's Elasticsearch backend."
+          "dependencies": {
+            "reason": [
+              "hint"
+            ],
+            "hint": [
+              "reason"
+            ]
+          }
         }
-      }
+      ]
     }
   },
   {
     "name": "MyVariant_get_variant_annotation",
-    "description": "Get detailed annotations for a specific variant by its HGVS ID (e.g., 'chr1:g.2186318G>A') or rsID. Returns information from dbSNP, ClinVar, CADD, and other sources. Coordinates default to hg19/GRCh37 -- set assembly='hg38' for hg38/GRCh38 (e.g. rs4244285 is chr10:g.96541616G>C on hg19 and chr10:g.94781859G>C on hg38). An HGVS variant_id must be written in the SAME assembly you request: this endpoint looks ids up verbatim and never lifts coordinates over, so an hg19 id with assembly='hg38' is a 404, not a translation. An rsID works in either assembly. The response reports the frame in a top-level 'coordinate_assembly' key. MyVariant sometimes files several records under one rsID and resolves the rsID to the highest-scoring one, which can be an identifier-only stub; when that happens the sibling records that do carry the requested fields are reported in the top-level 'sibling_records_with_requested_fields', 'sibling_variant_ids_with_requested_fields' and 'sibling_record_note' keys, and 'data' still holds the record MyVariant resolved.",
+    "description": "Get detailed annotations for a specific variant by its HGVS ID (e.g., 'chr1:g.2186318G>A') or rsID. Returns information from dbSNP, ClinVar, CADD, and other sources. Coordinates default to hg19/GRCh37 -- set assembly='hg38' for hg38/GRCh38 (e.g. rs4244285 is chr10:g.96541616G>C on hg19 and chr10:g.94781859G>C on hg38). An HGVS variant_id must be written in the SAME assembly you request: this endpoint looks ids up verbatim and never lifts coordinates over, so an hg19 id with assembly='hg38' is a 404, not a translation. An rsID works in either assembly. The response reports the frame in a top-level 'coordinate_assembly' key. MyVariant sometimes files several records under one rsID and resolves the rsID to the highest-scoring one, which can be an identifier-only stub; when that happens the sibling records that do carry the requested fields are reported in the top-level 'sibling_records_with_requested_fields', 'sibling_variant_ids_with_requested_fields' and 'sibling_record_note' keys, and 'data' still holds the record MyVariant resolved. Worked hg38 example (verified 2026-12-07): variant_id='chr2:g.128318254G>T' (HS6ST1 NM_004807.3:c.310C>A, p.Arg104Ser) with assembly='hg38' and fields='dbnsfp.revel.score,vcf.ref,vcf.alt' returns dbnsfp.revel.score 0.774 with vcf.ref G and vcf.alt T. Ask for the score and for vcf.ref,vcf.alt together, then match both REF and ALT against the alleles you mean before using it: a prediction belongs to one allele, and at chr2:128318254 MyVariant also files G>C and G>A. `_id` is MyVariant's provider identifier for the record, not a cross-database accession: it is the HGVS string in the requested assembly and it identifies the record to MyVariant only. The same string files different records under the two assemblies (chr2:g.128318254G>A resolves to an HS6ST1 record with assembly='hg38' and to a different record without it), so an `_id` means something only together with the coordinate_assembly beside it, and no other database is guaranteed to share it as a key. A failed request to MyVariant returns {status: 'error', coordinate_assembly, error, error_code, request_host} and no data. error_code is one of `tls_error`, `timeout`, `connection_error`, `http_error`, `invalid_response`, `request_failed`. `tls_error` means the HTTPS endpoint could not be reached securely: it carries a `reason` (certificate_hostname_mismatch, certificate_verify_failed, tls_handshake_failed or hostname_resolution_failed) and a `hint`, `request_host` names the host that was asked, and coordinate_assembly is still the frame the request was bound to, so a failure can never be read in another assembly. TLS verification is never disabled and the endpoint is never swapped for another host or for plain HTTP: a `tls_error` is a property of the path from this deployment to that host and is diagnosed from the same environment, not bypassed. An HGVS id with no record in the requested assembly is a 404, reported as `http_error` with text naming the id and the assembly. A rejected argument (a missing query or variant_id, an unknown assembly, an out-of-range page) returns only {status: 'error', error}.",
     "parameter": {
       "type": "object",
       "properties": {
@@ -795,282 +873,357 @@
       }
     ],
     "return_schema": {
-      "type": "object",
-      "properties": {
-        "_id": {
-          "type": "string"
-        },
-        "dbsnp": {
+      "oneOf": [
+        {
           "type": "object",
           "properties": {
-            "rsid": {
-              "type": "string"
+            "_id": {
+              "type": "string",
+              "description": "MyVariant's provider identifier for the record (HGVS form in the requested assembly), not a cross-database accession."
             },
-            "gene": {
-              "type": "object"
+            "dbsnp": {
+              "type": "object",
+              "properties": {
+                "rsid": {
+                  "type": "string"
+                },
+                "gene": {
+                  "type": "object"
+                },
+                "alleles": {
+                  "type": "array"
+                },
+                "_license": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Licence URL for the dbSNP data."
+                },
+                "alt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Alternate allele."
+                },
+                "chrom": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Chromosome, as dbSNP records it."
+                },
+                "dbsnp_build": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "dbSNP build the record comes from, e.g. 156. rsIDs are merged and retired between builds, so this dates the record."
+                },
+                "hg19": {
+                  "description": "The variant's hg19/GRCh37 coordinates, as start and end. The top-level coordinates are hg38, so this is what a GRCh37 pipeline needs - and conflating the two is a silent error."
+                },
+                "ref": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Reference allele."
+                },
+                "vartype": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Variant type, e.g. 'snv', 'del', 'ins'."
+                }
+              }
             },
-            "alleles": {
-              "type": "array"
+            "clinvar": {
+              "type": "object",
+              "description": "ClinVar clinical significance and condition data"
             },
-            "_license": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Licence URL for the dbSNP data."
+            "cadd": {
+              "type": "object",
+              "properties": {
+                "phred": {
+                  "type": "number",
+                  "description": "CADD Phred-scaled score (>20 = top 1% damaging)"
+                },
+                "consequence": {
+                  "type": "string"
+                },
+                "1000g": {
+                  "description": "1000 Genomes allele frequencies as CADD recorded them, overall and per super-population (afr, amr, eur)."
+                },
+                "_license": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Licence URL for the CADD data."
+                },
+                "alt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Alternate allele."
+                },
+                "anc": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Inferred ancestral allele, e.g. 'G'. Differs from `ref` where the reference carries the derived allele."
+                },
+                "annotype": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "What the position is, e.g. 'Intergenic', 'CodingTranscript'. The context every other CADD field has to be read in."
+                },
+                "bstatistic": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Background-selection statistic, e.g. 802. Low values mean strong linked selection."
+                },
+                "chmm": {
+                  "description": "ChromHMM state coverage at the position, keyed by state (enh, het, quies, tssa and the rest). The regulatory context."
+                },
+                "chrom": {
+                  "description": "Chromosome, as CADD records it."
+                },
+                "consdetail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Consequence detail, e.g. 'intergenic'."
+                },
+                "consscore": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "CADD's numeric consequence severity rank."
+                },
+                "cpg": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "CpG content of the surrounding window."
+                },
+                "dna": {
+                  "description": "DNA shape features at the position: helt, mgw, prot, roll."
+                },
+                "encode": {
+                  "description": "ENCODE signal at the position: h3k27ac, h3k4me1, h3k4me3 and nucleosome occupancy."
+                },
+                "fitcons": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "fitCons functional-constraint score, e.g. 0.065712: the fraction of sites in this class under selection."
+                },
+                "gc": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "GC content of the surrounding window, e.g. 0.29."
+                },
+                "gerp": {
+                  "description": "GERP constraint scores: `n` the neutral rate and `s` the observed substitution deficit."
+                },
+                "isderived": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "'TRUE' when the alternate allele is the derived one."
+                },
+                "isknownvariant": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "'TRUE' when the variant was already in the training data - a CADD score on a known variant is not an independent prediction."
+                },
+                "istv": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "'TRUE' for a transversion, 'FALSE' for a transition."
+                },
+                "length": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Length of the change; 0 for a substitution."
+                },
+                "mapability": {
+                  "description": "Mappability at 20bp and 35bp read lengths. Low mappability means the call itself is less trustworthy, which is a caveat on everything else."
+                },
+                "min_dist_tse": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Distance to the nearest transcription end site."
+                },
+                "min_dist_tss": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Distance to the nearest transcription start site, e.g. 24354."
+                },
+                "motif": {
+                  "description": "Transcription-factor motif evidence: distance to the motif and how much it overlaps."
+                },
+                "mutindex": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Mutability index for the position."
+                },
+                "phast_cons": {
+                  "description": "PhastCons conservation probabilities, per clade: mammalian, primate, vertebrate."
+                },
+                "phylop": {
+                  "description": "PhyloP conservation scores, per clade: mammalian, primate, vertebrate. Positive means conserved. One of the main inputs to the CADD score, and a caller checking whether a position is constrained needs it directly."
+                },
+                "pos": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Position on that chromosome."
+                },
+                "rawscore": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "CADD's raw deleteriousness score, e.g. -0.106892. Unscaled: compare it only within one CADD version. The PHRED-scaled form is the one usually quoted, and neither was declared."
+                },
+                "ref": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Reference allele."
+                },
+                "segway": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Segway genome-segmentation label for the position, e.g. 'F0'."
+                },
+                "type": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Variant type, e.g. 'SNV'."
+                }
+              }
             },
-            "alt": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Alternate allele."
+            "gnomad_genome": {
+              "type": "object",
+              "description": "gnomAD genome allele frequencies"
             },
-            "chrom": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Chromosome, as dbSNP records it."
-            },
-            "dbsnp_build": {
+            "_version": {
               "type": [
                 "integer",
                 "null"
               ],
-              "description": "dbSNP build the record comes from, e.g. 156. rsIDs are merged and retired between builds, so this dates the record."
-            },
-            "hg19": {
-              "description": "The variant's hg19/GRCh37 coordinates, as start and end. The top-level coordinates are hg38, so this is what a GRCh37 pipeline needs - and conflating the two is a silent error."
-            },
-            "ref": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Reference allele."
-            },
-            "vartype": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Variant type, e.g. 'snv', 'del', 'ins'."
+              "description": "MyVariant's internal document version for the record."
             }
+          },
+          "not": {
+            "required": [
+              "error"
+            ]
           }
         },
-        "clinvar": {
+        {
           "type": "object",
-          "description": "ClinVar clinical significance and condition data"
-        },
-        "cadd": {
-          "type": "object",
+          "description": "A failed request to MyVariant, or a rejected argument. Carries no data.",
           "properties": {
-            "phred": {
-              "type": "number",
-              "description": "CADD Phred-scaled score (>20 = top 1% damaging)"
+            "status": {
+              "type": "string",
+              "enum": [
+                "error"
+              ]
             },
-            "consequence": {
-              "type": "string"
+            "error": {
+              "type": "string",
+              "description": "What failed, as text."
             },
-            "1000g": {
-              "description": "1000 Genomes allele frequencies as CADD recorded them, overall and per super-population (afr, amr, eur)."
-            },
-            "_license": {
-              "type": [
-                "string",
-                "null"
+            "error_code": {
+              "type": "string",
+              "enum": [
+                "tls_error",
+                "timeout",
+                "connection_error",
+                "http_error",
+                "invalid_response",
+                "request_failed"
               ],
-              "description": "Licence URL for the CADD data."
+              "description": "Present when the request itself failed. Absent when an argument was rejected before any request was made."
             },
-            "alt": {
-              "type": [
-                "string",
-                "null"
+            "request_host": {
+              "type": "string",
+              "description": "The host the failed request was sent to, e.g. 'myvariant.info'."
+            },
+            "coordinate_assembly": {
+              "type": "string",
+              "enum": [
+                "hg19 (GRCh37)",
+                "hg38 (GRCh38)"
               ],
-              "description": "Alternate allele."
+              "description": "The assembly the failed request was bound to. A failure is never read in another frame."
             },
-            "anc": {
-              "type": [
-                "string",
-                "null"
+            "reason": {
+              "type": "string",
+              "enum": [
+                "certificate_hostname_mismatch",
+                "certificate_verify_failed",
+                "tls_handshake_failed",
+                "hostname_resolution_failed"
               ],
-              "description": "Inferred ancestral allele, e.g. 'G'. Differs from `ref` where the reference carries the derived allele."
+              "description": "Only with error_code 'tls_error': why the HTTPS endpoint could not be reached securely."
             },
-            "annotype": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "What the position is, e.g. 'Intergenic', 'CodingTranscript'. The context every other CADD field has to be read in."
-            },
-            "bstatistic": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "description": "Background-selection statistic, e.g. 802. Low values mean strong linked selection."
-            },
-            "chmm": {
-              "description": "ChromHMM state coverage at the position, keyed by state (enh, het, quies, tssa and the rest). The regulatory context."
-            },
-            "chrom": {
-              "description": "Chromosome, as CADD records it."
-            },
-            "consdetail": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Consequence detail, e.g. 'intergenic'."
-            },
-            "consscore": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "description": "CADD's numeric consequence severity rank."
-            },
-            "cpg": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "description": "CpG content of the surrounding window."
-            },
-            "dna": {
-              "description": "DNA shape features at the position: helt, mgw, prot, roll."
-            },
-            "encode": {
-              "description": "ENCODE signal at the position: h3k27ac, h3k4me1, h3k4me3 and nucleosome occupancy."
-            },
-            "fitcons": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "description": "fitCons functional-constraint score, e.g. 0.065712: the fraction of sites in this class under selection."
-            },
-            "gc": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "description": "GC content of the surrounding window, e.g. 0.29."
-            },
-            "gerp": {
-              "description": "GERP constraint scores: `n` the neutral rate and `s` the observed substitution deficit."
-            },
-            "isderived": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "'TRUE' when the alternate allele is the derived one."
-            },
-            "isknownvariant": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "'TRUE' when the variant was already in the training data - a CADD score on a known variant is not an independent prediction."
-            },
-            "istv": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "'TRUE' for a transversion, 'FALSE' for a transition."
-            },
-            "length": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "description": "Length of the change; 0 for a substitution."
-            },
-            "mapability": {
-              "description": "Mappability at 20bp and 35bp read lengths. Low mappability means the call itself is less trustworthy, which is a caveat on everything else."
-            },
-            "min_dist_tse": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "description": "Distance to the nearest transcription end site."
-            },
-            "min_dist_tss": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "description": "Distance to the nearest transcription start site, e.g. 24354."
-            },
-            "motif": {
-              "description": "Transcription-factor motif evidence: distance to the motif and how much it overlaps."
-            },
-            "mutindex": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "description": "Mutability index for the position."
-            },
-            "phast_cons": {
-              "description": "PhastCons conservation probabilities, per clade: mammalian, primate, vertebrate."
-            },
-            "phylop": {
-              "description": "PhyloP conservation scores, per clade: mammalian, primate, vertebrate. Positive means conserved. One of the main inputs to the CADD score, and a caller checking whether a position is constrained needs it directly."
-            },
-            "pos": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "description": "Position on that chromosome."
-            },
-            "rawscore": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "description": "CADD's raw deleteriousness score, e.g. -0.106892. Unscaled: compare it only within one CADD version. The PHRED-scaled form is the one usually quoted, and neither was declared."
-            },
-            "ref": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Reference allele."
-            },
-            "segway": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Segway genome-segmentation label for the position, e.g. 'F0'."
-            },
-            "type": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Variant type, e.g. 'SNV'."
+            "hint": {
+              "type": "string",
+              "description": "Only with `reason`: what to check, from the same deployment. TLS verification is never disabled and the endpoint is never swapped."
             }
-          }
-        },
-        "gnomad_genome": {
-          "type": "object",
-          "description": "gnomAD genome allele frequencies"
-        },
-        "_version": {
-          "type": [
-            "integer",
-            "null"
+          },
+          "required": [
+            "error"
           ],
-          "description": "MyVariant's internal document version for the record."
+          "dependencies": {
+            "reason": [
+              "hint"
+            ],
+            "hint": [
+              "reason"
+            ]
+          }
         }
-      }
+      ]
     }
   },
   {
@@ -2025,7 +2178,7 @@
   },
   {
     "name": "MyVariant_get_pathogenicity_scores",
-    "description": "Get comprehensive pathogenicity prediction scores for a variant from dbNSFP. Returns REVEL, CADD, AlphaMissense, SIFT, PolyPhen-2, MetaRNN, GERP, PhyloP, and PhastCons scores in a single call. Use this when MyVariant_query_variants does not return dbnsfp data, or when you specifically need REVEL/AlphaMissense scores for ACMG PP3/BP4 classification. Coordinates default to hg19/GRCh37 -- set assembly='hg38' for hg38/GRCh38 (e.g. rs4244285 is chr10:g.96541616G>C on hg19 and chr10:g.94781859G>C on hg38). An HGVS variant_id must be written in the SAME assembly you request: this endpoint looks ids up verbatim and never lifts coordinates over, so an hg19 id with assembly='hg38' is a 404, not a translation. An rsID works in either assembly. The response reports the frame in a top-level 'coordinate_assembly' key. MyVariant sometimes files several records under one rsID and resolves the rsID to the highest-scoring one, which can be an identifier-only stub; when that happens the sibling records that do carry the requested fields are reported in the top-level 'sibling_records_with_requested_fields', 'sibling_variant_ids_with_requested_fields' and 'sibling_record_note' keys, and 'data' still holds the record MyVariant resolved.",
+    "description": "Get comprehensive pathogenicity prediction scores for a variant from dbNSFP. Returns REVEL, CADD, AlphaMissense, SIFT, PolyPhen-2, MetaRNN, GERP, PhyloP, and PhastCons scores in a single call. Use this when MyVariant_query_variants does not return dbnsfp data, or when you specifically need REVEL/AlphaMissense scores for ACMG PP3/BP4 classification. Coordinates default to hg19/GRCh37 -- set assembly='hg38' for hg38/GRCh38 (e.g. rs4244285 is chr10:g.96541616G>C on hg19 and chr10:g.94781859G>C on hg38). An HGVS variant_id must be written in the SAME assembly you request: this endpoint looks ids up verbatim and never lifts coordinates over, so an hg19 id with assembly='hg38' is a 404, not a translation. An rsID works in either assembly. The response reports the frame in a top-level 'coordinate_assembly' key. MyVariant sometimes files several records under one rsID and resolves the rsID to the highest-scoring one, which can be an identifier-only stub; when that happens the sibling records that do carry the requested fields are reported in the top-level 'sibling_records_with_requested_fields', 'sibling_variant_ids_with_requested_fields' and 'sibling_record_note' keys, and 'data' still holds the record MyVariant resolved. Worked hg38 example (verified 2026-12-07): variant_id='chr2:g.128318254G>T' (HS6ST1 NM_004807.3:c.310C>A, p.Arg104Ser) with assembly='hg38' and fields='dbnsfp.revel.score,vcf.ref,vcf.alt' returns dbnsfp.revel.score 0.774 with vcf.ref G and vcf.alt T. Ask for the score and for vcf.ref,vcf.alt together, then match both REF and ALT against the alleles you mean before using it: a prediction belongs to one allele, and at chr2:128318254 MyVariant also files G>C and G>A. `_id` is MyVariant's provider identifier for the record, not a cross-database accession: it is the HGVS string in the requested assembly and it identifies the record to MyVariant only. The same string files different records under the two assemblies (chr2:g.128318254G>A resolves to an HS6ST1 record with assembly='hg38' and to a different record without it), so an `_id` means something only together with the coordinate_assembly beside it, and no other database is guaranteed to share it as a key. A failed request to MyVariant returns {status: 'error', coordinate_assembly, error, error_code, request_host} and no data. error_code is one of `tls_error`, `timeout`, `connection_error`, `http_error`, `invalid_response`, `request_failed`. `tls_error` means the HTTPS endpoint could not be reached securely: it carries a `reason` (certificate_hostname_mismatch, certificate_verify_failed, tls_handshake_failed or hostname_resolution_failed) and a `hint`, `request_host` names the host that was asked, and coordinate_assembly is still the frame the request was bound to, so a failure can never be read in another assembly. TLS verification is never disabled and the endpoint is never swapped for another host or for plain HTTP: a `tls_error` is a property of the path from this deployment to that host and is diagnosed from the same environment, not bypassed. An HGVS id with no record in the requested assembly is a 404, reported as `http_error` with text naming the id and the assembly. A rejected argument (a missing query or variant_id, an unknown assembly, an out-of-range page) returns only {status: 'error', error}.",
     "parameter": {
       "type": "object",
       "properties": {
@@ -2035,7 +2188,7 @@
         },
         "fields": {
           "type": "string",
-          "description": "Fields to return (pre-configured for pathogenicity scores)",
+          "description": "Fields to return (pre-configured for pathogenicity scores). Add vcf.ref,vcf.alt to confirm the alleles a score belongs to.",
           "default": "dbnsfp.revel.score,cadd.phred,dbnsfp.alphamissense.score,dbnsfp.alphamissense.pred,dbnsfp.sift.score,dbnsfp.sift.pred,dbnsfp.polyphen2.hdiv.score,dbnsfp.polyphen2.hdiv.pred,dbnsfp.metarnn.score,dbnsfp.metarnn.pred,cadd.gerp.rs,dbnsfp.phylop.100way_vertebrate.rankscore,dbnsfp.phastcons.100way_vertebrate.rankscore,dbnsfp.vest4.score,dbnsfp.mutationtaster.pred,clinvar.rcv.clinical_significance,dbsnp.rsid"
         },
         "assembly": {
@@ -2062,6 +2215,10 @@
       },
       {
         "variant_id": "chr7:g.140453136A>T"
+      },
+      {
+        "variant_id": "chr2:g.128318254G>T",
+        "assembly": "hg38"
       }
     ],
     "return_schema": {
@@ -2079,7 +2236,7 @@
                 "string",
                 "null"
               ],
-              "description": "MyVariant's identifier for the variant, in HGVS genomic form, e.g. 'chr16:g.23635348A>C'."
+              "description": "MyVariant's provider identifier for the record, in HGVS genomic form, e.g. 'chr16:g.23635348A>C'; not a cross-database accession."
             },
             "_version": {
               "type": [
@@ -2529,14 +2686,68 @@
         },
         {
           "type": "object",
+          "description": "A failed request to MyVariant, or a rejected argument. Carries no data.",
           "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "error"
+              ]
+            },
             "error": {
-              "type": "string"
+              "type": "string",
+              "description": "What failed, as text."
+            },
+            "error_code": {
+              "type": "string",
+              "enum": [
+                "tls_error",
+                "timeout",
+                "connection_error",
+                "http_error",
+                "invalid_response",
+                "request_failed"
+              ],
+              "description": "Present when the request itself failed. Absent when an argument was rejected before any request was made."
+            },
+            "request_host": {
+              "type": "string",
+              "description": "The host the failed request was sent to, e.g. 'myvariant.info'."
+            },
+            "coordinate_assembly": {
+              "type": "string",
+              "enum": [
+                "hg19 (GRCh37)",
+                "hg38 (GRCh38)"
+              ],
+              "description": "The assembly the failed request was bound to. A failure is never read in another frame."
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "certificate_hostname_mismatch",
+                "certificate_verify_failed",
+                "tls_handshake_failed",
+                "hostname_resolution_failed"
+              ],
+              "description": "Only with error_code 'tls_error': why the HTTPS endpoint could not be reached securely."
+            },
+            "hint": {
+              "type": "string",
+              "description": "Only with `reason`: what to check, from the same deployment. TLS verification is never disabled and the endpoint is never swapped."
             }
           },
           "required": [
             "error"
-          ]
+          ],
+          "dependencies": {
+            "reason": [
+              "hint"
+            ],
+            "hint": [
+              "reason"
+            ]
+          }
         }
       ]
     }

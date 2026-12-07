@@ -9,8 +9,11 @@ API Documentation: https://mygene.info/doc
 """
 
 import re
+import socket
+from typing import Dict, Any, Optional, List, Tuple
+from urllib.parse import urlparse
+
 import requests
-from typing import Dict, Any, Optional, List
 from .base_tool import BaseTool
 from .tool_registry import register_tool
 
@@ -92,6 +95,177 @@ def _paged_query_result(
 # An rsID resolves in either assembly and to any number of records; an HGVS id
 # does neither. Several MyVariant behaviours below fork on this distinction.
 RSID_PATTERN = re.compile(r"^rs\d+$", re.IGNORECASE)
+
+
+# --- MyVariant transport failures --------------------------------------------
+#
+# MyVariant.info is reached over HTTPS at one fixed host, and every failure
+# below the HTTP layer used to come back as one string, "MyVariant.info API
+# request failed: ...". A report of
+#
+#   certificate verify failed: Hostname mismatch, certificate is not valid
+#   for 'myvariant.info'
+#
+# was therefore indistinguishable from a timeout or a reset, and nothing in
+# the receipt named the host or the assembly the request had been bound to.
+# That report could not be reproduced afterwards: on 2026-12-07 the public
+# endpoint served a valid certificate for myvariant.info and *.myvariant.info
+# (Amazon RSA 2048 M01, valid 2026-09-06 to 2027-03-22, verify code 0). That
+# is exactly why the failure needs its own code with the request host beside
+# it -- the next occurrence has to be recognisable from the receipt alone.
+#
+# What is deliberately not done: TLS verification is never disabled, the
+# endpoint is never swapped for another host or for plain HTTP, and nothing is
+# retried over an insecure channel. A certificate that does not verify is a
+# fact about the path between this deployment and the host, and bypassing it
+# would return data whose provenance could not be vouched for.
+
+MYVARIANT_TLS_ERROR = "tls_error"
+
+# Why an HTTPS endpoint could not be reached securely, in order of specificity.
+MYVARIANT_TLS_REASONS = (
+    "certificate_hostname_mismatch",
+    "certificate_verify_failed",
+    "tls_handshake_failed",
+    "hostname_resolution_failed",
+)
+
+_TLS_HINTS = {
+    "certificate_hostname_mismatch": (
+        "The certificate served for {host} does not name that host, so the "
+        "connection was not trusted and no data was returned. TLS verification is "
+        "never disabled and the endpoint is never swapped. From the SAME deployment, "
+        "compare the certificate with the host: openssl s_client -connect {host}:443 "
+        "-servername {host} </dev/null | openssl x509 -noout -subject -issuer -dates "
+        "-ext subjectAltName -- then check the proxy, VPN or DNS path the server uses."
+    ),
+    "certificate_verify_failed": (
+        "The certificate chain from {host} did not verify here (expired, self-signed, "
+        "untrusted or re-signed by an intercepting proxy, or a CA missing from this "
+        "environment). TLS verification is never disabled and the endpoint is never "
+        "swapped. From the SAME deployment inspect the chain: openssl s_client -connect "
+        "{host}:443 -servername {host} -showcerts </dev/null | openssl x509 -noout "
+        "-subject -issuer -dates -- and check which CA bundle the server process uses."
+    ),
+    "tls_handshake_failed": (
+        "The TLS handshake with {host} failed (for example a protocol version error or "
+        "a connection closed mid-handshake). TLS verification is never disabled and "
+        "the endpoint is never swapped. Check the proxy, VPN or firewall between this "
+        "deployment and {host}."
+    ),
+    "hostname_resolution_failed": (
+        "{host} could not be resolved from this deployment, so no request was made. "
+        "Check DNS, and any proxy or VPN the server uses, from the SAME environment."
+    ),
+}
+
+# Text markers of a name-resolution failure, read only when the exception
+# chain does not already say so (requests wraps urllib3's NameResolutionError,
+# which wraps socket.gaierror).
+_NAME_RESOLUTION_MARKERS = (
+    "failed to resolve",
+    "nameresolutionerror",
+    "nodename nor servname provided",
+    "getaddrinfo failed",
+    "name resolution",
+    "no address associated with hostname",
+)
+
+
+# requests >= 2.27 raises its own JSONDecodeError from `response.json()`. It is
+# checked for by that class and not as a ValueError: InvalidURL is a ValueError
+# too. On older requests a non-JSON body raises a bare ValueError, which is not
+# a RequestException and so never reaches the classifier.
+_JSON_DECODE_ERROR = getattr(requests.exceptions, "JSONDecodeError", None)
+
+
+def _request_host(base_url: str) -> str:
+    """The host a request is sent to."""
+    return urlparse(base_url).hostname or base_url
+
+
+def _is_name_resolution_failure(exc: BaseException) -> bool:
+    """True when a connection error is about resolving the host, not reaching it."""
+    pending = [exc]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, socket.gaierror) or type(current).__name__ in {
+            "NameResolutionError",
+            "gaierror",
+        }:
+            return True
+        pending.extend(
+            arg
+            for arg in getattr(current, "args", ())
+            if isinstance(arg, BaseException)
+        )
+        for attribute in ("reason", "__cause__", "__context__"):
+            nested = getattr(current, attribute, None)
+            if isinstance(nested, BaseException):
+                pending.append(nested)
+    text = str(exc).lower()
+    return any(marker in text for marker in _NAME_RESOLUTION_MARKERS)
+
+
+def classify_myvariant_failure(exc: BaseException) -> Tuple[str, Optional[str]]:
+    """``(error_code, reason)`` for a failed MyVariant request.
+
+    ``tls_error`` is the code for every failure that keeps the HTTPS endpoint
+    from being reached securely, and ``reason`` keeps those apart: a
+    certificate that does not name the host, one that does not verify, a
+    handshake that fails, or a host that cannot be resolved at all. Every
+    other request failure gets a plain code and no reason.
+    """
+    if isinstance(exc, requests.exceptions.SSLError):
+        text = str(exc).lower()
+        if "hostname mismatch" in text or "certificate is not valid for" in text:
+            return MYVARIANT_TLS_ERROR, "certificate_hostname_mismatch"
+        if "certificate_verify_failed" in text:
+            return MYVARIANT_TLS_ERROR, "certificate_verify_failed"
+        return MYVARIANT_TLS_ERROR, "tls_handshake_failed"
+    if isinstance(exc, requests.exceptions.ConnectionError) and (
+        _is_name_resolution_failure(exc)
+    ):
+        return MYVARIANT_TLS_ERROR, "hostname_resolution_failed"
+    # ConnectTimeout is both a ConnectionError and a Timeout: it is a timeout.
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "timeout", None
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "connection_error", None
+    if isinstance(exc, requests.exceptions.HTTPError):
+        return "http_error", None
+    # A 200 whose body is not JSON (a maintenance page, a truncated reply).
+    if _JSON_DECODE_ERROR is not None and isinstance(exc, _JSON_DECODE_ERROR):
+        return "invalid_response", None
+    return "request_failed", None
+
+
+def _myvariant_failure(
+    exc: BaseException, label: str, base_url: str, message: Optional[str] = None
+) -> Dict[str, Any]:
+    """The failure envelope for one MyVariant request.
+
+    The assembly label the request was bound to is kept, so a failure can never
+    be read in another frame, and the request host is named so a certificate
+    or hostname problem can be checked against the right machine.
+    """
+    code, reason = classify_myvariant_failure(exc)
+    host = _request_host(base_url)
+    error: Dict[str, Any] = {
+        "status": "error",
+        "coordinate_assembly": label,
+        "error": message or f"MyVariant.info API request failed: {str(exc)}",
+        "error_code": code,
+        "request_host": host,
+    }
+    if reason is not None:
+        error["reason"] = reason
+        error["hint"] = _TLS_HINTS[reason].format(host=host)
+    return error
 
 
 @register_tool("MyGeneTool")
@@ -360,11 +534,7 @@ class MyVariantTool(BaseTool):
             )
             return {"coordinate_assembly": label, **result}
         except requests.RequestException as e:
-            return {
-                "status": "error",
-                "coordinate_assembly": label,
-                "error": f"MyVariant.info API request failed: {str(e)}",
-            }
+            return self._failure(e, label)
 
     def _declared_fields_default(self) -> str:
         """The `fields` default this tool instance declares in its schema.
@@ -414,14 +584,15 @@ class MyVariantTool(BaseTool):
                 timeout=self.timeout,
             )
             response.raise_for_status()
+            # Read inside the guard: a 200 whose body is not JSON is a failed
+            # request too and keeps its assembly label like any other, instead
+            # of escaping as an uncaught exception.
+            payload = response.json()
         except requests.RequestException as e:
-            return {
-                "status": "error",
-                "coordinate_assembly": label,
-                "error": self._get_variant_error(e, variant_id, assembly),
-            }
+            return self._failure(
+                e, label, self._get_variant_error(e, variant_id, assembly)
+            )
 
-        payload = response.json()
         result = {
             "status": "success",
             "coordinate_assembly": label,
@@ -431,6 +602,12 @@ class MyVariantTool(BaseTool):
             self._sibling_annotation_records(payload, variant_id, fields, assembly)
         )
         return result
+
+    def _failure(
+        self, exc: BaseException, label: str, message: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """The failure envelope: the legacy text, plus a code, the host and the assembly."""
+        return _myvariant_failure(exc, label, self.MYVARIANT_BASE_URL, message)
 
     def _get_variant_error(self, exc: Exception, variant_id: str, assembly: str) -> str:
         """Name the assembly/id mismatch, which is the usual cause of a 404 here.
