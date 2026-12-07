@@ -452,6 +452,7 @@ def _drive(mode, state_dir):
             ],
             env={
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PYTHONHASHSEED": "1" if mode == "direct" else "2",
                 "PYTHONUNBUFFERED": "1",
                 "TOOLUNIVERSE_LIGHT_IMPORT": "1",
             },
@@ -905,15 +906,14 @@ def test_calculator_pauses_on_one_observation_under_two_codes(mode):
     assert "total_score" not in data, "no fabricated score on a pause"
     assert _reasons(both) == ["duplicate_scoring_facts"]
     (reason,) = data["review_reasons"]
-    detail = reason["detail"]
-    assert set(detail) == {"shared_evidence_ids", "note"}
-    assert set(detail["shared_evidence_ids"]) == {OBSERVATION}
-    assert sorted(detail["shared_evidence_ids"][OBSERVATION]) == ["PM1", "PP2"]
-    assert detail["note"] == (
-        "the same scoring fact underlies multiple codes; same-paper distinct "
-        "facts are not automatically duplicates -- review whether each code "
-        "is independently supported"
-    )
+    assert reason["detail"] == {
+        "shared_evidence_ids": {OBSERVATION: ["PM1", "PP2"]},
+        "note": (
+            "the same scoring fact underlies multiple codes; same-paper distinct "
+            "facts are not automatically duplicates -- review whether each code "
+            "is independently supported"
+        ),
+    }
     assert fact_id not in reason["detail"]["shared_evidence_ids"]
 
     # A PM1 on a fact of its own is a second observation and scores.

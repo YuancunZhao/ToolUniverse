@@ -1372,7 +1372,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
         combination_method,
         resolution_id,
         blocking_issues,
-        [seen[c] for c in _ACMG_CRITERIA if seen[c]["status"] == "met"],
+        [seen[c] for c in sorted(_ACMG_CRITERIA) if seen[c]["status"] == "met"],
     )
     if common_reasons and (resolution_id or cspec_status == "released_spec_found"):
         return _acmg_finish(
@@ -1489,7 +1489,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
             )
             return _acmg_finish(runtime_result, response_mode)
 
-    met_records = [seen[c] for c in _ACMG_CRITERIA if seen[c]["status"] == "met"]
+    met_records = [seen[c] for c in sorted(_ACMG_CRITERIA) if seen[c]["status"] == "met"]
     ba1 = next((m for m in met_records if m["criterion"] == "BA1"), None)
     scored = [
         m for m in met_records if m["criterion"] != "BA1"
@@ -1592,7 +1592,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                 else f"status '{seen[code]['status']}' does not score"
             ),
         }
-        for code in _ACMG_CRITERIA
+        for code in sorted(_ACMG_CRITERIA)
         if seen[code]["status"] != "met"
     ]
     if ba1 is not None:
