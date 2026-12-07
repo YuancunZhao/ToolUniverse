@@ -2,7 +2,7 @@
   {
     "type": "GnomADRegionalMissenseConstraintTool",
     "name": "gnomad_get_regional_missense_constraint",
-    "description": "Look up the published gnomAD regional missense constraint (MCR) record that covers one transcript position, for use with ACMG_assess_regional_missense_constraint. release 4.1.1 is read from the official GRCh38 tables in the gnomAD public bucket (the non-outlier table; the all-regions table only to recognise a transcript that has outlier regions). release 2.1.1 is read from the GRCh37 GraphQL field Gene.gnomad_v2_regional_missense_constraint, which the provider attaches to the gene's Ensembl canonical transcript. Nothing is lifted over between assemblies, so release and reference_genome must agree (4.1.1 with GRCh38, 2.1.1 with GRCh37) and the error release_assembly_mismatch names the expected assembly. transcript must carry the Ensembl version (e.g. ENST00000232975.8); the version is verified against the provider's gene model and is never assigned here, and the source's own unversioned transcript ID is returned unchanged. chrom may be written with or without the chr prefix. On status success, data.query_status is one of: matched (exactly one region holds the base); no_region (the transcript is absent, no published region covers the base, or the provider holds no searched record); ambiguous (more than one region holds the base; none is selected); outlier_only (the transcript has outlier regions, is absent from the non-outlier table, and is reported without a payload); mapping_unverified (a row was found but the provider's gene model did not confirm the gene symbol, the transcript, its version, the chromosome, that the base is in a coding exon, or that the record belongs to this transcript). data.mapping.checks lists each comparison with its expected and received values and source. data.eligible is true only when oe and oe_source are present: the published regional observed/expected ratio and the source block the assessor requires, supplied only for a matched region whose table is the one inspected for the research calibration. Region intervals span introns, so a base inside a region but outside a coding exon is mapping_unverified. The observed and expected counts, the chi-square statistic and its p-value are returned exactly as published and are never turned into a claim that a region is significantly depleted. Failures are status error, never an empty success: source_unavailable (with retryable), release_assembly_mismatch, source_integrity_failed (a table that fails its checksum or layout) and invalid_input. The outcome table, the hand-off to the assessor and the cache are described in docs/gnomad_regional_missense_constraint.md. No API key required.",
+    "description": "Look up the published gnomAD regional missense constraint (MCR) record that covers one transcript position, for use with ACMG_assess_regional_missense_constraint. release 4.1.1 is read from the official GRCh38 tables in the gnomAD public bucket (the non-outlier table; the all-regions table only to recognise a transcript that has outlier regions). release 2.1.1 is read from the GRCh37 GraphQL field Gene.gnomad_v2_regional_missense_constraint, which the provider attaches to the gene's Ensembl canonical transcript. Nothing is lifted over between assemblies, so release and reference_genome must agree (4.1.1 with GRCh38, 2.1.1 with GRCh37) and the error release_assembly_mismatch names the expected assembly. transcript must carry the Ensembl version (e.g. ENST00000232975.8); the version is verified against the annotation the record was built on and is never assigned here, and the source's own unversioned transcript ID is returned unchanged. chrom may be written with or without the chr prefix. On status success, data.query_status is one of: matched (exactly one region holds the base); no_region (the transcript is absent, no published region covers the base, or the provider holds no searched record); ambiguous (more than one region holds the base; none is selected); outlier_only (the transcript has outlier regions, is absent from the non-outlier table, and is reported without a payload); mapping_unverified (a row was found but the annotation the record was built on did not confirm the gene symbol, the transcript, its version, the chromosome, that the base is in a coding exon, or that the record belongs to this transcript). For 4.1.1 that annotation is NCBI's MANE Select v0.95, the release the tables were built on: its summary pairs the gene with the versioned transcript and the same release's GTF places the base in a coding exon; both objects are pinned by SHA-256 and reported in data.mapping.historical. A transcript that release does not hold (the table's Ensembl-canonical fallback, about four percent of its transcripts) stays mapping_unverified with reason transcript_not_in_mane_v0_95 until the caller supplies that exact transcript model; the provider's current gene model cannot stand in for it. For 2.1.1 the annotation is the provider's GRCh37 gene model, which carries the record. The provider's current GRCh38 gene model is reported for 4.1.1 in data.mapping.current_model (agrees, differs or unavailable) and decides nothing. data.mapping.checks lists each comparison that decided, with its expected and received values and source. data.eligible is true only when oe and oe_source are present: the published regional observed/expected ratio and the source block the assessor requires, supplied only for a matched region whose table is the one inspected for the research calibration. Region intervals span introns, so a base inside a region but outside a coding exon is mapping_unverified. The observed and expected counts, the chi-square statistic and its p-value are returned exactly as published and are never turned into a claim that a region is significantly depleted. Failures are status error, never an empty success: source_unavailable (with retryable), release_assembly_mismatch, source_integrity_failed (a table or pinned release object that fails its checksum or layout) and invalid_input. The outcome table, the hand-off to the assessor and the cache are described in docs/gnomad_regional_missense_constraint.md. No API key required.",
     "parameter": {
       "type": "object",
       "additionalProperties": false,
@@ -26,12 +26,12 @@
         "gene": {
           "type": "string",
           "minLength": 1,
-          "description": "HGNC gene symbol as the provider spells it (e.g. 'TNNC1'). It is checked against the provider's gene model, not used to pick a row."
+          "description": "HGNC gene symbol as the source's annotation spells it (e.g. 'TNNC1'). It is checked against the annotation the record was built on, not used to pick a row."
         },
         "transcript": {
           "type": "string",
           "pattern": "^ENST[0-9]+\\.[1-9][0-9]*$",
-          "description": "Versioned Ensembl transcript, e.g. 'ENST00000232975.8'. The version is verified against the provider; an unversioned ID is refused."
+          "description": "Versioned Ensembl transcript, e.g. 'ENST00000232975.8'. The version is verified against the annotation the record was built on; an unversioned ID is refused."
         },
         "chrom": {
           "type": "string",
@@ -94,7 +94,7 @@
             "reason": {
               "type": "string",
               "minLength": 1,
-              "description": "Machine-readable detail of the outcome, e.g. region_matched, position_outside_regions, transcript_absent, transcript_has_outlier_regions, overlapping_regions, mapping_checks_failed, gene_not_found, no_rmc_evidence, oe_not_supplied."
+              "description": "Machine-readable detail of the outcome, e.g. region_matched, position_outside_regions, transcript_absent, transcript_has_outlier_regions, overlapping_regions, mapping_checks_failed, transcript_not_in_mane_v0_95, table_differs_from_inspected_snapshot, gene_not_found, no_rmc_evidence, oe_not_supplied."
             },
             "eligible": {
               "type": "boolean",
@@ -269,6 +269,7 @@
                   "additionalProperties": false,
                   "required": [
                     "table",
+                    "mane",
                     "gene"
                   ],
                   "properties": {
@@ -278,15 +279,27 @@
                         "hit",
                         "miss",
                         "not_used"
-                      ]
+                      ],
+                      "description": "The 4.1.1 table: served from a stored copy, downloaded, or not read."
+                    },
+                    "mane": {
+                      "type": "string",
+                      "enum": [
+                        "hit",
+                        "miss",
+                        "not_used"
+                      ],
+                      "description": "The pinned MANE Select v0.95 objects: served from a stored copy, downloaded, or not read."
                     },
                     "gene": {
                       "type": "string",
                       "enum": [
                         "hit",
                         "miss",
-                        "not_used"
-                      ]
+                        "not_used",
+                        "unavailable"
+                      ],
+                      "description": "The provider's gene document: reused, fetched, not read, or unreadable when it was only corroborating."
                     }
                   }
                 }
@@ -299,7 +312,9 @@
                 "status",
                 "method",
                 "provider",
-                "checks"
+                "checks",
+                "historical",
+                "current_model"
               ],
               "properties": {
                 "status": {
@@ -321,11 +336,11 @@
                     "object",
                     "null"
                   ],
-                  "description": "The provider gene document the checks were made against."
+                  "description": "The provider gene document the checks were made against (2.1.1 only). Null for 4.1.1, whose checks read the release-pinned objects in `historical`."
                 },
                 "checks": {
                   "type": "array",
-                  "description": "Each comparison the mapping rests on, empty when it was not evaluated.",
+                  "description": "Each comparison eligibility rests on, empty when it was not evaluated.",
                   "items": {
                     "type": "object",
                     "additionalProperties": false,
@@ -344,7 +359,7 @@
                         "description": "What the mapping requires, as the caller supplied it."
                       },
                       "received": {
-                        "description": "What the provider or the published row states."
+                        "description": "What the release-pinned annotation, the provider or the published row states."
                       },
                       "source": {
                         "type": "string",
@@ -353,6 +368,306 @@
                       "passed": {
                         "type": "boolean"
                       }
+                    }
+                  }
+                },
+                "historical": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "The release-pinned annotation the 4.1.1 checks read: NCBI's MANE Select v0.95 summary and the same release's GTF, each named by URL, SHA-256 and length. Null for 2.1.1.",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "versions_url",
+                    "summary",
+                    "gtf",
+                    "ncbi_gene_id",
+                    "ensembl_gene",
+                    "hgnc_id",
+                    "symbol",
+                    "ensembl_nuc",
+                    "refseq_nuc",
+                    "mane_status",
+                    "chrom",
+                    "start",
+                    "end",
+                    "strand",
+                    "gtf_gene_id",
+                    "gtf_gene_name",
+                    "cds"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "enum": [
+                        "NCBI MANE Select v0.95"
+                      ]
+                    },
+                    "versions_url": {
+                      "type": "string",
+                      "description": "Where NCBI names the releases this one was built from."
+                    },
+                    "summary": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "description": "The release's summary, which pairs each transcript with its gene.",
+                      "required": [
+                        "url",
+                        "sha256",
+                        "bytes"
+                      ],
+                      "properties": {
+                        "url": {
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "bytes": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    },
+                    "gtf": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "description": "The same release's GTF, which gives each transcript its coding model. Null until the summary has paired the transcript with a gene.",
+                      "required": [
+                        "url",
+                        "sha256",
+                        "bytes"
+                      ],
+                      "properties": {
+                        "url": {
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "bytes": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    },
+                    "ncbi_gene_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "ensembl_gene": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "hgnc_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "symbol": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The gene symbol as the summary spells it."
+                    },
+                    "ensembl_nuc": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The versioned transcript the release names."
+                    },
+                    "refseq_nuc": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "mane_status": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "chrom": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The chromosome as a chr-prefixed label."
+                    },
+                    "start": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "end": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "strand": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "gtf_gene_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The Ensembl gene ID the GTF gives the transcript; compared with the summary's by identity."
+                    },
+                    "gtf_gene_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The gene name the GTF gives the transcript. NCBI's symbol and Ensembl's gene name differ for a few genes; the ID is what must agree."
+                    },
+                    "cds": {
+                      "type": "array",
+                      "description": "The transcript's coding intervals in the release's GTF, one-based inclusive GRCh38.",
+                      "items": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "items": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                },
+                "current_model": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "The provider's current GRCh38 gene model, asked once after the 4.1.1 mapping is settled. It corroborates and decides nothing: eligibility is already fixed. Null for 2.1.1, for an unverified 4.1.1 mapping and when the transcript is not in MANE Select v0.95.",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "api_url",
+                    "provider",
+                    "checks",
+                    "error"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "agrees",
+                        "differs",
+                        "unavailable"
+                      ]
+                    },
+                    "api_url": {
+                      "type": "string"
+                    },
+                    "provider": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "The identity the provider's gene document gives the record. Null when the document was not read.",
+                      "additionalProperties": false,
+                      "required": [
+                        "api_url",
+                        "reference_genome",
+                        "gene_id",
+                        "gene_version",
+                        "gene_symbol",
+                        "canonical_transcript_id"
+                      ],
+                      "properties": {
+                        "api_url": {
+                          "type": "string"
+                        },
+                        "reference_genome": {
+                          "type": "string"
+                        },
+                        "gene_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "gene_version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "gene_symbol": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "canonical_transcript_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    },
+                    "checks": {
+                      "type": "array",
+                      "description": "Each comparison the current model was asked, empty when it could not be read.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name",
+                          "expected",
+                          "received",
+                          "source",
+                          "passed"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "expected": {
+                            "description": "What the mapping requires, as the caller supplied it."
+                          },
+                          "received": {
+                            "description": "What the provider or the published row states."
+                          },
+                          "source": {
+                            "type": "string",
+                            "description": "Where the received value was read."
+                          },
+                          "passed": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Why the current model is unavailable; null otherwise."
                     }
                   }
                 }
@@ -528,7 +843,7 @@
                 "string",
                 "null"
               ],
-              "description": "Which source failed: mcr_table, outlier_table, gene_mapping or rmc_source."
+              "description": "Which source failed: mcr_table, outlier_table, mane_summary, mane_gtf or rmc_source."
             },
             "retryable": {
               "type": "boolean"

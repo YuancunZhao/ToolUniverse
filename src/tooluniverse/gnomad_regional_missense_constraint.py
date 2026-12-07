@@ -32,10 +32,24 @@ What is refused, and why:
   a payload.
 
 The OE reaches the caller as ``oe`` and ``oe_source`` only when the mapping
-from the variant to the source is verified: the provider's gene model
-confirms the symbol, the transcript, its version and the chromosome, the base
-lies in a coding exon of that transcript, and the base lies in exactly one
-region. Otherwise the row is delivered and the payload withheld.
+from the variant to the source is verified by the annotation the source was
+built on. The two releases are proved differently and never stand in for
+each other:
+
+* 4.1.1 was built on NCBI's MANE Select v0.95, so that release decides. Its
+  summary pairs the gene with the versioned transcript, its status and its
+  chromosome; its same-release GTF places the base in a coding exon of that
+  transcript; and one published region holds the base. The provider's current
+  gene model is reported in its own ``current_model`` block and decides
+  nothing: it was not the record the table was built on. A transcript the
+  release's summary does not hold -- the paper's Ensembl-canonical fallback,
+  about four percent of the table -- stays ``mapping_unverified`` until the
+  caller supplies that exact model.
+* 2.1.1 is verified against the provider's GRCh37 gene model, which carries
+  the record: the symbol, the canonical transcript the record is bound to
+  and its version, the chromosome, a coding base and exactly one region.
+
+In both cases a withheld mapping delivers the row and withholds the payload.
 
 Failures are errors, never empty successes. A transient failure returns
 ``status: "error"`` so that neither this module nor the framework caches it,
@@ -44,6 +58,7 @@ and nothing is written to any cache until a table has passed verification.
 
 import base64
 import csv
+import gzip
 import hashlib
 import io
 import math
@@ -51,9 +66,10 @@ import os
 import re
 import threading
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import requests
 
@@ -76,6 +92,38 @@ _RMC_ROOT = "https://storage.googleapis.com/gcp-public-data--gnomad/papers/2026-
 MCR_TABLES = {
     "non_outlier": _RMC_ROOT + "gnomad_v4.1.1_non_outlier_mcrs.tsv",
     "all": _RMC_ROOT + "gnomad_v4.1.1_all_mcrs.tsv",
+}
+# The 4.1.1 tables name a transcript by its unversioned Ensembl ID and were
+# built on the annotation of their own day. NCBI still publishes that
+# annotation, MANE Select v0.95, as two objects, and a transcript is tied to a
+# gene only through them: the summary pairs the gene with the versioned
+# transcript, and the same release's GTF gives its coding model. Each is pinned
+# by the digest and length of the official download of 2026-12-07, so a stored
+# copy that hashes to its pin is that object and needs no request.
+MANE_NAME = "NCBI MANE Select v0.95"
+_MANE_RELEASE = "https://ftp.ncbi.nlm.nih.gov/refseq/MANE/MANE_human/release_0.95/"
+MANE_SOURCES = {
+    "summary": _MANE_RELEASE + "MANE.GRCh38.v0.95.summary.txt.gz",
+    "gtf": _MANE_RELEASE + "MANE.GRCh38.v0.95.select_ensembl_genomic.gtf.gz",
+}
+# Names the releases this one was built from: MANE 0.95, RefSeq 109.20210514
+# and Ensembl 105.
+MANE_VERSIONS_URL = _MANE_RELEASE + "README_versions.txt"
+PINNED_MANE = {
+    "summary": {
+        "url": MANE_SOURCES["summary"],
+        "sha256": "0fcd097f0facfbedb00d559a015bf440e2d23e0a1ad2e4c6bcea72371e701ddd",
+        "size": 1064795,
+        "max_bytes": 4 * 1024 * 1024,
+        "text_cap": 32 * 1024 * 1024,
+    },
+    "gtf": {
+        "url": MANE_SOURCES["gtf"],
+        "sha256": "2a28eb97c7977b36957ac2b009d9987ccaabf30c0f0628492322650c66852bf8",
+        "size": 7353338,
+        "max_bytes": 16 * 1024 * 1024,
+        "text_cap": 512 * 1024 * 1024,
+    },
 }
 # The provider publishes the type the GraphQL half reads from this file.
 PROVIDER_SCHEMA_URL = (
@@ -139,6 +187,10 @@ MCR_MAX_TABLE_BYTES = 8 * 1024 * 1024
 # The browser API answers bursts with HTTP 429, so one gene document is
 # reused for a while instead of being requested again per position.
 MCR_GENE_CACHE_TTL_SECONDS = 600.0
+# The provider's current gene model is asked once, briefly, for 4.1.1: it
+# corroborates and never decides, so it must not sit through the family's
+# retry waits.
+MCR_CORROBORATION_TIMEOUT_SECONDS = 10.0
 
 _TABLE_COORDINATES = (
     "one-based inclusive GRCh38 genomic intervals that include introns; "
@@ -193,16 +245,19 @@ query MCRGene($geneSymbol: String!, $referenceGenome: ReferenceGenomeId!) {
 """
 
 # A versioned Ensembl transcript: the stable ID and the version the caller
-# asserts. The version is checked against the provider; it is never filled in.
+# asserts. The version is checked against the record's own annotation; it is
+# never filled in.
 _TRANSCRIPT = re.compile(r"(ENST[0-9]+)\.([1-9][0-9]*)")
 _CHROMOSOME = re.compile(r"(?:chr([1-9]|1[0-9]|2[0-2]|X|Y)|([1-9]|1[0-9]|2[0-2]|X|Y))")
 _TRANSIENT = (requests.exceptions.ConnectionError, requests.exceptions.Timeout)
 _TRUTHY = {"true", "1", "yes"}
 
 _LOCK = threading.Lock()
-# url -> the verified table; (symbol, assembly) -> (when, gene document).
+# url -> the verified table; (symbol, assembly) -> (when, gene document);
+# name -> (how obtained, the parsed release-pinned object).
 _TABLES: Dict[str, Dict[str, Any]] = {}
 _GENES: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
+_MANE: Dict[str, Tuple[str, Dict[str, Any]]] = {}
 
 
 class _Integrity(Exception):
@@ -219,6 +274,7 @@ def _reset_caches() -> None:
     with _LOCK:
         _TABLES.clear()
         _GENES.clear()
+        _MANE.clear()
 
 
 def _env_flag(name: str) -> bool:
@@ -317,7 +373,8 @@ def _parse_query(
         problems.append(
             "transcript must be a versioned Ensembl transcript such as "
             f"ENST00000000000.1; received {transcript!r}. The version is "
-            "verified against the provider and is never assigned here"
+            "verified against the annotation the record was built on and is "
+            "never assigned here"
         )
     position = arguments.get("position")
     if type(position) is not int or position < 1:
@@ -780,7 +837,11 @@ def _raw_row(row: Dict[str, str]) -> Dict[str, str]:
 
 
 def _table_provenance(
-    table: Dict[str, Any], name: str, obtained: str, gene: str = "not_used"
+    table: Dict[str, Any],
+    name: str,
+    obtained: str,
+    gene: str = "not_used",
+    mane: str = "not_used",
 ) -> Dict[str, Any]:
     return {
         "release": "4.1.1",
@@ -801,7 +862,7 @@ def _table_provenance(
         },
         "coordinate_convention": _TABLE_COORDINATES,
         "retrieved_at": _utcnow(),
-        "cache": {"table": obtained, "gene": gene},
+        "cache": {"table": obtained, "mane": mane, "gene": gene},
     }
 
 
@@ -859,18 +920,569 @@ def _region_count(value: Any, url: str) -> int:
     return count
 
 
+# ── the release-pinned transcript model ─────────────────────────────────────
+
+_MANE_SUMMARY_COLUMNS = (
+    "#NCBI_GeneID",
+    "Ensembl_Gene",
+    "HGNC_ID",
+    "symbol",
+    "name",
+    "RefSeq_nuc",
+    "RefSeq_prot",
+    "Ensembl_nuc",
+    "Ensembl_prot",
+    "MANE_status",
+    "GRCh38_chr",
+    "chr_start",
+    "chr_end",
+    "chr_strand",
+)
+_MANE_DIRECTORY = "mane_v0.95"
+_VERSIONED_TRANSCRIPT = re.compile(r"ENST[0-9]+\.[1-9][0-9]*")
+_GTF_ATTRIBUTE = re.compile(r'([A-Za-z_0-9]+) "([^"]*)"')
+
+
+def _pinned_file(name: str) -> Path:
+    """Where a copy of a pinned object is kept: under its release and its digest."""
+    pin = PINNED_MANE[name]
+    stem = Path(pin["url"]).name.removesuffix(".gz")
+    return _cache_dir() / "4.1.1" / _MANE_DIRECTORY / f"{stem}.{pin['sha256']}.gz"
+
+
+def _pinned_lines(body: bytes, name: str) -> Iterator[str]:
+    """The object's lines, decompressed no further than a bound above its size."""
+    pin = PINNED_MANE[name]
+    seen = 0
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(body)) as handle:
+            for raw in handle:
+                seen += len(raw)
+                if seen > pin["text_cap"]:
+                    raise _Integrity(
+                        f"The release-pinned object {pin['url']} expands beyond "
+                        f"{pin['text_cap']} bytes.",
+                        f"at most {pin['text_cap']} bytes",
+                        "more",
+                    )
+                yield raw.decode("utf-8")
+    except (OSError, EOFError, ValueError, zlib.error) as error:
+        raise _Integrity(
+            f"The release-pinned object {pin['url']} is not the gzip text it "
+            f"publishes: {error!r}.",
+            "a gzip object of text",
+            type(error).__name__,
+        ) from error
+
+
+def _parse_mane_summary(body: bytes) -> Dict[str, Dict[str, str]]:
+    """The release's rows, by the stable Ensembl ID of each transcript."""
+    url = MANE_SOURCES["summary"]
+    lines = iter(_pinned_lines(body, "summary"))
+    header = next(lines, "").rstrip("\r\n").split("\t")
+    if len(header) != len(_MANE_SUMMARY_COLUMNS) or set(header) != set(
+        _MANE_SUMMARY_COLUMNS
+    ):
+        missing = sorted(set(_MANE_SUMMARY_COLUMNS) - set(header))
+        raise _Integrity(
+            f"The NCBI MANE v0.95 summary {url} does not open with the fourteen "
+            f"published columns; missing or renamed: {missing}.",
+            list(_MANE_SUMMARY_COLUMNS),
+            header,
+        )
+    rows: Dict[str, Dict[str, str]] = {}
+    for number, line in enumerate(lines, 2):
+        if not line.strip():
+            continue
+        fields = line.rstrip("\r\n").split("\t")
+        if len(fields) != len(header):
+            raise _Integrity(
+                f"Line {number} of the NCBI MANE v0.95 summary {url} has "
+                f"{len(fields)} fields.",
+                len(header),
+                len(fields),
+            )
+        row = dict(zip(header, fields))
+        versioned = row["Ensembl_nuc"]
+        if _VERSIONED_TRANSCRIPT.fullmatch(versioned) is None:
+            raise _Integrity(
+                f"Line {number} of the NCBI MANE v0.95 summary {url} names the "
+                f"transcript {versioned!r}, which is not a versioned Ensembl "
+                "transcript.",
+                "a versioned Ensembl transcript",
+                versioned,
+            )
+        stable = versioned.split(".")[0]
+        if stable in rows:
+            raise _Integrity(
+                f"The NCBI MANE v0.95 summary {url} names {stable} on more than "
+                f"one row: {rows[stable]['Ensembl_nuc']} and {versioned}.",
+                "one row per transcript",
+                [rows[stable]["Ensembl_nuc"], versioned],
+            )
+        rows[stable] = row
+    if not rows:
+        raise _Integrity(
+            f"The NCBI MANE v0.95 summary {url} holds no rows.",
+            "a summary of transcripts",
+            "no rows",
+        )
+    return rows
+
+
+def _parse_mane_gtf(body: bytes) -> Dict[str, Dict[str, Any]]:
+    """The release's transcript records by versioned ID, each with its coding model."""
+    url = MANE_SOURCES["gtf"]
+    model: Dict[str, Dict[str, Any]] = {}
+    for number, line in enumerate(_pinned_lines(body, "gtf"), 1):
+        if line.startswith("#") or (
+            "\tCDS\t" not in line and "\ttranscript\t" not in line
+        ):
+            continue
+        fields = line.rstrip("\r\n").split("\t")
+        if len(fields) != 9:
+            raise _Integrity(
+                f"Line {number} of the NCBI MANE v0.95 GTF {url} has "
+                f"{len(fields)} fields.",
+                9,
+                len(fields),
+            )
+        attributes = dict(_GTF_ATTRIBUTE.findall(fields[8]))
+        versioned = attributes.get("transcript_id")
+        if not versioned:
+            raise _Integrity(
+                f"Line {number} of the NCBI MANE v0.95 GTF {url} names no transcript.",
+                'a transcript_id "..." attribute',
+                fields[8][:160],
+            )
+        entry = model.setdefault(
+            versioned,
+            {
+                "transcript_id": versioned,
+                "cds": [],
+                "gene_id": None,
+                "gene_name": None,
+                "chrom": fields[0],
+                "strand": fields[6],
+                "start": None,
+                "end": None,
+            },
+        )
+        try:
+            start, end = int(fields[3]), int(fields[4])
+        except ValueError as error:
+            raise _Integrity(
+                f"Line {number} of the NCBI MANE v0.95 GTF {url} has boundaries "
+                f"{fields[3]!r}-{fields[4]!r} that are not integers.",
+                "integer boundaries",
+                [fields[3], fields[4]],
+            ) from error
+        if start > end:
+            raise _Integrity(
+                f"Line {number} of the NCBI MANE v0.95 GTF {url} has the "
+                f"reversed interval {start}-{end}.",
+                "start <= end",
+                [start, end],
+            )
+        if fields[2] == "CDS":
+            entry["cds"].append((start, end))
+        else:
+            entry.update(
+                gene_id=attributes.get("gene_id"),
+                gene_name=attributes.get("gene_name"),
+                start=start,
+                end=end,
+            )
+    for entry in model.values():
+        entry["cds"].sort()
+    if not model:
+        raise _Integrity(
+            f"The NCBI MANE v0.95 GTF {url} holds no transcript records.",
+            "transcript and CDS records",
+            "no records",
+        )
+    return model
+
+
+def _stored_pinned(name: str) -> Optional[bytes]:
+    """A copy on disk from an earlier run, trusted only while it matches its pin.
+
+    The pin is a digest of the official object, so a copy that matches is that
+    object and needs no request. One that does not is not kept.
+    """
+    if not _env_flag("TOOLUNIVERSE_CACHE_PERSIST"):
+        return None
+    pin = PINNED_MANE[name]
+    path = _pinned_file(name)
+    try:
+        body = path.read_bytes()
+    except OSError:
+        return None
+    if len(body) == pin["size"] and hashlib.sha256(body).hexdigest() == pin["sha256"]:
+        return body
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    return None
+
+
+def _store_pinned(name: str, body: bytes) -> None:
+    """Keep a verified object under its digest; drop copies of other digests."""
+    if not _env_flag("TOOLUNIVERSE_CACHE_PERSIST"):
+        return
+    path = _pinned_file(name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staging = path.with_name(path.name + ".part")
+        staging.write_bytes(body)
+        staging.replace(path)
+        stem = Path(PINNED_MANE[name]["url"]).name.removesuffix(".gz")
+        for other in path.parent.glob(f"{stem}.*.gz"):
+            if other != path:
+                other.unlink()
+    except OSError:
+        # A read-only home is common. The verified object in memory still serves.
+        return
+
+
+def _download_pinned(
+    session: requests.Session, name: str, component: str
+) -> Tuple[Optional[bytes], Optional[Dict[str, Any]]]:
+    """Fetch a pinned object within a bound: ``(body, None)`` or ``(None, failure)``."""
+    url, pin = MANE_SOURCES[name], PINNED_MANE[name]
+    response, retry = _bounded_get(session, url, {})
+    if isinstance(response, BaseException):
+        return None, _unavailable(url, component, response, None, retry)
+    status = getattr(response, "status_code", None)
+    try:
+        if status != 200:
+            return None, _unavailable(url, component, None, status, retry, response)
+        chunks, total = [], 0
+        for chunk in response.iter_content(chunk_size=1 << 16):
+            total += len(chunk)
+            if total > pin["max_bytes"]:
+                raise _Integrity(
+                    f"The release-pinned object {url} is larger than the "
+                    f"{pin['max_bytes']}-byte bound and was not read.",
+                    f"at most {pin['max_bytes']} bytes",
+                    "a larger object",
+                )
+            chunks.append(chunk)
+        return b"".join(chunks), None
+    except _Integrity as error:
+        return None, _damaged(error, component, url)
+    finally:
+        close = getattr(response, "close", None)
+        if callable(close):
+            close()
+
+
+def _load_pinned(
+    session: requests.Session, name: str, component: str
+) -> Tuple[Optional[Dict[str, Any]], str, Optional[Dict[str, Any]]]:
+    """Return the parsed release-pinned object, how it was obtained, and a failure.
+
+    Nothing is read from a body until its length and its SHA-256 are the pinned
+    ones, and nothing reaches memory or disk before it has parsed.
+    """
+    url, pin = MANE_SOURCES[name], PINNED_MANE[name]
+    with _LOCK:
+        remembered = (
+            _MANE.get(name) if _env_flag("TOOLUNIVERSE_CACHE_ENABLED") else None
+        )
+    if remembered is not None:
+        return remembered[1], remembered[0], None
+    body = _stored_pinned(name)
+    obtained = "hit"
+    if body is None:
+        body, failure = _download_pinned(session, name, component)
+        if failure is not None:
+            return None, "not_used", failure
+        obtained = "miss"
+    if len(body) != pin["size"]:
+        return (
+            None,
+            "not_used",
+            _damaged(
+                _Integrity(
+                    f"The release-pinned MANE v0.95 object {url} arrived as "
+                    f"{len(body)} bytes; the release pinned on 2026-12-07 is "
+                    f"{pin['size']} bytes. The body was discarded unread.",
+                    pin["size"],
+                    len(body),
+                ),
+                component,
+                url,
+            ),
+        )
+    digest = hashlib.sha256(body).hexdigest()
+    if digest != pin["sha256"]:
+        return (
+            None,
+            "not_used",
+            _damaged(
+                _Integrity(
+                    f"The release-pinned MANE v0.95 object {url} failed its "
+                    f"SHA-256 check: the download hashes to {digest} but the "
+                    f"release pinned on 2026-12-07 is {pin['sha256']}. The body "
+                    "was discarded unread.",
+                    pin["sha256"],
+                    digest,
+                ),
+                component,
+                url,
+            ),
+        )
+    try:
+        parsed = (
+            _parse_mane_summary(body) if name == "summary" else _parse_mane_gtf(body)
+        )
+    except _Integrity as error:
+        return None, "not_used", _damaged(error, component, url)
+    if _env_flag("TOOLUNIVERSE_CACHE_ENABLED"):
+        with _LOCK:
+            _MANE[name] = (obtained, parsed)
+        # Nothing reaches disk unless both the cache and persistence are on.
+        if obtained == "miss":
+            _store_pinned(name, body)
+    return parsed, obtained, None
+
+
+def _add_check(
+    checks: List[Dict[str, Any]],
+    name: str,
+    expected: Any,
+    received: Any,
+    source: str,
+    passed: Optional[bool] = None,
+) -> None:
+    checks.append(
+        {
+            "name": name,
+            "expected": expected,
+            "received": received,
+            "source": source,
+            "passed": (expected == received) if passed is None else passed,
+        }
+    )
+
+
+def _pinned_int(text: str, column: str, url: str) -> int:
+    try:
+        return int(text)
+    except ValueError as error:
+        raise _Integrity(
+            f"The NCBI MANE v0.95 summary {url} publishes {column} {text!r}, "
+            "which is not an integer.",
+            "an integer",
+            text,
+        ) from error
+
+
+def _pinned_checks(
+    query: Dict[str, Any],
+    row: Dict[str, str],
+    region: Dict[str, Any],
+    summary_row: Optional[Dict[str, str]],
+    entry: Optional[Dict[str, Any]],
+    region_source: str,
+) -> List[Dict[str, Any]]:
+    """Each comparison the 4.1.1 mapping rests on, with both values and its source.
+
+    Every check reads the table, the release-pinned summary or the same
+    release's GTF. Only the queried base has to be coding: a region is a
+    genomic interval and may span introns.
+    """
+    gene, chrom, position = query["gene"], query["chrom"], query["position"]
+    versioned, version = query["transcript"], query["transcript_version"]
+    summary_url, gtf_url = MANE_SOURCES["summary"], MANE_SOURCES["gtf"]
+    checks: List[Dict[str, Any]] = []
+    if summary_row is None:
+        _add_check(
+            checks,
+            "transcript_in_mane_v0_95",
+            versioned,
+            None,
+            f"{summary_url} (column Ensembl_nuc)",
+        )
+        return checks
+    column = f"{summary_url} (column "
+    released = summary_row["Ensembl_nuc"]
+    _add_check(checks, "gene_symbol", gene, summary_row["symbol"], column + "symbol)")
+    # The row was found by the stable ID, so the version is what is left to agree.
+    _add_check(
+        checks,
+        "transcript_version",
+        version,
+        released.split(".")[1],
+        column + "Ensembl_nuc)",
+    )
+    _add_check(
+        checks,
+        "mane_status",
+        "MANE Select",
+        summary_row["MANE_status"],
+        column + "MANE_status)",
+    )
+    _add_check(
+        checks,
+        "transcript_chrom",
+        chrom,
+        "chr" + summary_row["GRCh38_chr"],
+        column + "GRCh38_chr)",
+    )
+    span = {
+        "start": _pinned_int(summary_row["chr_start"], "chr_start", summary_url),
+        "end": _pinned_int(summary_row["chr_end"], "chr_end", summary_url),
+    }
+    _add_check(
+        checks,
+        "position_in_transcript",
+        position,
+        span,
+        column + "chr_start/chr_end)",
+        span["start"] <= position <= span["end"],
+    )
+    interval = {"start": region["start"], "end": region["end"]}
+    _add_check(
+        checks, "region_chrom", chrom, _chromosome_label(row["chr"]), region_source
+    )
+    _add_check(checks, "position_in_region", position, interval, region_source, True)
+    if entry is None:
+        _add_check(
+            checks,
+            "cds_model",
+            released,
+            None,
+            f"{gtf_url} (transcript_id)",
+        )
+        _add_check(
+            checks,
+            "gtf_gene",
+            summary_row["Ensembl_Gene"],
+            None,
+            f"{gtf_url} (gene_id)",
+        )
+        _add_check(
+            checks, "coding_position", position, None, f"{gtf_url} (CDS of {released})"
+        )
+        _add_check(
+            checks,
+            "region_within_transcript",
+            interval,
+            None,
+            f"{gtf_url} (transcript {released})",
+        )
+        return checks
+    _add_check(
+        checks,
+        "cds_model",
+        released,
+        entry["transcript_id"],
+        f"{gtf_url} (transcript_id)",
+    )
+    _add_check(
+        checks,
+        "gtf_gene",
+        summary_row["Ensembl_Gene"],
+        entry["gene_id"],
+        f"{gtf_url} (gene_id of {released})",
+    )
+    cds = next(
+        (bounds for bounds in entry["cds"] if bounds[0] <= position <= bounds[1]),
+        None,
+    )
+    _add_check(
+        checks,
+        "coding_position",
+        position,
+        {"start": cds[0], "end": cds[1]} if cds else None,
+        f"{gtf_url} (CDS of {released})",
+        cds is not None,
+    )
+    _add_check(
+        checks,
+        "region_within_transcript",
+        interval,
+        {"start": entry["start"], "end": entry["end"]},
+        f"{gtf_url} (transcript {released})",
+        entry["start"] <= interval["start"] <= interval["end"] <= entry["end"],
+    )
+    return checks
+
+
+def _historical_block(
+    summary_row: Optional[Dict[str, str]], entry: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """What the release-pinned objects say, kept apart from the checks and the current model."""
+    summary_pin, gtf_pin = PINNED_MANE["summary"], PINNED_MANE["gtf"]
+    block: Dict[str, Any] = {
+        "name": MANE_NAME,
+        "versions_url": MANE_VERSIONS_URL,
+        "summary": {
+            "url": summary_pin["url"],
+            "sha256": summary_pin["sha256"],
+            "bytes": summary_pin["size"],
+        },
+        "gtf": None,
+        "ncbi_gene_id": None,
+        "ensembl_gene": None,
+        "hgnc_id": None,
+        "symbol": None,
+        "ensembl_nuc": None,
+        "refseq_nuc": None,
+        "mane_status": None,
+        "chrom": None,
+        "start": None,
+        "end": None,
+        "strand": None,
+        "gtf_gene_id": None,
+        "gtf_gene_name": None,
+        "cds": [],
+    }
+    if summary_row is not None:
+        block.update(
+            ncbi_gene_id=summary_row["#NCBI_GeneID"],
+            ensembl_gene=summary_row["Ensembl_Gene"],
+            hgnc_id=summary_row["HGNC_ID"],
+            symbol=summary_row["symbol"],
+            ensembl_nuc=summary_row["Ensembl_nuc"],
+            refseq_nuc=summary_row["RefSeq_nuc"],
+            mane_status=summary_row["MANE_status"],
+            chrom="chr" + summary_row["GRCh38_chr"],
+            start=_pinned_int(
+                summary_row["chr_start"], "chr_start", MANE_SOURCES["summary"]
+            ),
+            end=_pinned_int(summary_row["chr_end"], "chr_end", MANE_SOURCES["summary"]),
+            strand=summary_row["chr_strand"],
+        )
+    if entry is not None:
+        block.update(
+            gtf={
+                "url": gtf_pin["url"],
+                "sha256": gtf_pin["sha256"],
+                "bytes": gtf_pin["size"],
+            },
+            gtf_gene_id=entry["gene_id"],
+            gtf_gene_name=entry["gene_name"],
+            cds=[[start, end] for start, end in entry["cds"]],
+        )
+    return block
+
+
 # ── the provider's gene model ───────────────────────────────────────────────
 
 
 def _fetch_gene(
-    client: gnomADGraphQLTool, gene: str, assembly: str
+    client: gnomADGraphQLTool, gene: str, assembly: str, required: bool = True
 ) -> Tuple[Optional[Dict[str, Any]], str, Optional[Dict[str, Any]]]:
     """Return the provider's gene document, how it was obtained, and a failure.
 
     A ``None`` document with no failure is an answer, not an error: the
     browser returns a null ``gene`` field with HTTP 200 for a symbol it does
     not hold on that assembly, which the shared client reports as an empty
-    response.
+    response. A lookup that is not ``required`` says so in its failure.
     """
     key = (gene, assembly)
     with _LOCK:
@@ -896,8 +1508,13 @@ def _fetch_gene(
             _failure(
                 f"The gnomAD gene model for {gene} on {assembly} could not be "
                 f"read: {result.get('error')}. This is a failed lookup and not an "
-                "empty result; the regional record cannot be verified without it. "
-                "Retry, and if it persists report the tool name and arguments.",
+                "empty result"
+                + (
+                    "; the regional record cannot be verified without it"
+                    if required
+                    else ""
+                )
+                + ". Retry, and if it persists report the tool name and arguments.",
                 "source_unavailable",
                 component="gene_model",
                 url=result.get("url") or GNOMAD_API_URL,
@@ -1063,33 +1680,50 @@ def _mapping_checks(
 # ── outcome assembly ────────────────────────────────────────────────────────
 
 
+def _graphql_provider(document: Dict[str, Any], assembly: str) -> Dict[str, Any]:
+    """The identity the provider's gene document gives a record."""
+    return {
+        "api_url": GNOMAD_API_URL,
+        "reference_genome": assembly,
+        "gene_id": document.get("gene_id"),
+        "gene_version": document.get("gene_version"),
+        "gene_symbol": document.get("symbol"),
+        "canonical_transcript_id": document.get("canonical_transcript_id"),
+    }
+
+
 def _mapping_block(
-    document: Optional[Dict[str, Any]],
-    assembly: str,
+    provider: Optional[Dict[str, Any]],
     method: Optional[str],
     checks: Optional[List[Dict[str, Any]]],
+    historical: Optional[Dict[str, Any]],
+    current_model: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
+    """The checks that decided, the release-pinned evidence and the current model.
+
+    The three are kept apart: ``checks`` are what eligibility rests on,
+    ``historical`` is the release-pinned evidence they read, and
+    ``current_model`` is the provider's model of today, which is reported and
+    decides nothing.
+    """
     if checks is None:
         return {
             "status": "not_evaluated",
             "method": None,
             "provider": None,
             "checks": [],
+            "historical": None,
+            "current_model": None,
         }
     return {
         "status": "verified"
         if all(item["passed"] for item in checks)
         else "unverified",
         "method": method,
-        "provider": {
-            "api_url": GNOMAD_API_URL,
-            "reference_genome": assembly,
-            "gene_id": document.get("gene_id"),
-            "gene_version": document.get("gene_version"),
-            "gene_symbol": document.get("symbol"),
-            "canonical_transcript_id": document.get("canonical_transcript_id"),
-        },
+        "provider": provider,
         "checks": checks,
+        "historical": historical,
+        "current_model": current_model,
     }
 
 
@@ -1101,7 +1735,9 @@ def _data(
     *,
     mapping: Optional[List[Dict[str, Any]]] = None,
     method: Optional[str] = None,
-    document: Optional[Dict[str, Any]] = None,
+    provider: Optional[Dict[str, Any]] = None,
+    historical: Optional[Dict[str, Any]] = None,
+    current_model: Optional[Dict[str, Any]] = None,
     rows: Any = (),
     region: Optional[Dict[str, Any]] = None,
     oe: Optional[float] = None,
@@ -1117,7 +1753,7 @@ def _data(
         "eligible": eligible,
         "query": _echo(query),
         "provenance": provenance,
-        "mapping": _mapping_block(document, query["reference_genome"], method, mapping),
+        "mapping": _mapping_block(provider, method, mapping, historical, current_model),
         "rows": list(rows),
         "region": region,
         "oe": oe,
@@ -1153,10 +1789,11 @@ def _coverage_warning(row: Dict[str, str]) -> List[str]:
 
 
 _TABLE_METHOD = (
-    "The provider's GRCh38 gene model confirms the gene symbol, that the "
-    "table's transcript belongs to the gene, its version and chromosome, that "
-    "the base is in a coding exon of that transcript, and that one region "
-    "holds the base."
+    "The table was built on NCBI's MANE Select v0.95 annotation, so that "
+    "release decides: its summary pairs the gene with the versioned transcript "
+    "and places it on the chromosome, its same-release GTF places the base in "
+    "a coding exon, and one published region holds the base. The provider's "
+    "current gene model is reported beside them and decides nothing."
 )
 _GRAPHQL_METHOD = (
     "The provider publishes the v2 record on the gene, and its pipeline "
@@ -1167,10 +1804,112 @@ _GRAPHQL_METHOD = (
 )
 
 
+def _corroborate(
+    client: gnomADGraphQLTool, query: Dict[str, Any]
+) -> Tuple[Dict[str, Any], List[str], str]:
+    """Ask the provider's current gene model once. It is reported and decides nothing.
+
+    Returns the ``current_model`` block, any warning it raises, and how the
+    gene document was obtained. A model that cannot be read is ``unavailable``
+    and costs the answer nothing.
+    """
+    gene, chrom, position = query["gene"], query["chrom"], query["position"]
+    base, version = query["transcript_id"], query["transcript_version"]
+    block: Dict[str, Any] = {
+        "status": "unavailable",
+        "api_url": GNOMAD_API_URL,
+        "provider": None,
+        "checks": [],
+        "error": None,
+    }
+    document, obtained, failure = _fetch_gene(client, gene, "GRCh38", required=False)
+    if failure is not None:
+        block["error"] = (
+            "The provider's current gene model could not be read "
+            f"({failure.get('error_code') or failure.get('status_code')}). It "
+            "corroborates only: the release-pinned mapping stands on its own."
+        )
+        return block, [], "unavailable"
+    if document is None:
+        block["error"] = (
+            f"The provider holds no gene of the symbol {gene} on GRCh38. It "
+            "corroborates only: the release-pinned mapping stands on its own."
+        )
+        return block, [], obtained
+    model = f"{GNOMAD_API_URL} gene(gene_symbol={gene!r}, reference_genome='GRCh38')"
+    checks: List[Dict[str, Any]] = []
+    try:
+        transcripts = _transcripts(document)
+        _add_check(
+            checks,
+            "current_gene_symbol",
+            gene,
+            document.get("symbol"),
+            model + ".symbol",
+        )
+        transcript = next(
+            (entry for entry in transcripts if entry.get("transcript_id") == base),
+            None,
+        )
+        _add_check(
+            checks,
+            "current_transcript_in_gene",
+            base,
+            transcript.get("transcript_id") if transcript else None,
+            model + ".transcripts.transcript_id",
+        )
+        published = transcript.get("transcript_version") if transcript else None
+        _add_check(
+            checks,
+            "current_transcript_version",
+            version,
+            str(published) if published is not None else None,
+            model + ".transcripts.transcript_version",
+        )
+        _add_check(
+            checks,
+            "current_transcript_chrom",
+            chrom,
+            _chromosome_label(transcript.get("chrom")) if transcript else None,
+            model + ".transcripts.chrom",
+        )
+        exon = _coding_exon(transcript, position) if transcript else None
+        _add_check(
+            checks,
+            "current_coding_position",
+            position,
+            {"start": exon["start"], "end": exon["stop"]} if exon else None,
+            model + ".transcripts.exons",
+            exon is not None,
+        )
+    except _Integrity as error:
+        block.update(
+            checks=checks,
+            error=f"The provider's current gene model is not as published: {error}",
+        )
+        return block, [], obtained
+    failed = [item["name"] for item in checks if not item["passed"]]
+    block.update(provider=_graphql_provider(document, "GRCh38"), checks=checks)
+    if not failed:
+        block["status"] = "agrees"
+        return block, [], obtained
+    block["status"] = "differs"
+    return (
+        block,
+        [
+            "The provider's current gene model differs from the release-pinned "
+            f"mapping in: {', '.join(failed)}. The table was built on {MANE_NAME}, "
+            "which decides; the current model is reported for information and "
+            "changes nothing."
+        ],
+        obtained,
+    )
+
+
 def _assessed(
     query: Dict[str, Any],
     provenance: Dict[str, Any],
-    document: Dict[str, Any],
+    provider: Optional[Dict[str, Any]],
     method: str,
     checks: List[Dict[str, Any]],
     rows: List[Any],
@@ -1180,6 +1919,8 @@ def _assessed(
     oe_source: Optional[Dict[str, Any]],
     *,
     reason: str = "region_matched",
+    historical: Optional[Dict[str, Any]] = None,
+    current_model: Optional[Dict[str, Any]] = None,
     warnings: Any = (),
     notes: Any = (),
 ) -> Dict[str, Any]:
@@ -1193,7 +1934,8 @@ def _assessed(
             provenance,
             mapping=checks,
             method=method,
-            document=document,
+            provider=provider,
+            historical=historical,
             rows=rows,
             region=region,
             notes=[
@@ -1209,7 +1951,9 @@ def _assessed(
         provenance,
         mapping=checks,
         method=method,
-        document=document,
+        provider=provider,
+        historical=historical,
+        current_model=current_model,
         rows=rows,
         region=region,
         oe=oe,
@@ -1235,6 +1979,11 @@ class GnomADRegionalMissenseConstraintTool(BaseTool):
         )
         # The family's shared bounded client: one retry policy for both halves.
         self._graphql = gnomADGraphQLTool({"name": TOOL_NAME, "fields": {}})
+        # The current gene model only corroborates a 4.1.1 mapping, so it gets
+        # one attempt inside its own short budget and never delays the answer.
+        self._corroborator = gnomADGraphQLTool({"name": TOOL_NAME, "fields": {}})
+        self._corroborator.max_attempts = 1
+        self._corroborator.timeout = MCR_CORROBORATION_TIMEOUT_SECONDS
 
     def run(self, arguments: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         query, failure = _parse_query(arguments)
@@ -1306,52 +2055,99 @@ class GnomADRegionalMissenseConstraintTool(BaseTool):
                     ],
                 )
             )
-        document, gene_obtained, failure = _fetch_gene(
-            self._graphql, query["gene"], "GRCh38"
+        # The table names only a stable transcript ID. The release it was built
+        # on -- NCBI's MANE Select v0.95 -- is what ties that transcript to the
+        # gene, its version and a coding base. The row was read before the
+        # model, so every failure below still discloses it.
+        region_source = f"{table['url']} (row of {row['transcript']})"
+        summary, summary_obtained, failure = _load_pinned(
+            self._session, "summary", "mane_summary"
         )
         if failure is not None:
-            # The row was read; the model that would confirm it was not.
-            return dict(
-                failure,
-                component="gene_mapping",
-                query=_echo(query),
-                rows=raw_rows,
-            )
-        provenance["cache"]["gene"] = gene_obtained
-        if document is None:
+            return dict(failure, query=_echo(query), rows=raw_rows)
+        provenance["cache"]["mane"] = summary_obtained
+        summary_row = summary.get(query["transcript_id"])
+        if summary_row is None:
+            # The paper falls back to the Ensembl canonical transcript for the
+            # rest. This release's summary does not hold it, and nothing else
+            # published ties it to the gene, so the row is not assessed.
             return _success(
                 _data(
                     query,
                     "mapping_unverified",
-                    "gene_not_found",
+                    "transcript_not_in_mane_v0_95",
                     provenance,
+                    mapping=_pinned_checks(
+                        query, row, region, None, None, region_source
+                    ),
+                    method=_TABLE_METHOD,
+                    historical=_historical_block(None, None),
                     rows=raw_rows,
                     region=region,
                     notes=[
-                        "The provider holds no gene of this symbol on GRCh38, "
-                        "so the table's transcript could not be tied to it."
+                        f"The table publishes {query['transcript_id']} without a "
+                        "gene, and the release it was built on does not pair it "
+                        "with one: it is not a MANE Select v0.95 transcript. The "
+                        "published row is delivered for review and its OE is "
+                        "withheld.",
+                        "To verify this mapping the caller must supply the exact "
+                        "transcript assignment the table used -- the GENCODE v39 "
+                        "model as VEP v105 applied it to gnomAD 4.1.1 -- showing "
+                        "this gene, this transcript version and that the base is "
+                        "coding in it. The provider's current gene model is not "
+                        "that record and is not consulted for this row.",
                     ],
                 )
             )
+        model, gtf_obtained, failure = _load_pinned(self._session, "gtf", "mane_gtf")
+        if failure is not None:
+            return dict(failure, query=_echo(query), rows=raw_rows)
+        provenance["cache"]["mane"] = (
+            "miss" if "miss" in (summary_obtained, gtf_obtained) else "hit"
+        )
         try:
-            checks = _mapping_checks(
+            checks = _pinned_checks(
                 query,
-                document,
-                row["chr"],
-                region["start"],
-                region["end"],
-                f"{table['url']} (row of {row['transcript']})",
-                bound_transcript=False,
+                row,
+                region,
+                summary_row,
+                model.get(summary_row["Ensembl_nuc"]),
+                region_source,
+            )
+            historical = _historical_block(
+                summary_row, model.get(summary_row["Ensembl_nuc"])
             )
         except _Integrity as error:
             return dict(
-                _damaged(error, "gene_mapping", GNOMAD_API_URL), query=_echo(query)
+                _damaged(error, "mane_summary", MANE_SOURCES["summary"]),
+                query=_echo(query),
+                rows=raw_rows,
             )
+        if not all(item["passed"] for item in checks):
+            return _success(
+                _assessed(
+                    query,
+                    provenance,
+                    None,
+                    _TABLE_METHOD,
+                    checks,
+                    raw_rows,
+                    region,
+                    oe,
+                    row["region_oe"],
+                    None,
+                    historical=historical,
+                )
+            )
+        # Eligibility is settled. The provider's current model is asked once,
+        # reported beside the pinned evidence, and changes nothing either way.
+        current_model, warnings, gene_obtained = _corroborate(self._corroborator, query)
+        provenance["cache"]["gene"] = gene_obtained
         return _success(
             _assessed(
                 query,
                 provenance,
-                document,
+                None,
                 _TABLE_METHOD,
                 checks,
                 raw_rows,
@@ -1376,7 +2172,9 @@ class GnomADRegionalMissenseConstraintTool(BaseTool):
                     "end": region["end"],
                     "region_count": count,
                 },
-                warnings=_coverage_warning(row),
+                historical=historical,
+                current_model=current_model,
+                warnings=_coverage_warning(row) + warnings,
             )
         )
 
@@ -1473,7 +2271,7 @@ class GnomADRegionalMissenseConstraintTool(BaseTool):
                 },
                 "coordinate_convention": _GRAPHQL_COORDINATES,
                 "retrieved_at": _utcnow(),
-                "cache": {"table": "not_used", "gene": obtained},
+                "cache": {"table": "not_used", "mane": "not_used", "gene": obtained},
             }
             if document is None:
                 return _success(_data(query, "no_region", "gene_not_found", provenance))
@@ -1555,7 +2353,7 @@ class GnomADRegionalMissenseConstraintTool(BaseTool):
                     _assessed(
                         query,
                         provenance,
-                        document,
+                        _graphql_provider(document, "GRCh37"),
                         _GRAPHQL_METHOD,
                         checks,
                         [item],
@@ -1578,7 +2376,7 @@ class GnomADRegionalMissenseConstraintTool(BaseTool):
                 _assessed(
                     query,
                     provenance,
-                    document,
+                    _graphql_provider(document, "GRCh37"),
                     _GRAPHQL_METHOD,
                     checks,
                     [item],

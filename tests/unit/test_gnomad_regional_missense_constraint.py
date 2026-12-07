@@ -21,7 +21,9 @@ Fully offline: ``requests.Session.get`` and ``requests.Session.post`` are patche
 
 import ast
 import base64
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -329,6 +331,144 @@ _EXONS_37 = (
     ("UTR", 52488032, 52488086),
 )
 
+# ── the release-pinned transcript model ─────────────────────────────────────
+# Synthetic objects in the layout of the two NCBI MANE v0.95 files: a summary
+# of fourteen tab-delimited columns, and an Ensembl GTF whose transcript IDs
+# carry their versions. They describe the invented gene above.
+
+MANE_SUMMARY_URL = mod.MANE_SOURCES["summary"]
+MANE_GTF_URL = mod.MANE_SOURCES["gtf"]
+
+SUMMARY_HEADER = (
+    "#NCBI_GeneID\tEnsembl_Gene\tHGNC_ID\tsymbol\tname\tRefSeq_nuc\tRefSeq_prot\t"
+    "Ensembl_nuc\tEnsembl_prot\tMANE_status\tGRCh38_chr\tchr_start\tchr_end\t"
+    "chr_strand"
+)
+TESTGENE_CDS = tuple((start, end) for kind, start, end in _EXONS_38 if kind == "CDS")
+
+
+def _summary_line(
+    stable,
+    version,
+    symbol,
+    status="MANE Select",
+    gene="ENSG00000123456",
+    chrom="3",
+    start=52451100,
+    end=52454041,
+):
+    return "\t".join(
+        (
+            "GeneID:1234",
+            f"{gene}.4",
+            "HGNC:1234",
+            symbol,
+            "synthetic gene",
+            "NM_000000.1",
+            "NP_000000.1",
+            f"{stable}.{version}",
+            f"ENSP{stable[4:]}.1",
+            status,
+            chrom,
+            str(start),
+            str(end),
+            "-",
+        )
+    )
+
+
+def _gtf_lines(chrom, gene, versioned, name, span, cds, tag="MANE_Select", strand="-"):
+    """A gene record, a transcript record and one CDS record per interval."""
+    protein = f"ENSP{versioned[4:].split('.')[0]}.1"
+    shared = (
+        f'gene_id "{gene}.4"; transcript_id "{versioned}"; '
+        'gene_type "protein_coding"; '
+        f'gene_name "{name}"; transcript_type "protein_coding"; '
+        'transcript_name "SYNTHETIC-201"; '
+    )
+    tail = (
+        f'exon_id "ENSE{versioned[4:].split(".")[0]}.1"; tag "{tag}"; '
+        f'protein_id "{protein}"; db_xref "RefSeq:NM_000000.1";'
+    )
+    lines = [
+        f"{chrom}\tensembl_havana\tgene\t{span[0]}\t{span[1]}\t.\t{strand}\t.\t"
+        f'gene_id "{gene}.4"; gene_type "protein_coding"; gene_name "{name}";'
+    ]
+    lines.append(
+        f"{chrom}\thavana\ttranscript\t{span[0]}\t{span[1]}\t.\t{strand}\t.\t"
+        f"{shared}{tail}"
+    )
+    for index, (start, end) in enumerate(cds, 1):
+        lines.append(
+            f"{chrom}\thavana\tCDS\t{start}\t{end}\t.\t{strand}\t0\t"
+            f"{shared}exon_number {index}; {tail}"
+        )
+    return lines
+
+
+MANE_SUMMARY = (
+    "\n".join(
+        [
+            SUMMARY_HEADER,
+            _summary_line("ENST00000123456", "2", "TESTGENE"),
+            # The published table also holds transcripts that are not MANE
+            # Select. This one is MANE Plus Clinical.
+            _summary_line(
+                "ENST00000345678",
+                "4",
+                "TESTGENEPLUS",
+                status="MANE Plus Clinical",
+                gene="ENSG00000345678",
+                chrom="1",
+                start=149999000,
+                end=150002000,
+            ),
+        ]
+    )
+    + "\n"
+).encode()
+MANE_GTF = (
+    "\n".join(
+        [
+            *_gtf_lines(
+                "chr3",
+                "ENSG00000123456",
+                "ENST00000123456.2",
+                "TESTGENE",
+                (52451100, 52454041),
+                TESTGENE_CDS,
+            ),
+            *_gtf_lines(
+                "chr1",
+                "ENSG00000345678",
+                "ENST00000345678.4",
+                "TESTGENEPLUS",
+                (149999000, 150002000),
+                ((150000000, 150000400), (150000900, 150001100)),
+                tag="MANE_Plus_Clinical",
+                strand="+",
+            ),
+        ]
+    )
+    + "\n"
+).encode()
+
+
+def _gzip(body: bytes) -> bytes:
+    """The bytes as a gzip object. A fixed timestamp keeps the digest stable."""
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as handle:
+        handle.write(body)
+    return buffer.getvalue()
+
+
+MANE_SUMMARY_GZ = _gzip(MANE_SUMMARY)
+MANE_GTF_GZ = _gzip(MANE_GTF)
+
+
+def _sha256(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()
+
 
 def _exons(exons):
     return [
@@ -477,10 +617,16 @@ RATE_LIMITED = Response(
 
 
 class ObjectStore:
-    """Serves the two tables the way Cloud Storage does, and records requests."""
+    """Serves the tables as Cloud Storage does and the pinned objects as NCBI
+    does, and records every request."""
 
     def __init__(self, objects=None, script=None):
-        self.objects = {NON_OUTLIER_URL: NON_OUTLIER, ALL_URL: ALL}
+        self.objects = {
+            NON_OUTLIER_URL: NON_OUTLIER,
+            ALL_URL: ALL,
+            MANE_SUMMARY_URL: MANE_SUMMARY_GZ,
+            MANE_GTF_URL: MANE_GTF_GZ,
+        }
         self.objects.update(objects or {})
         self.script = script or {}
         self.requests = []
@@ -505,6 +651,18 @@ class ObjectStore:
         body = self.objects.get(url)
         if body is None:
             return Response(404, b"", url=url)
+        if url not in self.generations:
+            # A release-pinned download states its length and nothing else.
+            return Response(
+                200,
+                body,
+                {
+                    "content-length": str(len(body)),
+                    "content-type": "application/x-gzip",
+                    "last-modified": "Wed, 16 Jun 2021 18:19:17 GMT",
+                },
+                url=url,
+            )
         validators = self.validators(url, body)
         if (headers or {}).get("If-None-Match") == validators["etag"]:
             return Response(304, b"", {"etag": validators["etag"]}, url=url)
@@ -576,14 +734,34 @@ def cache_dir():
 
 
 def _pins(store):
+    """The inspected fingerprints of whichever tables the store serves."""
     return {
         url: {
-            "md5": _md5(body),
-            "size": len(body),
+            "md5": _md5(store.objects[url]),
+            "size": len(store.objects[url]),
             "generation": store.generations[url],
         }
-        for url, body in store.objects.items()
+        for url in (NON_OUTLIER_URL, ALL_URL)
     }
+
+
+def _mane_pins(store):
+    """The module's release pins, re-pointed at what the store serves."""
+    return {
+        name: {
+            **mod.PINNED_MANE[name],
+            "sha256": _sha256(store.objects[url]),
+            "size": len(store.objects[url]),
+        }
+        for name, url in (("summary", MANE_SUMMARY_URL), ("gtf", MANE_GTF_URL))
+    }
+
+
+def _serve_mane(monkeypatch, store, summary=MANE_SUMMARY, gtf=MANE_GTF):
+    """Replace both pinned objects and pin the module to the replacements."""
+    store.objects[MANE_SUMMARY_URL] = _gzip(summary)
+    store.objects[MANE_GTF_URL] = _gzip(gtf)
+    monkeypatch.setattr(mod, "PINNED_MANE", _mane_pins(store))
 
 
 @pytest.fixture(autouse=True)
@@ -606,12 +784,13 @@ def tool():
 
 @pytest.fixture
 def sources(monkeypatch):
-    """Both public sources, pinned to the synthetic tables they serve."""
+    """Both public sources, pinned to the synthetic objects they serve."""
     store = ObjectStore()
     api = Graphql()
     monkeypatch.setattr(mod.requests.Session, "get", store)
     monkeypatch.setattr(mod.requests.Session, "post", api)
     monkeypatch.setattr(mod, "INSPECTED_SNAPSHOTS", _pins(store))
+    monkeypatch.setattr(mod, "PINNED_MANE", _mane_pins(store))
     return store, api
 
 
@@ -706,26 +885,36 @@ def test_v4_published_zero_oe_is_passed_through(tool, sources, monkeypatch):
 
 
 def test_v4_mapping_checks_name_expected_received_and_source(tool, sources):
-    """Every mapping check is reported with both values and where they came from."""
+    """Every mapping check is reported with both values and where it came from."""
     data = tool.run(v4(chrom="3"))["data"]
     assert data["mapping"]["status"] == "verified"
     reported = {item["name"]: item for item in data["mapping"]["checks"]}
     assert set(reported) == {
         "gene_symbol",
-        "transcript_in_gene",
         "transcript_version",
+        "mane_status",
         "transcript_chrom",
+        "position_in_transcript",
         "region_chrom",
         "position_in_region",
+        "cds_model",
+        "gtf_gene",
         "coding_position",
         "region_within_transcript",
     }
     assert all(item["passed"] is True for item in reported.values())
     version = reported["transcript_version"]
     assert (version["expected"], version["received"]) == ("2", "2")
-    assert "gnomad.broadinstitute.org/api" in version["source"]
+    assert version["source"].startswith(MANE_SUMMARY_URL)
+    assert reported["coding_position"]["source"].startswith(MANE_GTF_URL)
+    # The summary's versioned transcript is the one the same release's GTF models.
+    assert reported["cds_model"]["source"].startswith(MANE_GTF_URL)
     assert reported["region_chrom"]["received"] == "chr3"
     assert "non_outlier_mcrs.tsv" in reported["region_chrom"]["source"]
+    # The rolling model has a block of its own and decides nothing.
+    assert not any(
+        "gnomad.broadinstitute.org" in item["source"] for item in reported.values()
+    )
 
 
 def test_v4_provenance_identifies_the_source_and_its_integrity(tool, sources):
@@ -858,23 +1047,100 @@ def _resymbol_gene(gene):
     gene["symbol"] = "TESTGENEP"
 
 
+def _drop_coding_exons(gene):
+    gene["transcripts"][0]["exons"] = [
+        {"feature_type": "exon", "start": 52451100, "stop": 52454041}
+    ]
+
+
+def _without_testgene_cds(body: bytes) -> bytes:
+    return b"\n".join(
+        line
+        for line in body.split(b"\n")
+        if not (b"\tCDS\t" in line and b'"ENST00000123456.2"' in line)
+    )
+
+
 @pytest.mark.parametrize(
-    "mutate, failed, expected, received",
+    "summary, gtf, failed, expected, received",
     [
-        (_resymbol_gene, "gene_symbol", "TESTGENE", "TESTGENEP"),
-        (_rename_transcript, "transcript_in_gene", "ENST00000123456", None),
-        (_reversion_transcript, "transcript_version", "2", "99"),
+        (
+            MANE_SUMMARY.replace(b"\tTESTGENE\t", b"\tTESTGENEP\t"),
+            MANE_GTF,
+            "gene_symbol",
+            "TESTGENE",
+            "TESTGENEP",
+        ),
+        (
+            MANE_SUMMARY.replace(b"ENST00000123456.2", b"ENST00000123456.3"),
+            MANE_GTF,
+            "transcript_version",
+            "2",
+            "3",
+        ),
+        (
+            MANE_SUMMARY.replace(b"MANE Select", b"MANE Plus Clinical", 1),
+            MANE_GTF,
+            "mane_status",
+            "MANE Select",
+            "MANE Plus Clinical",
+        ),
+        (
+            MANE_SUMMARY,
+            MANE_GTF.replace(
+                b'gene_id "ENSG00000123456.4"', b'gene_id "ENSG00000999999.1"'
+            ),
+            "gtf_gene",
+            "ENSG00000123456.4",
+            "ENSG00000999999.1",
+        ),
+        (
+            MANE_SUMMARY,
+            MANE_GTF.replace(b"ENST00000123456.2", b"ENST00000123456.3"),
+            "cds_model",
+            "ENST00000123456.2",
+            None,
+        ),
+        (
+            MANE_SUMMARY,
+            _without_testgene_cds(MANE_GTF),
+            "coding_position",
+            CODING_IN_REGION_2,
+            None,
+        ),
+        # The two objects of one release must also agree with each other: the
+        # summary's transcript span and the GTF's each have to hold the base.
+        (
+            MANE_SUMMARY.replace(
+                b"\t3\t52451100\t52454041\t-", b"\t3\t52451100\t52452000\t-"
+            ),
+            MANE_GTF,
+            "position_in_transcript",
+            CODING_IN_REGION_2,
+            {"start": 52451100, "end": 52452000},
+        ),
+        (
+            MANE_SUMMARY,
+            MANE_GTF.replace(
+                b"transcript\t52451100\t52454041\t", b"transcript\t52452100\t52452200\t"
+            ),
+            "region_within_transcript",
+            {"start": 52451820, "end": 52453000},
+            {"start": 52452100, "end": 52452200},
+        ),
     ],
 )
-def test_v4_gene_model_disagreement_is_mapping_unverified(
-    tool, sources, mutate, failed, expected, received
+def test_v4_pinned_model_disagreement_is_mapping_unverified(
+    tool, sources, monkeypatch, summary, gtf, failed, expected, received
 ):
-    """A row the provider's gene model does not confirm is delivered unassessed."""
-    gene = gene_38()
-    mutate(gene)
-    sources[1].genes[("TESTGENE", "GRCh38")] = gene
+    """A row the release-pinned model does not confirm is delivered unassessed."""
+    _serve_mane(monkeypatch, sources[0], summary, gtf)
     data = tool.run(v4())["data"]
-    assert (data["query_status"], data["eligible"]) == ("mapping_unverified", False)
+    assert (data["query_status"], data["reason"], data["eligible"]) == (
+        "mapping_unverified",
+        "mapping_checks_failed",
+        False,
+    )
     assert data["mapping"]["status"] == "unverified"
     failed_check = check(data, failed)
     assert (
@@ -887,25 +1153,424 @@ def test_v4_gene_model_disagreement_is_mapping_unverified(
     assert len(data["rows"]) == 1, "the raw row is still delivered"
 
 
+@pytest.mark.parametrize(
+    "mutate, failed, expected, received",
+    [
+        (_resymbol_gene, "current_gene_symbol", "TESTGENE", "TESTGENEP"),
+        (_rename_transcript, "current_transcript_in_gene", "ENST00000123456", None),
+        (_reversion_transcript, "current_transcript_version", "2", "99"),
+        (_drop_coding_exons, "current_coding_position", CODING_IN_REGION_2, None),
+    ],
+)
+def test_v4_current_model_disagreement_does_not_decide_eligibility(
+    tool, sources, mutate, failed, expected, received
+):
+    """The rolling model corroborates. The table was not built on it."""
+    gene = gene_38()
+    mutate(gene)
+    sources[1].genes[("TESTGENE", "GRCh38")] = gene
+    data = tool.run(v4())["data"]
+    assert (data["query_status"], data["eligible"], data["oe"]) == (
+        "matched",
+        True,
+        0.054907,
+    )
+    assert data["mapping"]["status"] == "verified"
+    current = data["mapping"]["current_model"]
+    assert current["status"] == "differs"
+    failed_check = next(item for item in current["checks"] if item["name"] == failed)
+    assert (
+        failed_check["passed"],
+        failed_check["expected"],
+        failed_check["received"],
+    ) == (False, expected, received)
+    assert any(
+        "current" in warning and "release-pinned" in warning
+        for warning in data["warnings"]
+    )
+
+
+def test_v4_eligibility_rests_on_the_release_pinned_model(tool, sources):
+    """The table predates the current annotation; its own release's model decides."""
+    store, api = sources
+    data = tool.run(v4())["data"]
+    assert data["eligible"] is True
+    mapping = data["mapping"]
+    assert mapping["status"] == "verified"
+    read_from = {item["source"] for item in mapping["checks"]}
+    assert all(
+        "release_0.95" in source or "non_outlier_mcrs" in source for source in read_from
+    ), read_from
+    historical = mapping["historical"]
+    assert historical["name"] == "NCBI MANE Select v0.95"
+    assert historical["ensembl_nuc"] == "ENST00000123456.2"
+    assert historical["symbol"] == "TESTGENE"
+    assert historical["mane_status"] == "MANE Select"
+    assert historical["summary"] == {
+        "url": MANE_SUMMARY_URL,
+        "sha256": _sha256(MANE_SUMMARY_GZ),
+        "bytes": len(MANE_SUMMARY_GZ),
+    }
+    assert historical["gtf"] == {
+        "url": MANE_GTF_URL,
+        "sha256": _sha256(MANE_GTF_GZ),
+        "bytes": len(MANE_GTF_GZ),
+    }
+    assert historical["cds"] == [[start, end] for start, end in TESTGENE_CDS]
+    requested = [request["url"] for request in store.requests]
+    assert MANE_SUMMARY_URL in requested and MANE_GTF_URL in requested
+
+
+def test_v4_the_current_model_corroborates_the_pinned_one(tool, sources):
+    """Agreement is reported in its own block, beside the checks that decided."""
+    data = tool.run(v4())["data"]
+    current = data["mapping"]["current_model"]
+    assert current["status"] == "agrees"
+    assert current["api_url"] == mod.GNOMAD_API_URL
+    assert current["provider"]["gene_symbol"] == "TESTGENE"
+    assert {item["name"] for item in current["checks"]} == {
+        "current_gene_symbol",
+        "current_transcript_in_gene",
+        "current_transcript_version",
+        "current_transcript_chrom",
+        "current_coding_position",
+    }
+    assert all(item["passed"] for item in current["checks"])
+    assert data["warnings"] == []
+    assert data["provenance"]["cache"] == {
+        "table": "miss",
+        "mane": "miss",
+        "gene": "miss",
+    }
+
+
+def test_v4_a_transcript_outside_mane_v0_95_stays_unverified_though_the_current_model_agrees(
+    tool, sources, monkeypatch
+):
+    """Nothing the rolling model says can stand in for the release-pinned one.
+
+    About four percent of the table's transcripts are Ensembl-canonical rather
+    than MANE Select. The same-release GTF still holds their coding model, but
+    without a summary row nothing ties the transcript to the gene.
+    """
+    store, api = sources
+    without = b"\n".join(
+        line for line in MANE_SUMMARY.split(b"\n") if b"ENST00000123456" not in line
+    )
+    _serve_mane(monkeypatch, store, summary=without)
+    data = tool.run(v4())["data"]
+    assert (data["query_status"], data["reason"], data["eligible"]) == (
+        "mapping_unverified",
+        "transcript_not_in_mane_v0_95",
+        False,
+    )
+    assert data["oe"] is None and data["oe_source"] is None
+    assert len(data["rows"]) == 1, "the published row is still delivered"
+    missing = check(data, "transcript_in_mane_v0_95")
+    assert (missing["expected"], missing["received"], missing["passed"]) == (
+        "ENST00000123456.2",
+        None,
+        False,
+    )
+    assert missing["source"].startswith(MANE_SUMMARY_URL)
+    assert data["mapping"]["status"] == "unverified"
+    assert [item["name"] for item in data["mapping"]["checks"]] == [
+        "transcript_in_mane_v0_95"
+    ], "nothing else is compared for a transcript the release does not name"
+    assert data["mapping"]["current_model"] is None
+    assert api.requests == [], "the current model is not consulted for this row"
+    requested = [request["url"] for request in store.requests]
+    assert MANE_GTF_URL not in requested, "the coding model cannot qualify a row alone"
+    notes = " ".join(data["notes"])
+    assert "GENCODE v39" in notes and "VEP v105" in notes
+    historical = data["mapping"]["historical"]
+    assert historical["summary"]["url"] == MANE_SUMMARY_URL
+    assert historical["ensembl_nuc"] is None and historical["gtf"] is None
+
+
+def test_v4_an_interval_may_span_an_intron_when_the_base_is_coding(tool, sources):
+    """Region intervals are genomic; only the queried base has to be coding."""
+    data = tool.run(v4())["data"]
+    start, end = data["region"]["start"], data["region"]["end"]
+    assert not any(
+        cds_start <= start and end <= cds_end for cds_start, cds_end in TESTGENE_CDS
+    ), "the fixture's interval spans introns"
+    assert check(data, "coding_position")["received"] == {
+        "start": 52452122,
+        "end": 52452268,
+    }
+    assert check(data, "region_within_transcript")["received"] == {
+        "start": 52451100,
+        "end": 52454041,
+    }
+    assert data["eligible"] is True
+
+
+def test_v4_the_summary_and_the_gtf_may_name_a_gene_differently(
+    tool, sources, monkeypatch
+):
+    """NCBI's symbol and Ensembl's gene name differ for a few genes; the ID agrees."""
+    store, api = sources
+    renamed = MANE_GTF.replace(b'gene_name "TESTGENE"', b'gene_name "TESTGENE-201"')
+    assert renamed != MANE_GTF
+    _serve_mane(monkeypatch, store, gtf=renamed)
+    data = tool.run(v4())["data"]
+    assert data["eligible"] is True
+    assert check(data, "gtf_gene")["passed"] is True
+    assert data["mapping"]["historical"]["gtf_gene_name"] == "TESTGENE-201"
+
+
+def test_v4_current_model_unavailable_is_reported_and_never_fails_the_lookup(
+    tool, sources
+):
+    """Corroboration is optional: one attempt, no retries, nothing withheld."""
+    store, api = sources
+    api.script = [RATE_LIMITED] * 3
+    result = tool.run(v4())
+    assert result["status"] == "success"
+    data = result["data"]
+    assert (data["query_status"], data["eligible"], data["oe"]) == (
+        "matched",
+        True,
+        0.054907,
+    )
+    current = data["mapping"]["current_model"]
+    assert current["status"] == "unavailable"
+    assert current["checks"] == [] and current["error"]
+    assert len(api.requests) == 1, "an optional lookup never waits on a retry"
+    assert api.requests[0]["timeout"] == mod.MCR_CORROBORATION_TIMEOUT_SECONDS
+    assert data["provenance"]["cache"] == {
+        "table": "miss",
+        "mane": "miss",
+        "gene": "unavailable",
+    }
+    # A failed corroboration is not remembered; the next lookup asks again.
+    api.script = []
+    again = tool.run(v4())["data"]
+    assert again["mapping"]["current_model"]["status"] == "agrees"
+    assert again["provenance"]["cache"]["gene"] == "miss"
+    tool.run(v4())
+    assert len(api.requests) == 2, "a successful gene document is reused"
+    assert tool.run(v4())["data"]["provenance"]["cache"]["gene"] == "hit"
+
+
+def test_v4_pinned_object_that_fails_its_pin_is_an_integrity_error_and_is_not_cached(
+    tool, sources
+):
+    """Only bytes whose digest the release pin names are ever read."""
+    store, api = sources
+    # The pinned length but not the pinned bytes, so only the digest tells.
+    altered = MANE_GTF_GZ[:-1] + bytes([MANE_GTF_GZ[-1] ^ 0xFF])
+    assert len(altered) == len(MANE_GTF_GZ) and altered != MANE_GTF_GZ
+    store.objects[MANE_GTF_URL] = altered
+    result = tool.run(v4())
+    assert result["status"] == "error"
+    assert (result["reason"], result["component"], result["retryable"]) == (
+        "source_integrity_failed",
+        "mane_gtf",
+        False,
+    )
+    assert "MANE" in result["error"] and "0.95" in result["error"]
+    assert result["expected"] == _sha256(MANE_GTF_GZ)
+    assert result["received"] == _sha256(altered)
+    assert result["data"] is None
+    assert not list(cache_dir().rglob("*gtf*")), "a failed verification stores nothing"
+
+
+def test_v4_truncated_pinned_transfer_is_refused_by_its_length(tool, sources):
+    """A body shorter than the pinned object is discarded before it is parsed."""
+    store, api = sources
+    kept = len(MANE_GTF_GZ) // 2
+    truncated = Response(
+        200, MANE_GTF_GZ[:kept], {"content-length": str(len(MANE_GTF_GZ))}
+    )
+    store.script[MANE_GTF_URL] = [truncated]
+    result = tool.run(v4())
+    assert result["status"] == "error"
+    assert (result["reason"], result["retryable"]) == ("source_integrity_failed", False)
+    assert "discarded unread" in result["error"]
+    assert (result["expected"], result["received"]) == (len(MANE_GTF_GZ), kept)
+    recovered = tool.run(v4())
+    assert recovered["status"] == "success" and recovered["data"]["eligible"] is True
+
+
+def test_v4_oversized_pinned_transfer_is_refused_by_its_bound(
+    tool, sources, monkeypatch
+):
+    """A pinned object is read no further than the bound its release pin sets."""
+    bound = len(MANE_GTF_GZ) // 2
+    monkeypatch.setattr(
+        mod,
+        "PINNED_MANE",
+        {**mod.PINNED_MANE, "gtf": dict(mod.PINNED_MANE["gtf"], max_bytes=bound)},
+    )
+    result = tool.run(v4())
+    assert result["status"] == "error"
+    assert (result["reason"], result["component"], result["retryable"]) == (
+        "source_integrity_failed",
+        "mane_gtf",
+        False,
+    )
+    assert (result["expected"], result["received"]) == (
+        f"at most {bound} bytes",
+        "a larger object",
+    )
+    assert not list(cache_dir().rglob("*gtf*")), "a refused transfer stores nothing"
+
+
+def test_v4_pinned_object_that_expands_past_its_bound_is_refused(
+    tool, sources, monkeypatch
+):
+    """The digest fixes the bytes; how far they may expand is still bounded."""
+    cap = len(MANE_SUMMARY) // 2
+    monkeypatch.setattr(
+        mod,
+        "PINNED_MANE",
+        {**mod.PINNED_MANE, "summary": dict(mod.PINNED_MANE["summary"], text_cap=cap)},
+    )
+    result = tool.run(v4())
+    assert result["status"] == "error"
+    assert (result["reason"], result["component"]) == (
+        "source_integrity_failed",
+        "mane_summary",
+    )
+    assert (result["expected"], result["received"]) == (f"at most {cap} bytes", "more")
+    assert not list(cache_dir().rglob("*summary*")), "nothing unverified is kept"
+
+
+def test_v4_unexpected_pinned_layout_is_an_integrity_error(tool, sources, monkeypatch):
+    """A summary or GTF not laid out as published is never guessed at."""
+    store, api = sources
+    _serve_mane(
+        monkeypatch,
+        store,
+        summary=MANE_SUMMARY.replace(b"Ensembl_nuc\t", b"Ensembl_transcript\t"),
+    )
+    result = tool.run(v4())
+    assert result["status"] == "error"
+    assert (result["reason"], result["component"]) == (
+        "source_integrity_failed",
+        "mane_summary",
+    )
+    assert "Ensembl_nuc" in result["error"]
+    _serve_mane(
+        monkeypatch, store, gtf=MANE_GTF + b"chr3\thavana\tCDS\t1\t2\t.\t-\t0\n"
+    )
+    result = tool.run(v4())
+    assert result["status"] == "error"
+    assert (result["reason"], result["component"]) == (
+        "source_integrity_failed",
+        "mane_gtf",
+    )
+
+
+def test_v4_pinned_objects_are_kept_by_identity_and_used_without_a_request(
+    tool, sources
+):
+    """A stored copy that hashes to its pin is the pinned object."""
+    store, api = sources
+    tool.run(v4())
+    directory = cache_dir() / "4.1.1" / "mane_v0.95"
+    stored = sorted(path.name for path in directory.glob("*.gz"))
+    assert stored == sorted(
+        [
+            f"MANE.GRCh38.v0.95.summary.txt.{_sha256(MANE_SUMMARY_GZ)}.gz",
+            f"MANE.GRCh38.v0.95.select_ensembl_genomic.gtf.{_sha256(MANE_GTF_GZ)}.gz",
+        ]
+    )
+    # A new process: nothing in memory, and the pinned objects are unreachable.
+    mod._reset_caches()
+    store.requests.clear()
+    store.script[MANE_SUMMARY_URL] = [
+        AssertionError("the pinned summary was requested again")
+    ]
+    store.script[MANE_GTF_URL] = [AssertionError("the pinned GTF was requested again")]
+    fresh = mod.GnomADRegionalMissenseConstraintTool({"name": mod.TOOL_NAME})
+    data = fresh.run(v4())["data"]
+    assert data["eligible"] is True
+    assert [request["url"] for request in store.requests] == [NON_OUTLIER_URL], (
+        "only the table is revalidated"
+    )
+    assert data["provenance"]["cache"] == {
+        "table": "hit",
+        "mane": "hit",
+        "gene": "miss",
+    }
+
+
+def test_v4_a_stored_copy_that_no_longer_hashes_to_its_pin_is_refetched(tool, sources):
+    """The name of a stored copy is a claim; the bytes are checked against it."""
+    store, api = sources
+    tool.run(v4())
+    mod._reset_caches()
+    store.requests.clear()
+    for path in (cache_dir() / "4.1.1" / "mane_v0.95").glob("*summary*"):
+        path.write_bytes(path.read_bytes()[:-20])
+    data = tool.run(v4())["data"]
+    assert data["eligible"] is True
+    requested = [request["url"] for request in store.requests]
+    assert MANE_SUMMARY_URL in requested and MANE_GTF_URL not in requested
+    assert data["provenance"]["cache"] == {
+        "table": "hit",
+        "mane": "miss",
+        "gene": "miss",
+    }
+
+
+def test_v4_pinned_summary_rate_limit_is_an_error_that_is_not_cached(tool, sources):
+    """The release-pinned summary is required; exhausted 429s are an error."""
+    store, api = sources
+    store.script[MANE_SUMMARY_URL] = [RATE_LIMITED] * mod.GNOMAD_MAX_ATTEMPTS
+    result = tool.run(v4())
+    assert result["status"] == "error"
+    assert (
+        result["reason"],
+        result["component"],
+        result["retryable"],
+        result["error_code"],
+    ) == ("source_unavailable", "mane_summary", True, "rate_limited")
+    assert result["url"] == MANE_SUMMARY_URL
+    assert result["data"] is None
+    # The row that was already read is still disclosed on the error.
+    assert result["rows"] and result["rows"][0]["region_oe"] == "5.4907e-02"
+    assert api.requests == [], "the current model is never asked to stand in"
+    retried = tool.run(v4())
+    assert retried["status"] == "success" and retried["data"]["eligible"] is True
+
+
+def test_v4_pinned_summary_recovers_within_the_bound(tool, sources):
+    """One 429 followed by a 200 succeeds inside a single call's retry budget."""
+    store, api = sources
+    store.script[MANE_SUMMARY_URL] = [RATE_LIMITED]
+    result = tool.run(v4())
+    assert result["status"] == "success" and result["data"]["eligible"] is True
+    summary_requests = [r for r in store.requests if r["url"] == MANE_SUMMARY_URL]
+    assert len(summary_requests) == 2
+
+
+def test_v4_pinned_gtf_transport_error_is_unavailable(tool, sources):
+    store, api = sources
+    store.script[MANE_GTF_URL] = [
+        requests.exceptions.ReadTimeout("timed out")
+    ] * mod.GNOMAD_MAX_ATTEMPTS
+    result = tool.run(v4())
+    assert result["status"] == "error"
+    assert (
+        result["reason"],
+        result["component"],
+        result["retryable"],
+        result["error_code"],
+    ) == ("source_unavailable", "mane_gtf", True, "transport_error")
+    assert result["rows"], "the row that was read is still disclosed"
+
+
 def test_v4_transcript_version_mismatch_reports_both_versions(tool, sources):
-    """A stale transcript version is refused with the provider's version shown."""
+    """A stale transcript version is refused with the release's version shown."""
     data = tool.run(v4(transcript="ENST00000123456.1"))["data"]
     assert data["query_status"] == "mapping_unverified"
     version = check(data, "transcript_version")
     assert (version["expected"], version["received"]) == ("1", "2")
-    assert data["eligible"] is False
-
-
-def test_v4_transcript_without_coding_exons_cannot_place_the_position(tool, sources):
-    """Without coding exons the base cannot be placed, so nothing is supplied."""
-    gene = gene_38()
-    gene["transcripts"][0]["exons"] = [
-        {"feature_type": "exon", "start": 52451100, "stop": 52454041}
-    ]
-    sources[1].genes[("TESTGENE", "GRCh38")] = gene
-    data = tool.run(v4())["data"]
-    assert data["query_status"] == "mapping_unverified"
-    assert check(data, "coding_position")["passed"] is False
+    assert version["source"].startswith(MANE_SUMMARY_URL)
     assert data["eligible"] is False
 
 
@@ -928,12 +1593,14 @@ def test_v4_wrong_chromosome_label_is_mapping_unverified(tool, sources):
 
 
 def test_v4_unrecognised_gene_is_mapping_unverified(tool, sources):
-    """A symbol the provider does not know leaves the row unverifiable."""
+    """A symbol the release does not pair with the transcript leaves it unverified."""
     data = tool.run(v4(gene="NOSUCHGENE"))["data"]
     assert (data["query_status"], data["reason"]) == (
         "mapping_unverified",
-        "gene_not_found",
+        "mapping_checks_failed",
     )
+    symbol = check(data, "gene_symbol")
+    assert (symbol["expected"], symbol["received"]) == ("NOSUCHGENE", "TESTGENE")
     assert data["eligible"] is False and data["rows"]
 
 
@@ -1028,48 +1695,6 @@ def test_v4_outlier_table_failure_is_not_read_as_absence(tool, sources):
         True,
     )
     assert result["data"] is None
-
-
-def test_v4_mapping_provider_rate_limit_is_an_error_that_is_not_cached(tool, sources):
-    """Exhausted 429s are reported as unavailable, and the next call retries."""
-    store, api = sources
-    api.script = [RATE_LIMITED] * mod.GNOMAD_MAX_ATTEMPTS
-    result = tool.run(v4())
-    assert result["status"] == "error"
-    assert (result["reason"], result["component"], result["retryable"]) == (
-        "source_unavailable",
-        "gene_mapping",
-        True,
-    )
-    assert result["error_code"] == "rate_limited"
-    assert result["data"] is None
-    # The row that was already read is still disclosed on the error.
-    assert result["rows"] and result["rows"][0]["region_oe"] == "5.4907e-02"
-    assert len(api.requests) == mod.GNOMAD_MAX_ATTEMPTS
-    retried = tool.run(v4())
-    assert retried["status"] == "success"
-    assert retried["data"]["query_status"] == "matched"
-
-
-def test_v4_mapping_provider_recovers_within_the_bound(tool, sources):
-    """One 429 followed by a 200 succeeds inside a single call's retry budget."""
-    store, api = sources
-    api.script = [RATE_LIMITED]
-    result = tool.run(v4())
-    assert result["status"] == "success"
-    assert result["data"]["query_status"] == "matched"
-    assert len(api.requests) == 2
-
-
-def test_v4_mapping_provider_transport_error_is_unavailable(tool, sources):
-    store, api = sources
-    api.script = [
-        requests.exceptions.ReadTimeout("timed out")
-    ] * mod.GNOMAD_MAX_ATTEMPTS
-    result = tool.run(v4())
-    assert result["status"] == "error"
-    assert (result["reason"], result["retryable"]) == ("source_unavailable", True)
-    assert result["error_code"] == "transport_error"
 
 
 def test_v4_table_rate_limit_recovers_within_the_bound(tool, sources):
@@ -1579,6 +2204,22 @@ def _outcomes(tool, sources):
         tool.run(v4(transcript="ENST00000456789.1", chrom="chr2", position=200000250)),
         tool.run(v4(position=INTRONIC_IN_REGION_1)),
         tool.run(v4(transcript="ENST00000123456.1")),
+        tool.run(
+            v4(
+                gene="TESTGENEPLUS",
+                transcript="ENST00000345678.4",
+                chrom="chr1",
+                position=150000200,
+            )
+        ),
+        tool.run(
+            v4(
+                gene="TESTGENEX",
+                transcript="ENST00000234567.1",
+                chrom="chrX",
+                position=10002200,
+            )
+        ),
         tool.run(v2()),
         tool.run(v2(position=52485150)),
         tool.run(v2(gene="NOSUCHGENE")),
@@ -1597,7 +2238,7 @@ def test_every_outcome_validates_against_the_catalog_schema(tool, sources):
     """Success shapes satisfy the data branch alone; failures the error branch."""
     success, error = catalog()["return_schema"]["oneOf"]
     outcomes = _outcomes(tool, sources)
-    assert [result["status"] for result in outcomes].count("success") == 10
+    assert [result["status"] for result in outcomes].count("success") == 12
     for result in outcomes:
         if result["status"] == "success":
             jsonschema.validate(result["data"], success)
@@ -1681,6 +2322,322 @@ def test_outcome_vocabulary_is_exactly_the_documented_one(tool, sources):
         "invalid_input",
         "source_integrity_failed",
     }
+
+
+def test_v2_has_no_release_pinned_block(tool, sources):
+    """The v2 record is the provider's own frozen release; nothing sits beside it."""
+    data = tool.run(v2())["data"]
+    assert data["mapping"]["historical"] is None
+    assert data["mapping"]["current_model"] is None
+    assert data["provenance"]["cache"] == {
+        "table": "not_used",
+        "mane": "not_used",
+        "gene": "miss",
+    }
+
+
+def test_mane_pins_are_the_official_release_objects():
+    """The pins are the digests of the two official downloads of 2026-12-07."""
+    release = "https://ftp.ncbi.nlm.nih.gov/refseq/MANE/MANE_human/release_0.95/"
+    assert mod.MANE_SOURCES == {
+        "summary": release + "MANE.GRCh38.v0.95.summary.txt.gz",
+        "gtf": release + "MANE.GRCh38.v0.95.select_ensembl_genomic.gtf.gz",
+    }
+    assert mod.MANE_VERSIONS_URL == release + "README_versions.txt"
+    summary, gtf = mod.PINNED_MANE["summary"], mod.PINNED_MANE["gtf"]
+    assert (summary["url"], summary["sha256"], summary["size"]) == (
+        mod.MANE_SOURCES["summary"],
+        "0fcd097f0facfbedb00d559a015bf440e2d23e0a1ad2e4c6bcea72371e701ddd",
+        1064795,
+    )
+    assert (gtf["url"], gtf["sha256"], gtf["size"]) == (
+        mod.MANE_SOURCES["gtf"],
+        "2a28eb97c7977b36957ac2b009d9987ccaabf30c0f0628492322650c66852bf8",
+        7353338,
+    )
+
+
+# ── a recorded positive: HS6ST1 as the three sources publish it ─────────────
+# Read on 2026-12-07 from the pinned MANE v0.95 objects and from the pinned
+# non-outlier table (md5 1f1a0df2299f4806be065ae0da38c94d). A real gene on the
+# minus strand with two coding exons, so its middle region spans the intron.
+# The published rows are copied as printed; nothing in them is adjusted.
+
+HS6ST1 = {
+    "release": "4.1.1",
+    "reference_genome": "GRCh38",
+    "gene": "HS6ST1",
+    "transcript": "ENST00000259241.7",
+    "chrom": "chr2",
+}
+
+HS6ST1_SUMMARY = (
+    SUMMARY_HEADER
+    + "\nGeneID:9394\tENSG00000136720.7\tHGNC:5201\tHS6ST1\theparan sulfate 6-O-"
+    "sulfotransferase 1\tNM_004807.3\tNP_004798.3\tENST00000259241.7\t"
+    "ENSP00000259241.6\tMANE Select\t2\t128265480\t128318868\t-\n"
+)
+
+
+def _hs6st1_gtf(feature, start, end, frame, middle, refseq):
+    return (
+        f"chr2\temsembl_havana\t{feature}\t{start}\t{end}\t.\t-\t{frame}\t"
+        'gene_id "ENSG00000136720.7"; transcript_id "ENST00000259241.7"; '
+        'gene_type "protein_coding"; gene_name "HS6ST1"; '
+        'transcript_type "protein_coding"; transcript_name "HS6ST1-201"; '
+        f'{middle}tag "MANE_Select"; protein_id "ENSP00000259241.6"; '
+        f'db_xref "RefSeq:{refseq}";\n'
+    )
+
+
+HS6ST1_GTF = "".join(
+    [
+        _hs6st1_gtf("transcript", 128265480, 128318868, ".", "", "NM_004807.3"),
+        "# Comment lines are published too, and are skipped.",
+        _hs6st1_gtf(
+            "exon",
+            128318037,
+            128318868,
+            ".",
+            'exon_number 1; exon_id "ENSE00000925882.8"; ',
+            "NM_004807.3",
+        ),
+        _hs6st1_gtf(
+            "CDS",
+            128318037,
+            128318563,
+            0,
+            'exon_number 1; exon_id "ENSE00000925882.8"; ',
+            "NP_004798.3",
+        ),
+        _hs6st1_gtf(
+            "start_codon",
+            128318561,
+            128318563,
+            0,
+            'exon_number 1; exon_id "ENSE00000925882.8"; ',
+            "NP_004798.3",
+        ),
+        _hs6st1_gtf(
+            "exon",
+            128265480,
+            128268870,
+            ".",
+            'exon_number 2; exon_id "ENSE00001366222.5"; ',
+            "NM_004807.3",
+        ),
+        _hs6st1_gtf(
+            "CDS",
+            128268165,
+            128268870,
+            1,
+            'exon_number 2; exon_id "ENSE00001366222.5"; ',
+            "NP_004798.3",
+        ),
+        _hs6st1_gtf(
+            "stop_codon",
+            128268162,
+            128268164,
+            0,
+            'exon_number 2; exon_id "ENSE00001366222.5"; ',
+            "NP_004798.3",
+        ),
+    ]
+).encode()
+
+HS6ST1_ROWS = (
+    (
+        "ENST00000259241",
+        5,
+        "chr2",
+        128268165,
+        128268510,
+        "140",
+        "1.7646e+02",
+        "7.9338e-01",
+        "7.5333e+00",
+        "6.0570e-03",
+        "true",
+    ),
+    (
+        "ENST00000259241",
+        5,
+        "chr2",
+        128268511,
+        128318236,
+        "98",
+        "2.7032e+02",
+        "3.6254e-01",
+        "1.0984e+02",
+        "1.0599e-25",
+        "true",
+    ),
+    (
+        "ENST00000259241",
+        5,
+        "chr2",
+        128318237,
+        128318301,
+        "0",
+        "3.0064e+01",
+        "0.0000e+00",
+        "3.0064e+01",
+        "4.1805e-08",
+        "true",
+    ),
+    (
+        "ENST00000259241",
+        5,
+        "chr2",
+        128318302,
+        128318350,
+        "9",
+        "2.7380e+01",
+        "3.2871e-01",
+        "1.2338e+01",
+        "4.4378e-04",
+        "true",
+    ),
+    (
+        "ENST00000259241",
+        5,
+        "chr2",
+        128318351,
+        128318563,
+        "63",
+        "1.0538e+02",
+        "5.9782e-01",
+        "1.7046e+01",
+        "3.6488e-05",
+        "true",
+    ),
+)
+
+
+def hs6st1(position):
+    return dict(HS6ST1, position=position)
+
+
+@pytest.fixture
+def hs6st1_sources(monkeypatch):
+    """Serve only the published HS6ST1 records, pinned to what is served."""
+    store = ObjectStore(
+        {
+            NON_OUTLIER_URL: _tsv(*HS6ST1_ROWS),
+            ALL_URL: _tsv(*HS6ST1_ROWS),
+            MANE_SUMMARY_URL: _gzip(HS6ST1_SUMMARY.encode()),
+            MANE_GTF_URL: _gzip(HS6ST1_GTF),
+        }
+    )
+    api = Graphql()
+    monkeypatch.setattr(mod.requests.Session, "get", store)
+    monkeypatch.setattr(mod.requests.Session, "post", api)
+    monkeypatch.setattr(mod, "INSPECTED_SNAPSHOTS", _pins(store))
+    monkeypatch.setattr(mod, "PINNED_MANE", _mane_pins(store))
+    return store, api
+
+
+def test_hs6st1_recorded_positive_is_eligible_on_the_release_pinned_model(
+    tool, hs6st1_sources
+):
+    """A real transcript is tied to its gene by the release, not by the provider."""
+    data = tool.run(hs6st1(128318254))["data"]
+    assert (data["query_status"], data["reason"], data["eligible"]) == (
+        "matched",
+        "region_matched",
+        True,
+    )
+    # The base is in the third published region, read by its own bounds.
+    assert data["region"] == {
+        "chrom": "chr2",
+        "start": 128318237,
+        "end": 128318301,
+        "chrom_as_published": "chr2",
+    }
+    assert (data["oe"], data["oe_raw"]) == (0.0, "0.0000e+00")
+    assert data["oe_source"]["region_id"] == (
+        "gnomad_v4.1.1_non_outlier_mcrs:ENST00000259241:chr2:128318237-128318301"
+    )
+    assert data["oe_source"]["region_count"] == 5
+    historical = data["mapping"]["historical"]
+    assert (
+        historical["symbol"],
+        historical["ensembl_nuc"],
+        historical["refseq_nuc"],
+        historical["mane_status"],
+    ) == ("HS6ST1", "ENST00000259241.7", "NM_004807.3", "MANE Select")
+    assert (historical["ensembl_gene"], historical["gtf_gene_id"]) == (
+        "ENSG00000136720.7",
+        "ENSG00000136720.7",
+    )
+    # The GTF lists the coding exons high coordinates first; they are reported sorted.
+    assert historical["cds"] == [[128268165, 128268870], [128318037, 128318563]]
+    assert (
+        historical["chrom"],
+        historical["start"],
+        historical["end"],
+        historical["strand"],
+    ) == (
+        "chr2",
+        128265480,
+        128318868,
+        "-",
+    )
+    # The provider holds no HS6ST1 in this stand-in, so nothing corroborates.
+    assert data["mapping"]["current_model"]["status"] == "unavailable"
+    assert data["provenance"]["cache"] == {
+        "table": "miss",
+        "mane": "miss",
+        "gene": "miss",
+    }
+
+
+def test_hs6st1_each_base_reads_the_region_whose_bounds_hold_it(tool, hs6st1_sources):
+    """The OE belongs to the region, and a base reads the region it lies in."""
+    published = {
+        128268300: ("7.9338e-01", 0.79338),
+        128268511: ("3.6254e-01", 0.36254),
+        128318254: ("0.0000e+00", 0.0),
+        128318302: ("3.2871e-01", 0.32871),
+        128318350: ("3.2871e-01", 0.32871),
+        128318563: ("5.9782e-01", 0.59782),
+    }
+    for position, (raw, oe) in published.items():
+        data = tool.run(hs6st1(position))["data"]
+        assert data["eligible"] is True, position
+        assert (data["oe_raw"], data["oe"]) == (raw, oe), position
+        holding = [row for row in HS6ST1_ROWS if row[3] <= position <= row[4]]
+        assert len(holding) == 1, position
+        assert (data["region"]["start"], data["region"]["end"]) == (
+            holding[0][3],
+            holding[0][4],
+        )
+
+
+def test_hs6st1_intronic_base_inside_a_region_interval_is_not_assessed(
+    tool, hs6st1_sources
+):
+    """A real region spans the intron; an intronic base is not a missense site."""
+    intronic = 128300000
+    assert 128268511 <= intronic <= 128318236, "the base is inside a region"
+    data = tool.run(hs6st1(intronic))["data"]
+    assert (data["query_status"], data["eligible"]) == ("mapping_unverified", False)
+    assert check(data, "position_in_region")["passed"] is True
+    assert check(data, "position_in_transcript")["passed"] is True
+    assert check(data, "coding_position")["passed"] is False
+    assert data["oe"] is None and data["oe_source"] is None
+    assert len(data["rows"]) == 1, "the published row is delivered for review"
+
+
+def test_hs6st1_five_prime_utr_base_is_no_region(tool, hs6st1_sources):
+    """Inside the transcript but outside every published region."""
+    data = tool.run(hs6st1(128318700))["data"]
+    assert (data["query_status"], data["reason"], data["eligible"]) == (
+        "no_region",
+        "position_outside_regions",
+        False,
+    )
+    assert data["rows"] == [] and data["oe"] is None
 
 
 def test_tool_class_is_found_by_lazy_ast_discovery():
