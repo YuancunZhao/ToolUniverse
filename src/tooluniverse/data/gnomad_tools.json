@@ -555,7 +555,7 @@
   {
     "type": "gnomADGraphQLQueryTool",
     "name": "gnomad_get_variant",
-    "description": "Get basic variant metadata from gnomAD by `variant_id` (format like '19-44908822-C-T'). Use `gnomad_search_variants` to discover valid `variant_id` values from an rsID query. `dataset` is required by gnomAD and defaults to `gnomad_r3`. `gnomad_r3` is a GENOMES-ONLY callset with no exome component, so under that default `exome` is null for every variant -- that means 'not present in this callset', NOT 'not observed in exomes'; responses carry a `dataset_note` saying so. Pass dataset='gnomad_r4' for exome allele counts (on GJB2 c.35delG that is a further 10,423 allele observations out of 1,461,600 alleles). Every response, on success AND on failure, also carries a top-level `query` block stating the request as normalised and sent: `variant_id` (whitespace-stripped), `dataset` (the dataset actually sent, including when it is this tool's default), `reference_genome` (the assembly that dataset binds the lookup to: gnomad_r2_1*/exac = GRCh37, gnomad_r3*/gnomad_r4* = GRCh38; null for an unrecognised dataset; a property of the REQUEST and never an assertion about the data, and never guessed from a coordinate) and `dataset_release` ('4.1' for gnomad_r4 only, where the release is pinned independently of the id; null for every other dataset and never inferred from the dataset name). A variant id is looked up verbatim in the dataset's own assembly and is never translated: 13-20189546-AC-A is found in gnomad_r4 but `not_found` in gnomad_r2_1, and its GRCh37 id 13-20763685-AC-A is the mirror image, so a miss is a fact only about the assembly named in `query.reference_genome` -- before reading one as absence, check that it is the assembly your variant_id was written in. Failure codes keep their meaning -- `not_found` (gnomAD's 'Variant not found'), `empty_response`, `rate_limited` (retryable, with a `retry` block) and `transport_error` (retryable) -- and three caller errors are now named as such and are not retryable: `invalid_variant_id` (gnomAD's 'Invalid variant ID': a malformed id, or an rsID, which this lookup does not take), `invalid_dataset` (not a gnomAD dataset id; gnomAD serves this as HTTP 500 but it is not an outage) and `variant_mismatch` (gnomAD answered about a different variant than the one requested, so no numbers are reported). Defaults deliberately differ across this gnomAD family: gnomad_get_variant, gnomad_search_variants and gnomad_get_region default to `gnomad_r3` while gnomad_get_variant_populations and gnomad_get_constraint default to `gnomad_r4`, so gnomad_get_variant and gnomad_get_variant_populations report different numbers for the same variant unless you pass the same `dataset` to both. Every response echoes `dataset` and `reference_genome` (gnomad_r2_1* and exac = GRCh37; gnomad_r3* and gnomad_r4* = GRCh38) so the callset that answered is never a guess.",
+    "description": "Get basic variant metadata from gnomAD by `variant_id` (format like '19-44908822-C-T'). Use `gnomad_search_variants` to discover valid `variant_id` values from an rsID query. `dataset` is required by gnomAD and defaults to `gnomad_r3`. `gnomad_r3` is a GENOMES-ONLY callset with no exome component, so under that default `exome` is null for every variant -- that means 'not present in this callset', NOT 'not observed in exomes'; responses carry a `dataset_note` saying so. Pass dataset='gnomad_r4' for exome allele counts (on GJB2 c.35delG that is a further 10,423 allele observations out of 1,461,600 alleles). Every response, on success AND on failure, also carries a top-level `query` block stating the request as normalised and sent: `variant_id` (whitespace-stripped), `dataset` (the dataset actually sent, including when it is this tool's default), `reference_genome` (the assembly that dataset binds the lookup to, stated only for a dataset id gnomAD is known to serve and spelled exactly: gnomad_r2_1*/exac = GRCh37, gnomad_r3*/gnomad_r4* = GRCh38; null for any dataset id outside that list, a misspelt or wrongly-cased one included; a property of the REQUEST and never an assertion about the data, and never guessed from a coordinate) and `dataset_release` (always null: no exact release is asserted for this lookup, because the gnomad_r4 the browser API serves is a rolling dataset rather than the frozen v4.1 release; the '4.1' pin belongs to the all-sites files and to the AF/FAF and allele-number receipts, which keep it; never inferred from the dataset name). A variant id is looked up verbatim in the dataset's own assembly and is never translated: 13-20189546-AC-A is found in gnomad_r4 but `not_found` in gnomad_r2_1, and its GRCh37 id 13-20763685-AC-A is the mirror image, so a miss is a fact only about the assembly named in `query.reference_genome` -- before reading one as absence, check that it is the assembly your variant_id was written in. Failure codes keep their meaning -- `not_found` (gnomAD's 'Variant not found'), `empty_response`, `rate_limited` (retryable, with a `retry` block) and `transport_error` (retryable) -- and three caller errors are now named as such and are not retryable: `invalid_variant_id` (gnomAD's 'Invalid variant ID': a malformed id, or an rsID, which this lookup does not take), `invalid_dataset` (not a gnomAD dataset id -- one gnomAD rejects, which it serves as HTTP 500 though it is not an outage -- or given as an empty string, which is refused without a request; omit `dataset` to use the default) and `variant_mismatch` (gnomAD answered about a different variant than the one requested, so no numbers are reported). Defaults deliberately differ across this gnomAD family: gnomad_get_variant, gnomad_search_variants and gnomad_get_region default to `gnomad_r3` while gnomad_get_variant_populations and gnomad_get_constraint default to `gnomad_r4`, so gnomad_get_variant and gnomad_get_variant_populations report different numbers for the same variant unless you pass the same `dataset` to both. Every response echoes `dataset` and `reference_genome` (gnomad_r2_1* and exac = GRCh37; gnomad_r3* and gnomad_r4* = GRCh38; the assembly gnomAD itself states when the record carries one; null for a dataset outside those ids) so the callset that answered is never a guess.",
     "parameter": {
       "type": "object",
       "properties": {
@@ -566,7 +566,7 @@
         "dataset": {
           "type": "string",
           "default": "gnomad_r3",
-          "description": "gnomAD dataset ID. Allowed values: gnomad_r4, gnomad_r4_non_ukb, gnomad_r3, gnomad_r3_controls_and_biobanks, gnomad_r3_non_cancer, gnomad_r3_non_neuro, gnomad_r3_non_topmed, gnomad_r3_non_v2, gnomad_r2_1, gnomad_r2_1_controls, gnomad_r2_1_non_neuro, gnomad_r2_1_non_cancer, gnomad_r2_1_non_topmed, exac. Coverage: gnomad_r4* = GRCh38 with genomes + exomes; gnomad_r3* = GRCh38 with genomes ONLY (no exome component, so `exome` is always null); gnomad_r2_1* = GRCh37 with genomes + exomes; exac = GRCh37 with exomes only. Ids are case-sensitive; surrounding whitespace is stripped and an empty value means the default."
+          "description": "gnomAD dataset ID. Allowed values: gnomad_r4, gnomad_r4_non_ukb, gnomad_r3, gnomad_r3_controls_and_biobanks, gnomad_r3_non_cancer, gnomad_r3_non_neuro, gnomad_r3_non_topmed, gnomad_r3_non_v2, gnomad_r2_1, gnomad_r2_1_controls, gnomad_r2_1_non_neuro, gnomad_r2_1_non_cancer, gnomad_r2_1_non_topmed, exac. Coverage: gnomad_r4* = GRCh38 with genomes + exomes; gnomad_r3* = GRCh38 with genomes ONLY (no exome component, so `exome` is always null); gnomad_r2_1* = GRCh37 with genomes + exomes; exac = GRCh37 with exomes only. Ids are case-sensitive; surrounding whitespace is stripped. An explicitly empty `dataset` is rejected as `invalid_dataset`; omit it (or pass null) to use the default."
         }
       },
       "required": [
@@ -673,8 +673,11 @@
               "description": "The gnomAD dataset that actually answered, including when it came from this tool's default."
             },
             "reference_genome": {
-              "type": "string",
-              "description": "Reference assembly the dataset is built on (gnomad_r2_1*/exac = GRCh37; gnomad_r3*/gnomad_r4* = GRCh38)."
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Reference assembly the dataset is built on (gnomad_r2_1*/exac = GRCh37; gnomad_r3*/gnomad_r4* = GRCh38), or the one gnomAD states in the record when it carries one. Null when no assembly is asserted: a dataset outside the ids gnomAD is known to serve."
             },
             "dataset_note": {
               "type": "string",
@@ -737,21 +740,21 @@
                     "string",
                     "null"
                   ],
-                  "description": "The dataset actually sent, including when it came from this tool's default."
+                  "description": "The dataset actually sent, including when it came from this tool's default. When the request was refused for an empty `dataset`, the empty string as it was given."
                 },
                 "reference_genome": {
                   "type": [
                     "string",
                     "null"
                   ],
-                  "description": "The assembly the dataset binds the lookup to (gnomad_r2_1*/exac = GRCh37; gnomad_r3*/gnomad_r4* = GRCh38). A property of the request, not an assertion about the data, and never read off a coordinate. Null for an unrecognised dataset."
+                  "description": "The assembly the dataset binds the lookup to, stated only for a dataset id gnomAD is known to serve and spelled exactly (gnomad_r2_1*/exac = GRCh37; gnomad_r3*/gnomad_r4* = GRCh38). A property of the request, not an assertion about the data, and never read off a coordinate. Null for any other dataset id, including one gnomAD rejects."
                 },
                 "dataset_release": {
                   "type": [
                     "string",
                     "null"
                   ],
-                  "description": "'4.1' for gnomad_r4 only, where the release is pinned independently of the id. Null otherwise; never inferred from the dataset name."
+                  "description": "Always null: no exact release is asserted for this lookup, because the gnomad_r4 the browser API serves is a rolling dataset rather than the frozen v4.1 release. The '4.1' pin belongs to the all-sites files and to the AF/FAF and allele-number receipts. Never inferred from the dataset name."
                 }
               }
             }

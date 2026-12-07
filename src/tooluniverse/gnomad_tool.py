@@ -97,34 +97,46 @@ def resolve_dataset_assembly(dataset: Optional[str]) -> str:
     return _dataset_family(dataset)[0]
 
 
+# Every value of gnomAD's `DatasetId` enum as the API served it on 2026-12-07
+# (schema introspection). It is the list the `gnomad_get_variant` catalog entry
+# gives as allowed values, and the request-provenance tests hold the two
+# together. A spelling absent from it -- a typo, another case, an id that
+# belongs to a neighbouring family such as gnomad_sv_r4 -- is one gnomAD
+# rejects, and nothing is said about it on the strength of its prefix.
+GNOMAD_DATASET_IDS = frozenset(
+    {
+        "gnomad_r4",
+        "gnomad_r4_non_ukb",
+        "gnomad_r3",
+        "gnomad_r3_controls_and_biobanks",
+        "gnomad_r3_non_cancer",
+        "gnomad_r3_non_neuro",
+        "gnomad_r3_non_topmed",
+        "gnomad_r3_non_v2",
+        "gnomad_r2_1",
+        "gnomad_r2_1_controls",
+        "gnomad_r2_1_non_neuro",
+        "gnomad_r2_1_non_cancer",
+        "gnomad_r2_1_non_topmed",
+        "exac",
+    }
+)
+
+
 def request_bound_assembly(dataset: Optional[str]) -> Optional[str]:
     """The assembly a dataset id binds a request to, or None if that is unknown.
 
     Unlike :func:`resolve_dataset_assembly` this never falls back to the
-    GRCh38 default. The result is a statement about the *request* -- the frame
-    the dataset's ids are looked up in -- and not an assertion about any data,
-    so a dataset this module does not recognise is reported as unknown rather
-    than as GRCh38. It is never read off a coordinate.
+    GRCh38 default and never infers from a family prefix: the id has to be one
+    gnomAD is known to serve, exactly as spelled, or the answer is None. The
+    result is a statement about the *request* -- the frame the dataset's ids
+    are looked up in -- and not an assertion about any data, so a dataset this
+    module does not know is reported as unknown rather than as GRCh38. It is
+    never read off a coordinate.
     """
-    family = _known_family(dataset)
-    return family[0] if family else None
-
-
-# Dataset releases this module states on its own authority, and nothing else.
-# A release is pinned here only when something other than the dataset id's
-# spelling establishes it: gnomad_r4 = "4.1" is the release whose official
-# all-sites objects are `gnomad.{exomes,genomes}.v4.1.allele_number_all_sites`
-# (see OFFICIAL_ALL_SITES_RELEASES in gnomad_allele_number.py, verified against
-# the public listing), and it is the release already written on every AF/FAF
-# receipt. Every other dataset -- gnomad_r4_non_ukb included -- has no such
-# pin, so its release is reported as None: "3" is never inferred from
-# "gnomad_r3", and the v4.1 patch is not assumed either.
-_PINNED_DATASET_RELEASES = {"gnomad_r4": "4.1"}
-
-
-def pinned_dataset_release(dataset: Optional[str]) -> Optional[str]:
-    """The release pinned for `dataset`, or None when none is pinned."""
-    return _PINNED_DATASET_RELEASES.get(dataset or "")
+    if not isinstance(dataset, str) or dataset not in GNOMAD_DATASET_IDS:
+        return None
+    return _known_family(dataset)[0]
 
 
 def _reports_null(payload: Any, key: str) -> bool:
@@ -554,12 +566,17 @@ class gnomADGraphQLTool(BaseTool):
 #   dataset         the dataset as sent, including when it is the tool default
 #   reference_genome the assembly that dataset binds the request to -- a
 #                   property of the REQUEST, never an assertion about the
-#                   data, and null when the dataset is not one this module knows
-#   dataset_release only a release pinned independently of the id's spelling
-#                   (see _PINNED_DATASET_RELEASES); null otherwise
+#                   data, and null unless the dataset is one of the DatasetId
+#                   values gnomAD is known to serve (GNOMAD_DATASET_IDS)
+#   dataset_release always null. No exact release is asserted for a lookup:
+#                   the browser API's `gnomad_r4` is a rolling dataset, and the
+#                   "4.1" pin is established only for the official all-sites
+#                   files. It is kept where it was already stated -- on the
+#                   AF/FAF receipts below and on the allele-number receipts --
+#                   and those are deliberately not changed here.
 #
 # The existing envelope and its upstream distinctions (not_found,
-# empty_response, rate_limited, transport_error, ...) are unchanged. Three
+# empty_response, rate_limited, transport_error, ...) are unchanged. Four
 # caller-side conditions are additionally named, because each was previously
 # reported as something it is not:
 #
@@ -567,7 +584,10 @@ class gnomADGraphQLTool(BaseTool):
 #                       catch-all graphql_error, indistinguishable from a
 #                       server-side fault
 #   invalid_dataset     gnomAD answers an unknown DatasetId with HTTP 500, so a
-#                       typo was reported as upstream_unavailable and retryable
+#                       typo was reported as upstream_unavailable and retryable.
+#                       An explicitly blank `dataset` is the same caller error,
+#                       decided here because nothing there is to send; omitting
+#                       `dataset` is not an error and means the tool default
 #   variant_mismatch    a success whose record is not the variant asked for
 #                       would otherwise be scored as if it were
 #
@@ -774,9 +794,11 @@ class gnomADGraphQLQueryTool(gnomADGraphQLTool):
         if disclosed:
             # Normalise before anything is derived or sent, so the block below
             # describes the request that actually leaves.
-            request, missing = self._normalise_variant_request(variables)
-            if missing:
-                return self._invalid_request(missing, request)
+            request, error = self._normalise_variant_request(
+                variables, self._dataset_was_supplied(arguments)
+            )
+            if error:
+                return self._invalid_request(error, request)
         self._apply_derived_variables(variables)
         result = super().run(variables)
         # Disclose the callset that answered. `svDataset` is covered too because
@@ -784,7 +806,9 @@ class gnomADGraphQLQueryTool(gnomADGraphQLTool):
         # the least visible dataset choice in the family.
         dataset = variables.get("dataset") or variables.get("svDataset")
         data = result.get("data")
-        if dataset and isinstance(data, dict):
+        if dataset and isinstance(data, dict) and disclosed:
+            data.update(self._describe_answered_dataset(dataset, data))
+        elif dataset and isinstance(data, dict):
             data.update(
                 describe_dataset(dataset, data, variables.get("referenceGenome"))
             )
@@ -810,20 +834,33 @@ class gnomADGraphQLQueryTool(gnomADGraphQLTool):
 
     # -- request provenance (opt-in; see the block above this class) ----------
 
+    def _dataset_was_supplied(self, arguments: Dict[str, Any]) -> bool:
+        """True when the caller passed a `dataset` argument that was not null.
+
+        A null argument is dropped before the variables are merged, exactly as
+        an omitted one is, so it is an omission here too.
+        """
+        return any(
+            self.variable_map.get(key, key) == "dataset" and value is not None
+            for key, value in arguments.items()
+        )
+
     def _normalise_variant_request(
-        self, variables: Dict[str, Any]
-    ) -> Tuple[Dict[str, Any], Optional[str]]:
+        self, variables: Dict[str, Any], dataset_supplied: bool
+    ) -> Tuple[Dict[str, Any], Optional[Tuple[str, str]]]:
         """Normalise `variantId` and `dataset` in place; return the request and any error.
 
-        Whitespace is stripped from both. A dataset that is empty once stripped
-        means "not supplied", so the tool's own default stands -- exactly as it
-        does when the argument is omitted -- rather than being sent as an empty
-        string, which gnomAD rejects. Nothing else is rewritten: the id is not
-        canonicalised and the dataset's case is left alone, because both are
-        looked up verbatim upstream and this describes what was sent.
+        Whitespace is stripped from both. A `dataset` the caller did not
+        supply, or supplied as null, is the tool's own default and stands. A
+        `dataset` supplied as an empty or whitespace-only string is refused
+        rather than quietly replaced by that default: a caller who wrote
+        `dataset=""` did not ask for the default, and sending the empty string
+        would only move the error to gnomAD. Nothing else is rewritten: the id
+        is not canonicalised and the dataset's case is left alone, because
+        both are looked up verbatim upstream and this describes what was sent.
 
-        The second value is an error message when there is no variant id at
-        all, which is decided here rather than by a round trip.
+        The second value is ``(error_code, message)`` for a request refused
+        here, which is decided now rather than by a round trip, else None.
         """
         variant_id = variables.get("variantId")
         if variant_id is not None:
@@ -833,40 +870,73 @@ class gnomADGraphQLQueryTool(gnomADGraphQLTool):
         if dataset is not None and not isinstance(dataset, str):
             dataset = variables["dataset"] = str(dataset)
         if isinstance(dataset, str):
-            dataset = dataset.strip()
-            if dataset:
-                variables["dataset"] = dataset
-            else:
-                # An explicit empty dataset is "not supplied": the default stands.
-                dataset = self.default_variables.get("dataset")
-                if dataset is None:
-                    variables.pop("dataset", None)
-                else:
-                    variables["dataset"] = dataset
+            dataset = variables["dataset"] = dataset.strip()
         request: Dict[str, Any] = {
             "variant_id": variant_id or None,
             "dataset": dataset,
             # Request-bound: the frame this dataset is looked up in, not a
-            # statement about any record. Unknown for an unrecognised dataset.
+            # statement about any record. Unknown for any dataset that is not
+            # a DatasetId gnomAD is known to serve.
             "reference_genome": request_bound_assembly(dataset),
-            "dataset_release": pinned_dataset_release(dataset),
+            # No exact release is asserted for a lookup; the block above the
+            # class says where the 4.1 pin is kept instead.
+            "dataset_release": None,
             "requested_locus": parse_variant_id_lenient(variant_id),
         }
-        missing = None
         if not variant_id:
-            missing = f"`variant_id` is required. {_VARIANT_ID_HINT}"
-        return request, missing
+            return request, (
+                "invalid_variant_id",
+                f"`variant_id` is required. {_VARIANT_ID_HINT}",
+            )
+        if dataset_supplied and not dataset:
+            default = self.default_variables.get("dataset")
+            use_default = (
+                f"Omit it to use this tool's default ('{default}'), or pass "
+                if default
+                else "Omit it to use the default, or pass "
+            )
+            return request, (
+                "invalid_dataset",
+                "`dataset` was given as an empty string, which is not a dataset. "
+                f"{use_default}a gnomAD dataset id such as 'gnomad_r4' or "
+                "'gnomad_r2_1'.",
+            )
+        return request, None
 
-    def _invalid_request(self, message: str, request: Dict[str, Any]) -> Dict[str, Any]:
+    def _invalid_request(
+        self, error: Tuple[str, str], request: Dict[str, Any]
+    ) -> Dict[str, Any]:
         """The legacy error envelope for a request that is refused before it is sent."""
-        error = self._error(
+        code, message = error
+        envelope = self._error(
             message,
             url=self.endpoint_url,
             status_code=None,
-            error_code="invalid_variant_id",
+            error_code=code,
         )
-        error["query"] = self._query_block(request)
-        return error
+        envelope["query"] = self._query_block(request)
+        return envelope
+
+    @staticmethod
+    def _describe_answered_dataset(
+        dataset: str, data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Name the dataset that answered, without an assembly nobody stated.
+
+        :func:`describe_dataset` infers the assembly from the dataset id and,
+        for an id it does not recognise, falls back to GRCh38. For a tool that
+        discloses its request that fallback would be a guess written beside
+        the record, so here the assembly is the one gnomAD put in the payload,
+        else the one bound to a dataset id gnomAD is known to serve, else null.
+        The callset note needs the same knowledge and is left out without it.
+        """
+        assembly = payload_reference_genome(data) or request_bound_assembly(dataset)
+        block: Dict[str, Any] = {"dataset": dataset, "reference_genome": assembly}
+        if assembly is not None:
+            note = _missing_callset_note(dataset, data)
+            if note:
+                block["dataset_note"] = note
+        return block
 
     @classmethod
     def _query_block(cls, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -931,6 +1001,10 @@ class gnomADGraphQLQueryTool(gnomADGraphQLTool):
                 retryable=False,
                 error_code="invalid_dataset",
             )
+            # gnomAD has just said the dataset does not exist, so whatever
+            # assembly this module believed it bound the request to is
+            # withdrawn: there is no frame for a lookup that has no dataset.
+            request["reference_genome"] = None
         return result
 
     def _another_variant_error(
@@ -995,7 +1069,7 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
         observation = {
             "variant_id": variant.get("variant_id"),
             "dataset": dataset,
-            "dataset_release": pinned_dataset_release(dataset),
+            "dataset_release": {"gnomad_r4": "4.1"}.get(dataset),
             "reference_genome": variant.get("reference_genome")
             or resolve_dataset_assembly(dataset),
             "callset": callset,

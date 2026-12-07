@@ -1,7 +1,7 @@
 """`gnomad_get_variant` must say which request a miss is a fact about.
 
 A miss from this tool was a bare `not_found` that named neither the dataset
-nor the assembly the id had been looked up in, and three caller errors were
+nor the assembly the id had been looked up in, and four caller errors were
 reported as something else. Verified live 2026-12-07 against
 ``variant(variantId, dataset)``:
 
@@ -20,8 +20,21 @@ caller errors are named:
 
     invalid_variant_id   gnomAD's "Invalid variant ID" was `graphql_error`
     invalid_dataset      an unknown DatasetId is served as HTTP 500 and was
-                         reported `upstream_unavailable`, retryable
+                         reported `upstream_unavailable`, retryable; a
+                         `dataset` given as an empty string is refused here,
+                         before anything is sent
     variant_mismatch     a success about another variant was a success
+
+The block describes the request, and states nothing it cannot know:
+
+    reference_genome  only for a dataset id gnomAD is known to serve
+                      (GNOMAD_DATASET_IDS, exact spelling). For any other id,
+                      including one gnomAD is about to reject, it is null, and
+                      the assembly on `data` is never a fallback guess either.
+    dataset_release   null for every dataset. The browser API's `gnomad_r4` is
+                      a rolling dataset; the "4.1" pin belongs to the
+                      all-sites files and to the AF/FAF and allele-number
+                      receipts, which keep it and are not touched.
 
 The tool opts in through its own catalog entry; nothing changes for the other
 tools on the class, which `TestToolsThatDoNotOptInAreUntouched` pins.
@@ -40,9 +53,10 @@ import requests
 
 from tooluniverse.gnomad_allele_number import OFFICIAL_ALL_SITES_RELEASES
 from tooluniverse.gnomad_tool import (
+    GNOMAD_DATASET_IDS,
+    gnomADGetVariantPopulations,
     gnomADGraphQLQueryTool,
     parse_variant_id_lenient,
-    pinned_dataset_release,
     request_bound_assembly,
     resolve_dataset_assembly,
 )
@@ -54,6 +68,9 @@ CATALOG = (
 )
 GNOMAD_TOOLS = json.loads(CATALOG.read_text(encoding="utf-8"))
 ENTRY = next(e for e in GNOMAD_TOOLS if e["name"] == "gnomad_get_variant")
+POPULATIONS_ENTRY = next(
+    e for e in GNOMAD_TOOLS if e["name"] == "gnomad_get_variant_populations"
+)
 
 # gnomAD's own answers, as recorded 2026-12-07. `rsid` and `genome` really are
 # null for the G>A sibling; `exome` really is null under the genomes-only r3.
@@ -208,14 +225,37 @@ class TestCatalogEntryOptsInAndNothingElseChanges:
         for phrase in (
             "`query`",
             "`dataset_release`",
-            "null for an unrecognised dataset",
+            "always null: no exact release is asserted",
+            "stated only for a dataset id gnomAD is known to serve",
             "never inferred from the dataset name",
             "`invalid_variant_id`",
             "`invalid_dataset`",
+            "given as an empty string",
             "`variant_mismatch`",
             "looked up verbatim",
         ):
             assert phrase in description
+
+    def test_the_dataset_parameter_says_a_blank_value_is_refused_not_defaulted(self):
+        parameter = ENTRY["parameter"]["properties"]["dataset"]["description"]
+
+        assert "an empty value means the default" not in parameter
+        assert (
+            "An explicitly empty `dataset` is rejected as `invalid_dataset`"
+            in parameter
+        )
+        assert "omit it (or pass null) to use the default" in parameter
+
+    def test_the_ids_an_assembly_is_stated_for_are_the_ones_the_catalog_lists(self):
+        """`GNOMAD_DATASET_IDS` and the entry's allowed values are one list, so
+        they cannot drift apart silently. Both are gnomAD's `DatasetId` enum as
+        served on 2026-12-07."""
+        description = ENTRY["parameter"]["properties"]["dataset"]["description"]
+        allowed = description.split("Allowed values: ", 1)[1].split(". ", 1)[0]
+        listed = {value.strip() for value in allowed.split(",")}
+
+        assert listed == set(GNOMAD_DATASET_IDS)
+        assert len(listed) == 14
 
     def test_error_branch_declares_the_query_block(self):
         error_branch = ENTRY["return_schema"]["oneOf"][1]
@@ -225,6 +265,9 @@ class TestCatalogEntryOptsInAndNothingElseChanges:
         assert (
             "invalid_dataset" in error_branch["properties"]["error_code"]["description"]
         )
+        release = error_branch["properties"]["query"]["properties"]["dataset_release"]
+        assert "Always null" in release["description"]
+        assert "'4.1' for gnomad_r4" not in release["description"]
 
     def test_success_branch_still_describes_the_data_payload(self):
         """`tu test` validates the unwrapped `data` against this schema, so the
@@ -255,6 +298,7 @@ class TestCatalogEntryOptsInAndNothingElseChanges:
                 {"variant_id": "13-20189546-AC-A", "dataset": "x"},
                 lambda _v, _n: _Response(None, 500, DATASET_500_BODY),
             ),
+            ({"variant_id": "13-20189546-AC-A", "dataset": "  "}, _found(GJB2_GRCH38)),
             ({"variant_id": "13-20189546-AC-A", "dataset": "x"}, _reset),
         ],
     )
@@ -303,20 +347,19 @@ class TestQueryBlockOnSuccess:
         assert result["data"]["variant"] == GJB2_GRCH38
 
     @pytest.mark.parametrize(
-        "dataset,assembly,release",
+        "dataset,assembly",
         [
-            ("gnomad_r4", "GRCh38", "4.1"),
-            ("gnomad_r3", "GRCh38", None),
-            ("gnomad_r3_non_cancer", "GRCh38", None),
-            ("gnomad_r2_1", "GRCh37", None),
-            ("gnomad_r2_1_non_topmed", "GRCh37", None),
-            ("exac", "GRCh37", None),
-            # A subset of the v4.1 data, but one nothing pins a release for.
-            ("gnomad_r4_non_ukb", "GRCh38", None),
+            ("gnomad_r4", "GRCh38"),
+            ("gnomad_r3", "GRCh38"),
+            ("gnomad_r3_non_cancer", "GRCh38"),
+            ("gnomad_r2_1", "GRCh37"),
+            ("gnomad_r2_1_non_topmed", "GRCh37"),
+            ("exac", "GRCh37"),
+            ("gnomad_r4_non_ukb", "GRCh38"),
         ],
     )
-    def test_assembly_follows_the_dataset_and_the_release_only_a_pin(
-        self, dataset, assembly, release
+    def test_assembly_follows_the_dataset_and_no_release_is_asserted(
+        self, dataset, assembly
     ):
         result, _ = _run(
             {"variant_id": "13-20189546-AC-A", "dataset": dataset},
@@ -324,7 +367,7 @@ class TestQueryBlockOnSuccess:
         )
 
         assert result["query"]["reference_genome"] == assembly
-        assert result["query"]["dataset_release"] == release
+        assert result["query"]["dataset_release"] is None
 
     def test_the_block_has_exactly_the_four_documented_keys(self):
         result, _ = _run({"variant_id": "13-20189546-AC-A"}, _found(GJB2_GRCH38))
@@ -332,37 +375,79 @@ class TestQueryBlockOnSuccess:
         assert set(result["query"]) == QUERY_KEYS
 
 
-class TestReleaseIsPinnedNeverInferred:
-    def test_only_gnomad_r4_has_a_pinned_release(self):
-        assert pinned_dataset_release("gnomad_r4") == "4.1"
-        for dataset in (
+class TestNoReleaseIsAssertedForALookup:
+    """The `gnomad_r4` the browser API serves is a rolling dataset, not the
+    frozen v4.1 release, so a lookup receipt names no exact release. Where
+    "4.1" was already pinned -- on the AF/FAF receipts and on the allele-number
+    receipts -- it stays, and that logic is not touched."""
+
+    @pytest.mark.parametrize(
+        "dataset", [*sorted(GNOMAD_DATASET_IDS), "gnomad_r9_future", None]
+    )
+    def test_the_query_block_asserts_no_release_for_any_dataset(self, dataset):
+        arguments = {"variant_id": "13-20189546-AC-A"}
+        if dataset is not None:
+            arguments["dataset"] = dataset
+        result, _ = _run(arguments, _found(GJB2_GRCH38))
+
+        assert result["query"]["dataset_release"] is None
+
+    @pytest.mark.parametrize(
+        "dataset,release",
+        [
+            ("gnomad_r4", "4.1"),
+            ("gnomad_r4_non_ukb", None),
+            ("gnomad_r3", None),
+            ("gnomad_r2_1", None),
+        ],
+    )
+    def test_the_frequency_receipts_keep_their_own_pin(self, dataset, release):
+        """`gnomad_get_variant_populations` stored AF/FAF receipts that said
+        "4.1" for gnomad_r4 before any of this; it still does."""
+        tool = gnomADGetVariantPopulations(POPULATIONS_ENTRY)
+        with patch("tooluniverse.gnomad_tool.store_frequency_observation") as store:
+            observation = tool._frequency_observation(
+                dict(GJB2_GRCH38, reference_genome="GRCh38"),
+                dataset,
+                "genome",
+                "https://gnomad.broadinstitute.org/api",
+            )
+
+        assert observation["dataset_release"] == release
+        assert store.call_count == 1
+
+    def test_the_allele_number_release_is_untouched(self):
+        assert OFFICIAL_ALL_SITES_RELEASES["4.1"]["dataset"] == "gnomad_r4"
+
+    @pytest.mark.parametrize(
+        "dataset",
+        [
             None,
             "",
-            "gnomad_r3",
-            "gnomad_r2_1",
-            "gnomad_r4_non_ukb",
-            "exac",
+            "gnomad_r9_future",
+            # A known family, but not an id gnomAD serves: nothing is inferred
+            # from the prefix, from another case, or from a neighbouring id.
             "GNOMAD_R4",
-        ):
-            assert pinned_dataset_release(dataset) is None
+            "gnomad_r4 ",
+            " gnomad_r4",
+            "gnomad_r4_typo",
+            "gnomad_r9",
+            "gnomad_sv_r4",
+            "gnomad_r4_mito",
+        ],
+    )
+    def test_request_bound_assembly_never_falls_back_to_a_guess(self, dataset):
+        assert request_bound_assembly(dataset) is None
 
-    def test_the_pin_agrees_with_the_official_all_sites_release(self):
-        """Two modules state gnomad_r4's release; they must not drift apart."""
-        pinned = {
-            info["dataset"]: release
-            for release, info in OFFICIAL_ALL_SITES_RELEASES.items()
-        }
-
-        assert pinned.get("gnomad_r4") == pinned_dataset_release("gnomad_r4") == "4.1"
-
-    def test_request_bound_assembly_never_falls_back_to_a_guess(self):
+    def test_request_bound_assembly_is_stated_for_a_known_id_exactly_as_spelled(self):
         assert request_bound_assembly("gnomad_r2_1") == "GRCh37"
         assert request_bound_assembly("gnomad_r4") == "GRCh38"
-        assert request_bound_assembly("gnomad_r9_future") is None
-        assert request_bound_assembly(None) is None
-        # The legacy lookup keeps its GRCh38 fallback; that behaviour is not
-        # changed here, which is exactly why the block uses the other function.
+        assert request_bound_assembly("exac") == "GRCh37"
+        # The legacy lookup keeps its prefix match and its GRCh38 fallback;
+        # that behaviour is not changed here, which is exactly why the block
+        # does not use it.
         assert resolve_dataset_assembly("gnomad_r9_future") == "GRCh38"
+        assert resolve_dataset_assembly("GNOMAD_R4") == "GRCh38"
 
     def test_an_unrecognised_dataset_reports_no_assembly(self):
         result, _ = _run(
@@ -372,6 +457,46 @@ class TestReleaseIsPinnedNeverInferred:
 
         assert result["query"]["reference_genome"] is None
         assert result["query"]["dataset_release"] is None
+
+
+class TestTheDataBlockStatesNoAssemblyNobodyStated:
+    """The disclosure on `data` is under the same rule as the `query` block."""
+
+    def test_a_dataset_gnomad_accepts_but_this_module_does_not_know(self):
+        """A dataset released after the id list was recorded: the lookup
+        succeeds and nothing is inferred about its assembly, on `data` or on
+        `query`."""
+        result, _ = _run(
+            {"variant_id": "13-20189546-AC-A", "dataset": "gnomad_r9_future"},
+            _found(GJB2_GRCH38),
+        )
+
+        assert result["status"] == "success"
+        assert result["data"]["dataset"] == "gnomad_r9_future"
+        assert result["data"]["reference_genome"] is None
+        assert "dataset_note" not in result["data"]
+        assert result["query"]["reference_genome"] is None
+
+    def test_the_assembly_gnomad_states_in_the_record_wins_over_the_table(self):
+        record = dict(GJB2_GRCH38, reference_genome="GRCh37")
+
+        result, _ = _run(
+            {"variant_id": "13-20189546-AC-A", "dataset": "gnomad_r4"}, _found(record)
+        )
+
+        assert result["data"]["reference_genome"] == "GRCh37"
+        # The request is still described as the request: it was bound to GRCh38.
+        assert result["query"]["reference_genome"] == "GRCh38"
+
+    def test_a_known_dataset_keeps_its_table_assembly_and_its_callset_note(self):
+        record = dict(GJB2_GRCH38, exome=None)
+
+        result, _ = _run(
+            {"variant_id": "13-20189546-AC-A", "dataset": "gnomad_r3"}, _found(record)
+        )
+
+        assert result["data"]["reference_genome"] == "GRCh38"
+        assert "genome-only callset" in result["data"]["dataset_note"]
 
 
 # --- the block on failure ----------------------------------------------------
@@ -414,7 +539,7 @@ class TestQueryBlockOnFailureKeepsTheLegacyEnvelope:
             "variant_id": "13-20189546-AC-A",
             "dataset": "gnomad_r4",
             "reference_genome": "GRCh38",
-            "dataset_release": "4.1",
+            "dataset_release": None,
         }
 
     def test_transport_error(self):
@@ -513,7 +638,7 @@ class TestTheSameIdMissesDifferentlyInGnomadR21AndR4:
             "variant_id": HS6ST1_CASE_ID,
             "dataset": "gnomad_r4",
             "reference_genome": "GRCh38",
-            "dataset_release": "4.1",
+            "dataset_release": None,
         }
         assert in_r21["query"] == {
             "variant_id": HS6ST1_CASE_ID,
@@ -580,7 +705,13 @@ class TestCallerErrorsAreNamed:
         assert result["query"]["variant_id"] is None
         assert result["query"]["dataset"] == "gnomad_r4"
 
-    @pytest.mark.parametrize("dataset", ["gnomad_r9_future", "GNOMAD_R4"])
+    @pytest.mark.parametrize(
+        # The first two gnomAD rejects outright. The third is on this module's
+        # own list of served ids: should gnomAD ever retire it, the assembly
+        # this module believed it bound the request to is withdrawn.
+        "dataset",
+        ["gnomad_r9_future", "GNOMAD_R4", "gnomad_r3_non_cancer"],
+    )
     def test_invalid_dataset_is_a_caller_error_not_an_outage(self, dataset):
         body = DATASET_500_BODY.replace("gnomad_r9_future", dataset)
         result, _ = _run(
@@ -597,10 +728,83 @@ class TestCallerErrorsAreNamed:
         assert result["data"] is None
         assert result["retry"]["attempts"] == 3
         assert result["query"]["dataset"] == dataset
+        # A dataset gnomAD says does not exist has no assembly to bind to.
+        assert result["query"]["reference_genome"] is None
+        assert result["query"]["dataset_release"] is None
+
+    @pytest.mark.parametrize("blank", ["", " ", "\t\n"], ids=["empty", "space", "tabs"])
+    def test_an_explicitly_blank_dataset_is_refused_before_any_request(self, blank):
+        """`dataset=""` is not a request for the default. It is refused here,
+        with nothing sent, as the same caller error an unknown dataset gets."""
+        result, calls = _run(
+            {"variant_id": "13-20189546-AC-A", "dataset": blank}, _found(GJB2_GRCH38)
+        )
+
+        assert calls == []
+        assert result["status"] == "error"
+        assert result["error_code"] == "invalid_dataset"
+        assert result["retryable"] is False
+        assert result["data"] is None
+        assert "empty string" in result["error"]
+        assert "Omit it to use this tool's default ('gnomad_r3')" in result["error"]
+        assert result["query"] == {
+            "variant_id": "13-20189546-AC-A",
+            "dataset": blank.strip(),
+            "reference_genome": None,
+            "dataset_release": None,
+        }
+
+    def test_a_null_dataset_is_an_omission_not_a_blank(self):
+        result, calls = _run(
+            {"variant_id": "13-20189546-AC-A", "dataset": None}, _found(GJB2_GRCH38)
+        )
+
+        assert result["status"] == "success"
+        assert calls[0]["variables"]["dataset"] == "gnomad_r3"
+        assert result["query"]["dataset"] == "gnomad_r3"
+
+    def test_syntax_dataset_transport_and_miss_stay_four_different_things(self):
+        """The four ways a lookup fails to produce numbers must never collapse
+        into one code: each has a different remedy."""
+        bad_syntax, _ = _run(
+            {"variant_id": "19-44908822-C"}, lambda _v, _n: _Response(INVALID_ID)
+        )
+        bad_dataset, _ = _run(
+            {"variant_id": "13-20189546-AC-A", "dataset": "gnomad_r9_future"},
+            lambda _v, _n: _Response(None, 500, DATASET_500_BODY),
+        )
+        unreachable, _ = _run({"variant_id": "13-20189546-AC-A"}, _reset)
+        absent, _ = _run(
+            {"variant_id": "13-20189546-AC-A"},
+            lambda _v, _n: _Response(NOT_FOUND),
+        )
+
+        codes = {
+            result["error_code"]
+            for result in (bad_syntax, bad_dataset, unreachable, absent)
+        }
+
+        assert codes == {
+            "invalid_variant_id",
+            "invalid_dataset",
+            "transport_error",
+            "not_found",
+        }
+        assert len(codes) == 4
+        # Only the transport failure is worth retrying as it stands.
+        assert [
+            r["retryable"] for r in (bad_syntax, bad_dataset, unreachable, absent)
+        ] == [
+            False,
+            False,
+            True,
+            False,
+        ]
 
     def test_an_invalid_dataset_is_still_sent_verbatim(self):
-        """Nothing is rejected on a local allow-list: gnomAD stays the
-        authority, so a dataset released later is not refused here."""
+        """Only a blank is refused here. Every other dataset id is sent as
+        given: gnomAD stays the authority, so a dataset released later is not
+        refused on a local list."""
         _, calls = _run(
             {"variant_id": "13-20189546-AC-A", "dataset": "gnomad_r9_future"},
             lambda _v, _n: _Response(None, 500, DATASET_500_BODY),
@@ -707,15 +911,6 @@ class TestNormalisationHappensBeforeTheRequestLeaves:
         assert result["query"]["variant_id"] == "13-20189546-AC-A"
         assert result["query"]["dataset"] == "gnomad_r4"
 
-    def test_an_empty_dataset_means_the_default(self):
-        result, calls = _run(
-            {"variant_id": "13-20189546-AC-A", "dataset": "  "}, _found(GJB2_GRCH38)
-        )
-
-        assert calls[0]["variables"]["dataset"] == "gnomad_r3"
-        assert result["query"]["dataset"] == "gnomad_r3"
-        assert result["query"]["dataset_release"] is None
-
     def test_nothing_else_is_rewritten(self):
         """The id is not canonicalised and the dataset's case is left alone:
         both are looked up verbatim, and the block describes what was sent."""
@@ -793,3 +988,27 @@ class TestToolsThatDoNotOptInAreUntouched:
             "dataset": " gnomad_r4 ",
             "variantId": " 13-20189546-AC-A ",
         }
+
+    def test_an_empty_dataset_is_sent_as_it_was_for_them(self):
+        """The refusal of a blank `dataset` is part of the opt-in; a tool that
+        has not opted in still sends the empty string and lets gnomAD answer."""
+        result, calls = _run(
+            {"variant_id": "13-20189546-AC-A", "dataset": ""},
+            lambda _v, _n: _Response(None, 500, DATASET_500_BODY),
+            config=self.LEGACY,
+        )
+
+        assert calls[0]["variables"]["dataset"] == ""
+        assert result["error_code"] == "upstream_unavailable"
+
+    def test_an_unknown_dataset_still_gets_the_legacy_assembly_on_data(self):
+        """`describe_dataset`'s GRCh38 fallback is the legacy disclosure and is
+        not changed; withdrawing it is part of the opt-in."""
+        result, _ = _run(
+            {"variant_id": "13-20189546-AC-A", "dataset": "gnomad_r9_future"},
+            _found(GJB2_GRCH38),
+            config=self.LEGACY,
+        )
+
+        assert result["data"]["dataset"] == "gnomad_r9_future"
+        assert result["data"]["reference_genome"] == "GRCh38"
