@@ -172,13 +172,6 @@ _NAME_RESOLUTION_MARKERS = (
 )
 
 
-# requests >= 2.27 raises its own JSONDecodeError from `response.json()`. It is
-# checked for by that class and not as a ValueError: InvalidURL is a ValueError
-# too. On older requests a non-JSON body raises a bare ValueError, which is not
-# a RequestException and so never reaches the classifier.
-_JSON_DECODE_ERROR = getattr(requests.exceptions, "JSONDecodeError", None)
-
-
 def _request_host(base_url: str) -> str:
     """The host a request is sent to."""
     return urlparse(base_url).hostname or base_url
@@ -239,7 +232,8 @@ def classify_myvariant_failure(exc: BaseException) -> Tuple[str, Optional[str]]:
     if isinstance(exc, requests.exceptions.HTTPError):
         return "http_error", None
     # A 200 whose body is not JSON (a maintenance page, a truncated reply).
-    if _JSON_DECODE_ERROR is not None and isinstance(exc, _JSON_DECODE_ERROR):
+    # Checked by class and not as a ValueError: InvalidURL is a ValueError too.
+    if isinstance(exc, requests.exceptions.JSONDecodeError):
         return "invalid_response", None
     return "request_failed", None
 
