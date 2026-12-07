@@ -246,6 +246,20 @@ class TestTheOtherTlsReasonsStayApart:
         assert result["error_code"] == "tls_error"
         assert result["reason"] == "hostname_resolution_failed"
 
+    def test_a_resolution_failure_that_surfaces_as_a_timeout_names_its_cause(self):
+        """A resolver that gives up is still a host that could not be resolved."""
+        gai = socket.gaierror(-3, "Temporary failure in name resolution")
+        reason = NameResolutionError("myvariant.info", None, gai)
+        exc = requests.exceptions.ConnectTimeout(
+            MaxRetryError(None, URL, reason=reason)
+        )
+        assert isinstance(exc, requests.exceptions.Timeout)  # the symptom
+
+        result, _ = _run(ANNOTATION, {"variant_id": HG38_ID}, exc)
+
+        assert result["error_code"] == "tls_error"
+        assert result["reason"] == "hostname_resolution_failed"
+
     @pytest.mark.parametrize("reason", MYVARIANT_TLS_REASONS)
     def test_every_tls_reason_carries_the_host_and_assembly(self, reason):
         exc = {
