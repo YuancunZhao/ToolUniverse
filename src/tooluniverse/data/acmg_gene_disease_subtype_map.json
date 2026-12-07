@@ -1,0 +1,118 @@
+{
+  "schema": "acmg_gene_disease_subtype_map_v1",
+  "title": "Curated gene-defined disease subtypes for the ACMG scene preflight",
+  "retrieved_on": "2026-12-07",
+  "scope_note": "Each entry maps ONE exact MONDO disease to the gene that curated public sources name for that disease, with the identifiers and citations that were read on retrieved_on. An entry is keyed by the exact MONDO id only: parent, child and sibling terms of a disease family are never matched here, and an entry states nothing about the gene's other diseases or about other genes of the family. No entry states a mode of inheritance that its cited sources do not state.",
+  "conflict_rule": {
+    "name": "curated_subtype_gene_mismatch",
+    "statement": "When the exact requested MONDO disease is a gene_defined entry of this map and the requested gene is none of the genes the entry names, the scene conflicts with the curated subtype mapping."
+  },
+  "entries": [
+    {
+      "mondo_id": "MONDO:0013946",
+      "mondo_label": "hypogonadotropic hypogonadism 15 with or without anosmia",
+      "abbreviation": "HH15",
+      "omim_id": "OMIM:614880",
+      "gene_symbol": "HS6ST1",
+      "hgnc_id": "HGNC:5201",
+      "subtype_kind": "gene_defined",
+      "citations": [
+        {
+          "source": "NCBI MedGen",
+          "title": "Hypogonadotropic hypogonadism 15 with or without anosmia (HH15): MedGen UID 766891, Concept ID C3553977",
+          "url": "https://www.ncbi.nlm.nih.gov/medgen/766891",
+          "retrieved_on": "2026-12-07",
+          "relationship": "directly_associated_gene",
+          "states": "Gene(s) directly associated with this condition or phenotype: HS6ST1 (2q14.3). Monarch Initiative MONDO:0013946. OMIM: 614880.",
+          "inheritance_id": null,
+          "inheritance_statement": "The MedGen page states no mode of inheritance for this condition."
+        },
+        {
+          "source": "MONDO (EBI OLS4)",
+          "title": "MONDO:0013946 hypogonadotropic hypogonadism 15 with or without anosmia",
+          "url": "https://www.ebi.ac.uk/ols4/ontologies/mondo/classes?iri=http://purl.obolibrary.org/obo/MONDO_0013946",
+          "retrieved_from": "https://www.ebi.ac.uk/ols4/api/ontologies/mondo/terms?iri=http://purl.obolibrary.org/obo/MONDO_0013946",
+          "retrieved_on": "2026-12-07",
+          "relationship": "gene_defined_subtype",
+          "states": "Any hypogonadotropic hypogonadism in which the cause of the disease is a mutation in the HS6ST1 gene.",
+          "exact_synonyms": [
+            "HH15",
+            "HS6ST1 hypogonadotropic hypogonadism",
+            "hypogonadotropic hypogonadism caused by mutation in HS6ST1"
+          ],
+          "cross_references": [
+            "OMIM:614880",
+            "MEDGEN:766891",
+            "UMLS:C3553977",
+            "DOID:0090075",
+            "GARD:0015872"
+          ],
+          "inheritance_id": null,
+          "inheritance_statement": "MONDO states no mode of inheritance for this term."
+        }
+      ]
+    },
+    {
+      "mondo_id": "MONDO:0030534",
+      "mondo_label": "hypogonadotropic hypogonadism 26 with or without anosmia",
+      "abbreviation": "HH26",
+      "omim_id": "OMIM:619718",
+      "gene_symbol": "TCF12",
+      "hgnc_id": "HGNC:11623",
+      "subtype_kind": "gene_defined",
+      "citations": [
+        {
+          "source": "NIH Genetic Testing Registry (GTR)",
+          "title": "Hypogonadotropic hypogonadism 26 with or without anosmia: GTR condition C5676903",
+          "url": "https://www.ncbi.nlm.nih.gov/gtr/conditions/C5676903/",
+          "retrieved_on": "2026-12-07",
+          "relationship": "associated_gene",
+          "states": "Associated genes, genes reported to contribute to the condition: TCF12 (also known as CRS3, HEB, HH26, HTF4, HsT17266, TCF-12, bHLHb20, p64, TCF12). The summary cites Davis et al., 2020.",
+          "inheritance_id": null,
+          "inheritance_statement": "The GTR page states no mode of inheritance for this condition."
+        },
+        {
+          "source": "GenCC",
+          "title": "GenCC submission SGC-121515.2",
+          "url": "https://thegencc.org/submissions/SGC-121515.2",
+          "retrieved_on": "2026-12-07",
+          "relationship": "validity_submission",
+          "states": "TCF12 (HGNC:11623) | hypogonadotropic hypogonadism 26 with or without anosmia (MONDO:0030534, submitted as OMIM:619718) | Autosomal dominant (HP:0000006) | Strong.",
+          "submitter": "PanelApp Australia",
+          "accession": "SGC-121515.2",
+          "classification": "Strong",
+          "classification_curie": "GENCC:100002",
+          "inheritance_id": "HP:0000006",
+          "inheritance_label": "Autosomal dominant",
+          "evaluated_on": "2025-01-17",
+          "submitted_on": "2026-03-31",
+          "pmids": [
+            "23354436",
+            "32620954"
+          ],
+          "public_report_url": "https://panelapp-aus.org"
+        },
+        {
+          "source": "MONDO (EBI OLS4)",
+          "title": "MONDO:0030534 hypogonadotropic hypogonadism 26 with or without anosmia",
+          "url": "https://www.ebi.ac.uk/ols4/ontologies/mondo/classes?iri=http://purl.obolibrary.org/obo/MONDO_0030534",
+          "retrieved_from": "https://www.ebi.ac.uk/ols4/api/ontologies/mondo/terms?iri=http://purl.obolibrary.org/obo/MONDO_0030534",
+          "retrieved_on": "2026-12-07",
+          "relationship": "identifier_cross_reference",
+          "states": "The term carries no MONDO definition. Exact synonym HH26; cross-references OMIM:619718, MEDGEN:1811919, UMLS:C5676903, GARD:0025597. It does not itself name a gene.",
+          "exact_synonyms": [
+            "HH26"
+          ],
+          "cross_references": [
+            "OMIM:619718",
+            "MEDGEN:1811919",
+            "UMLS:C5676903",
+            "GARD:0025597"
+          ],
+          "inheritance_id": null,
+          "inheritance_statement": "MONDO states no mode of inheritance for this term."
+        }
+      ]
+    }
+  ]
+}

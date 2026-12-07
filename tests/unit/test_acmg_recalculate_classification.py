@@ -418,3 +418,277 @@ def test_cross_rule_untouched_contribution_changes_are_reported_separately():
     assert affected["before_contribution"]["points"] == 1
     assert affected["after_contribution"]["points"] == 0
     assert affected["after_contribution"]["suppressed_by"] == "synthetic_cross_rule"
+
+
+# --------------------------------------------------------------------------- #
+# Gene-level missense evidence (2026-12-07): one regional OE observation is one
+# scoring fact. Assigned to PP2 it cannot also carry PM1; an independent PM1
+# finding stands on its own. Assessor evidence_ids pass through a replacement
+# exactly as assessed, and both receipts are kept with the reason for the edit.
+# --------------------------------------------------------------------------- #
+# Shaped like the regional assessor's own ids: a release-specific fact id and
+# the observation id that every release of one transcript shares.
+_REGIONAL_OE_IDS = [
+    "gnomad_mcr:4.1.1:NM_000000.1:GRCh38:1-100-200",
+    "gnomad_mcr_observation:NM_000000.1",
+]
+_OTHER_RELEASE_OE_IDS = [
+    "gnomad_mcr:2.1.1:NM_000000.1:GRCh37:1-100-200",
+    "gnomad_mcr_observation:NM_000000.1",
+]
+_INDEPENDENT_PM1_IDS = ["synthetic-hotspot-fact-1"]
+_COMPUTED_TWO_POINTS = {
+    "classification_status": "computed",
+    "classification": "VUS",
+    "total_score": 2,
+}
+
+
+def _regional_request(pm1_ids):
+    return original_request(
+        evidence_record("PM1", "met", "Supporting", evidence_ids=list(pm1_ids)),
+        evidence_record(
+            "PP2", "met", "Supporting", evidence_ids=list(_REGIONAL_OE_IDS)
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "pm1_ids, shared_fact",
+    [
+        (_REGIONAL_OE_IDS, _REGIONAL_OE_IDS[1]),  # the same release
+        (_OTHER_RELEASE_OE_IDS, _REGIONAL_OE_IDS[1]),  # another release
+    ],
+    ids=["same-release", "other-release"],
+)
+def test_the_same_oe_under_pm1_and_pp2_is_a_duplicate_scoring_pause(
+    pm1_ids, shared_fact
+):
+    """One regional measurement is one fact, whichever release reported it."""
+    result = _acmg_classification(_regional_request(pm1_ids))
+
+    assert result["data"]["classification_status"] == "needs_review"
+    assert "total_score" not in result["data"]
+    reasons = {item["reason"] for item in result["data"]["review_reasons"]}
+    assert "duplicate_scoring_facts" in reasons
+    detail = next(
+        item["detail"]
+        for item in result["data"]["review_reasons"]
+        if item["reason"] == "duplicate_scoring_facts"
+    )
+    assert sorted(detail["shared_evidence_ids"][shared_fact]) == ["PM1", "PP2"]
+
+
+def test_an_independent_pm1_stands_on_its_own_beside_the_oe_assigned_to_pp2():
+    result = _acmg_classification(_regional_request(_INDEPENDENT_PM1_IDS))
+
+    assert {
+        key: result["data"][key] for key in _COMPUTED_TWO_POINTS
+    } == _COMPUTED_TWO_POINTS
+    contributions = {
+        item["criterion"]: item["points"]
+        for item in result["data"]["point_contributions"]
+    }
+    assert contributions == {"PM1": 1, "PP2": 1}
+
+
+def test_replacing_a_shared_oe_pm1_with_an_independent_finding_is_a_revision():
+    """The original receipt keeps its pause and reason; the revised one scores."""
+    request = _regional_request(_REGIONAL_OE_IDS)
+    independent = replacement(
+        request,
+        "PM1",
+        evidence_ids=list(_INDEPENDENT_PM1_IDS),
+        rationale="Synthetic independent hotspot fact supports PM1",
+        source_refs=["synthetic-hotspot-source"],
+    )
+
+    data = recalculate(request, [independent])["data"]
+
+    assert data["before"]["classification_status"] == "needs_review"
+    assert data["before"]["review_reasons"][0]["reason"] == "duplicate_scoring_facts"
+    assert data["after"] == _COMPUTED_TWO_POINTS
+    assert data["point_delta"] is None
+    change = data["changes"][0]
+    assert change["changed"] is True
+    assert change["before_record"]["evidence_ids"] == _REGIONAL_OE_IDS
+    assert change["after_record"] == independent
+    # PP2 was not replaced and keeps its point.
+    assert data["affected_contributions"] == []
+
+
+def test_assigning_the_oe_to_pm1_as_well_pauses_the_revised_receipt():
+    request = _regional_request(_INDEPENDENT_PM1_IDS)
+    shared = replacement(request, "PM1", evidence_ids=list(_OTHER_RELEASE_OE_IDS))
+
+    data = recalculate(request, [shared])["data"]
+
+    assert data["before"] == _COMPUTED_TWO_POINTS
+    assert data["after"]["classification_status"] == "needs_review"
+    assert data["after"]["review_reasons"][0]["reason"] == "duplicate_scoring_facts"
+    assert data["after"]["total_score"] is None
+    assert data["point_delta"] is None
+
+
+def test_assessor_evidence_ids_pass_through_a_replacement_exactly_as_assessed():
+    """No reordering, deduplication or renaming between assessor and calculator."""
+    request = _regional_request(_INDEPENDENT_PM1_IDS)
+    assessed = evidence_record(
+        "PP2",
+        "met",
+        "Supporting",
+        evidence_ids=list(_REGIONAL_OE_IDS),
+        rationale="Synthetic assessor rationale",
+        source_refs=["synthetic-official-region-record"],
+        rule_refs=["synthetic-assessor-rule"],
+    )
+    calls = []
+
+    def calculate(arguments):
+        calls.append(deepcopy(arguments))
+        return _acmg_classification(arguments)
+
+    data = recalculate(request, [assessed], calculate)["data"]
+
+    sent = next(item for item in calls[1]["evidence"] if item["criterion"] == "PP2")
+    assert sent == assessed
+    assert data["changes"][0]["after_record"] == assessed
+    # The caller's original record is not rewritten in place.
+    assert request["evidence"][CRITERIA.index("PP2")]["evidence_ids"] == (
+        _REGIONAL_OE_IDS
+    )
+    assert request["evidence"][CRITERIA.index("PP2")]["rationale"] == (
+        "Synthetic PP2 assessment"
+    )
+
+
+def test_new_evidence_is_a_revision_while_an_exact_retry_reproduces_the_receipt():
+    request = original_request(evidence_record("PS2", "met", "Supporting"))
+    reason = "Synthetic second de novo case upgrades PS2"
+    revised_record = replacement(request, "PS2", strength="Moderate", rationale=reason)
+
+    retried = recalculate(request, [replacement(request, "PS2")])["data"]
+    revised = recalculate(request, [revised_record])["data"]
+
+    # An exact retry of the same complete record is not a revision.
+    assert retried["changes"][0]["changed"] is False
+    assert retried["point_delta"] == 0
+    assert retried["before"] == retried["after"] == revised["before"]
+    # A revision keeps the original receipt, the revised receipt and the reason.
+    original_receipt = {
+        "classification_status": "computed",
+        "classification": "VUS",
+        "total_score": 1,
+    }
+    assert revised["before"] == original_receipt
+    assert revised["after"] == {**original_receipt, "total_score": 2}
+    assert revised["point_delta"] == 1
+    assert revised["changes"][0]["changed"] is True
+    assert revised["changes"][0]["before_record"]["rationale"] == (
+        "Synthetic PS2 assessment"
+    )
+    assert revised["changes"][0]["after_record"] == revised_record
+
+
+@pytest.mark.parametrize(
+    "field", ["blocking_issues", "variant_context", "rule_context"]
+)
+def test_a_replacement_cannot_carry_the_scene_or_the_global_blockers(field):
+    """They belong to the whole assessment; a criterion record cannot edit them."""
+    request = original_request(evidence_record("PS2", "met", "Supporting"))
+    smuggled = dict(evidence_record("PS2", "not_met"), **{field: []})
+
+    result = recalculate(request, [smuggled])
+
+    assert result["status"] == "error"
+    assert (
+        f"evidence record for 'PS2' has unexpected key(s): {field}" in result["error"]
+    )
+
+
+def test_a_changed_scene_or_blocker_set_is_a_new_assessment_not_a_revision():
+    """The two-key interface never compares two scenes or two blocker sets."""
+    request = original_request(evidence_record("PS2", "met", "Supporting"))
+    other_scene = deepcopy(request)
+    other_scene["variant_context"]["disease"] = "MONDO:0000002"
+    blocked = deepcopy(request)
+    blocked["blocking_issues"].append("Synthetic unresolved phase")
+
+    moved = recalculate(other_scene, [])["data"]
+    still_blocked = recalculate(
+        blocked, [replacement(request, "PS2", strength="Moderate")]
+    )["data"]
+
+    # A different scene is calculated in full as the baseline of both receipts.
+    assert moved["before"] == moved["after"]
+    assert moved["changes"] == []
+    # A global blocker holds both receipts; a criterion replacement cannot clear it.
+    for outcome in (still_blocked["before"], still_blocked["after"]):
+        assert outcome["classification_status"] == "needs_review"
+        assert outcome["review_reasons"] == [
+            {
+                "reason": "blocking_issues_present",
+                "detail": ["Synthetic unresolved phase"],
+            }
+        ]
+
+
+def test_an_unchanged_assessor_record_is_a_disclosed_no_op():
+    """Re-sending the assessor's own PP2 record changes nothing and mints nothing."""
+    assessor_ids = list(_REGIONAL_OE_IDS)
+    assessed = evidence_record(
+        "PP2",
+        "met",
+        "Supporting",
+        evidence_ids=assessor_ids,
+        rationale=(
+            "Synthetic regional missense OE 0.35 meets PP2 Supporting under a "
+            "research calibration."
+        ),
+        source_refs=["synthetic-official-region-record"],
+        rule_refs=["synthetic-assessor-rule"],
+    )
+    request = original_request(assessed)
+    snapshot = deepcopy(request)
+    calls = []
+
+    def calculate(arguments):
+        calls.append(deepcopy(arguments))
+        return _acmg_classification(arguments)
+
+    data = recalculate(request, [deepcopy(assessed)], calculate)["data"]
+
+    assert data["changes"][0]["changed"] is False
+    assert data["point_delta"] == 0
+    assert (
+        data["before"]
+        == data["after"]
+        == {
+            "classification_status": "computed",
+            "classification": "VUS",
+            "total_score": 1,
+        }
+    )
+    change = data["changes"][0]
+    assert change["before_record"] == change["after_record"] == assessed
+    assert change["after_record"]["evidence_ids"] == assessor_ids
+    sent = next(item for item in calls[1]["evidence"] if item["criterion"] == "PP2")
+    assert sent == assessed
+    # No new evaluator identity: the diff holds only its documented keys, and the
+    # caller's own record and ids are untouched.
+    assert set(data) == {
+        "before",
+        "after",
+        "point_delta",
+        "changes",
+        "affected_contributions",
+    }
+    assert set(change) == {
+        "criterion",
+        "changed",
+        "before_record",
+        "after_record",
+        "before_contribution",
+        "after_contribution",
+    }
+    assert request == snapshot

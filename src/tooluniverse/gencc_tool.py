@@ -18,8 +18,11 @@ Data is cached for 1 hour to avoid repeated downloads.
 """
 
 import csv
+import hashlib
 import io
 import time
+from datetime import datetime, timezone
+
 import requests
 from typing import Dict, Any, List
 from .base_tool import BaseTool
@@ -27,9 +30,12 @@ from .tool_registry import register_tool
 
 GENCC_TSV_URL = "https://search.thegencc.org/download/action/submissions-export-tsv"
 
-# Cache for GenCC data (module-level)
+# Cache for GenCC data (module-level). `provenance` records how the export a
+# caller reads was identified (etag, last-modified, sha256); it is written with
+# the rows and never changes what the search operations return.
 _gencc_cache = {
     "data": None,
+    "provenance": None,
     "timestamp": 0,
     "ttl": 3600,  # 1 hour cache
 }
@@ -75,14 +81,44 @@ def _gene_matches(record: Dict[str, str], gene_symbol: str) -> bool:
     )
 
 
-def _download_gencc_data() -> List[Dict[str, str]]:
-    """Download and parse GenCC TSV data with caching."""
+def _gencc_provenance(response, records: list[dict[str, str]]) -> dict[str, Any]:
+    """How the export a caller read was identified.
+
+    GenCC publishes no version label, so the receipt names the response headers
+    that do change when the file does (ETag, Last-Modified), the SHA-256 of the
+    bytes and the row count. Every field is optional: a response without headers
+    (a test double, a stripped proxy) yields None rather than failing the read.
+    """
+    headers = getattr(response, "headers", None) or {}
+    content = getattr(response, "content", None)
+    return {
+        "source": "GenCC (Gene Curation Coalition)",
+        "url": GENCC_TSV_URL,
+        "resolved_url": getattr(response, "url", None),
+        "etag": headers.get("ETag"),
+        "last_modified": headers.get("Last-Modified"),
+        "retrieved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "sha256": (
+            hashlib.sha256(content).hexdigest()
+            if isinstance(content, (bytes, bytearray))
+            else None
+        ),
+        "row_count": len(records),
+    }
+
+
+def _load_gencc_export() -> dict[str, Any]:
+    """Download (or reuse) the parsed export together with its provenance."""
     now = time.time()
     if (
         _gencc_cache["data"] is not None
         and (now - _gencc_cache["timestamp"]) < _gencc_cache["ttl"]
     ):
-        return _gencc_cache["data"]
+        return {
+            "records": _gencc_cache["data"],
+            "provenance": _gencc_cache["provenance"],
+            "cached": True,
+        }
 
     response = requests.get(
         GENCC_TSV_URL,
@@ -93,10 +129,17 @@ def _download_gencc_data() -> List[Dict[str, str]]:
 
     reader = csv.DictReader(io.StringIO(response.text), delimiter="\t")
     records = list(reader)
+    provenance = _gencc_provenance(response, records)
 
     _gencc_cache["data"] = records
+    _gencc_cache["provenance"] = provenance
     _gencc_cache["timestamp"] = now
-    return records
+    return {"records": records, "provenance": provenance, "cached": False}
+
+
+def _download_gencc_data() -> List[Dict[str, str]]:
+    """Download and parse GenCC TSV data with caching."""
+    return _load_gencc_export()["records"]
 
 
 @register_tool("GenCCTool")

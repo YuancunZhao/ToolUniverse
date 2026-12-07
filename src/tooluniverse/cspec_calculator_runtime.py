@@ -1,6 +1,7 @@
 """Binding between public CSpec/frequency snapshots and the ACMG calculator."""
 
 import hashlib
+import re
 from typing import Any, Dict, List, Optional
 
 from .cspec_combination import COMBINATION_SOURCES, execute_combination_rules
@@ -80,6 +81,187 @@ def validate_resolution_scene(
             return f"{key} is missing from the verified resolution scene"
         if expected != actual:
             return f"{key} does not match the verified resolution scene"
+    return None
+
+
+# An exact identifier, in any of the forms the resolver itself normalizes. A
+# value outside these forms cannot be compared with a receipt at all.
+_MONDO_EXACT = re.compile(r"MONDO:[0-9]{7}", re.IGNORECASE)
+_HP_EXACT = re.compile(r"HP:[0-9]{7}", re.IGNORECASE)
+_PLAIN_SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9-]*")
+_SCENE_FIELDS = (
+    ("gene", "gene", "HGNC gene symbol"),
+    ("mondo_id", "disease", "MONDO identifier"),
+    ("inheritance_id", "inheritance_mode", "inheritance identifier"),
+)
+# The spellings cspec_runtime._inheritance reads as each of its two aliased ids.
+_INHERITANCE_ALIASES = {
+    "HP:0000006": "'AD' or 'Autosomal dominant inheritance'",
+    "HP:0000007": "'AR' or 'Autosomal recessive inheritance'",
+}
+
+
+def _exact_scene_value(key: str, value: str | None) -> bool:
+    if key == "gene":
+        return value is not None and _PLAIN_SYMBOL.fullmatch(value) is not None
+    pattern = _MONDO_EXACT if key == "mondo_id" else _HP_EXACT
+    return value is not None and pattern.fullmatch(value) is not None
+
+
+def _accepted_forms(key: str, expected: Any) -> str:
+    """The calculator's accepted spellings of the receipt's own scene value."""
+    if not isinstance(expected, str):
+        return f"copy data.scene.{key} verbatim"
+    if key == "mondo_id" and _MONDO_EXACT.fullmatch(expected):
+        number = expected.split(":", 1)[1]
+        return (
+            f"'{expected}', '{expected.replace(':', '_')}', '{number}' or the "
+            f"purl.obolibrary.org/obo/MONDO_{number} URI"
+        )
+    if key == "inheritance_id" and expected in _INHERITANCE_ALIASES:
+        return f"'{expected}', {_INHERITANCE_ALIASES[expected]}"
+    return f"copy data.scene.{key} verbatim"
+
+
+def _scene_copy_guide(scene: dict[str, Any]) -> str:
+    """The resolver's three scene fields and the calculator fields they feed."""
+    return "; ".join(
+        f"variant_context.{calculator_field} = data.scene.{key} ({scene.get(key)!r})"
+        for key, calculator_field, _label in _SCENE_FIELDS
+    )
+
+
+# The receipt and method fields the skill's copy table binds beside the scene:
+# calculator field, resolver field, and where the resolver keeps the value.
+_RECEIPT_FIELDS = (
+    ("rule_context.resolution_id", "resolution_id", ("resolution_id",)),
+    (
+        "rule_context.combination_method",
+        "combination_method",
+        ("combination_method",),
+    ),
+    ("rule_context.specification.id", "spec_id", ("spec_id",)),
+    ("rule_context.specification.version", "version", ("version",)),
+    (
+        "rule_context.specification.source_url",
+        "sources.official_page",
+        ("sources", "official_page"),
+    ),
+)
+
+
+def _receipt_copy_guide(response: dict[str, Any]) -> str:
+    """The receipt and method fields this receipt actually carries, as its own.
+
+    A generic receipt has no specification, so its ``specification`` fields are
+    simply not listed rather than shown as empty.
+    """
+    lines = []
+    for calculator_field, resolver_field, path in _RECEIPT_FIELDS:
+        value: Any = response
+        for name in path:
+            value = (value or {}).get(name) if isinstance(value, dict) else None
+        if value is not None:
+            lines.append(f"{calculator_field} = data.{resolver_field} ({value!r})")
+    return "; ".join(lines)
+
+
+def scene_binding_diagnostic(
+    snapshot: dict[str, Any], variant_context: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Why ``variant_context`` does not bind to the snapshot's verified scene.
+
+    Returns None when the scene matches. Otherwise a dict whose ``kind`` is:
+
+    ``format``
+        The calculator field is not an exact identifier, so nothing can be
+        compared: a composite display string, a disease name, an abbreviation.
+        The message names the resolver's scene fields to copy, and beside them
+        the receipt and method fields the calculator binds. Nothing is extracted
+        from surrounding text -- an identifier pulled out of a label may belong
+        to a different scene than the one the caller meant.
+    ``mismatch``
+        Exact identifiers that differ from the receipt. The receipt binds one
+        scene; the caller must re-resolve, or copy the receipt's scene if that
+        is the intended one.
+    ``missing``
+        The receipt itself has no such scene field (a gene-only receipt).
+
+    ``validate_resolution_scene`` keeps the terse one-line form for callers that
+    only report that a pause happened.
+    """
+    response = snapshot["response"]
+    scene = response.get("scene") or {}
+    for key, calculator_field, label in _SCENE_FIELDS:
+        expected = scene.get(key)
+        received = variant_context[calculator_field]
+        if key == "gene":
+            actual = str(received).strip().upper()
+        elif key == "mondo_id":
+            actual = _mondo(received)
+        else:
+            actual = _inheritance(received)
+        if actual == expected:
+            continue
+        binding: dict[str, Any] = {
+            "field": key,
+            "received": received,
+            "expected": expected,
+            "scene": {
+                name: scene.get(name) for name in ("gene", "mondo_id", "inheritance_id")
+            },
+        }
+        if expected is None:
+            binding["kind"] = "missing"
+            binding["message"] = (
+                f"the verified resolution scene has no {key}: the receipt was "
+                "resolved without it. Re-run ClinGen_resolve_cspec with gene, "
+                "mondo_id and inheritance_id so the receipt carries the complete "
+                f"scene; a receipt without {key} cannot bind this calculation."
+            )
+            return binding
+        # Show what the calculator read when a URI or a raw id was normalized.
+        shown = repr(received)
+        if actual is not None and actual != received:
+            shown += f" (read as {actual!r})"
+        if not _exact_scene_value(key, actual):
+            binding["kind"] = "format"
+            receipt_guide = _receipt_copy_guide(response)
+            binding["message"] = (
+                f"variant_context.{calculator_field} = {shown} is a composite or "
+                f"unrecognized value, not the exact {label} of the verified "
+                "resolution scene. Identifiers are compared exactly and none is "
+                "extracted from surrounding text. Copy the scene fields of the "
+                "ClinGen_resolve_cspec receipt (data.scene) verbatim: "
+                f"{_scene_copy_guide(scene)}."
+                + (
+                    " The receipt and method fields are copied from that same "
+                    f"receipt: {receipt_guide}."
+                    if receipt_guide
+                    else ""
+                )
+                + f" Accepted exact forms for {key}: "
+                f"{_accepted_forms(key, expected)}. If {scene.get('gene')} / "
+                f"{scene.get('mondo_id')} / "
+                f"{scene.get('inheritance_id')} is not the intended scene, re-run "
+                "ClinGen_resolve_cspec with the intended identifiers instead of "
+                "copying these."
+            )
+            return binding
+        binding["kind"] = "mismatch"
+        binding["message"] = (
+            f"variant_context.{calculator_field} = {shown} does not match the "
+            "verified resolution scene: receipt "
+            f"{response.get('resolution_id')} ({response.get('resolution_status')}, "
+            f"{response.get('spec_id')} version {response.get('version')}) binds gene "
+            f"{scene.get('gene')!r}, mondo_id {scene.get('mondo_id')!r}, "
+            f"inheritance_id {scene.get('inheritance_id')!r}. A receipt binds "
+            "exactly one scene. If that is the intended scene, copy data.scene "
+            f"verbatim: {_scene_copy_guide(scene)}; otherwise re-run "
+            "ClinGen_resolve_cspec with the intended identifiers and use the new "
+            "receipt."
+        )
+        return binding
     return None
 
 

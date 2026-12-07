@@ -384,3 +384,245 @@ def test_skill_reads_resolver_scope_exclusions_bound_scenes_and_attachments():
         assert marker in text, marker
     # A wrong-scene pause is review, never a licence for the generic path.
     assert "review, not the generic path" in text
+
+
+# --------------------------------------------------------------------------- #
+# Scene preflight (2026-12-07): the skill runs ACMG_check_gene_disease_scene
+# ahead of the generic route and translates only an explicit conflict into a
+# calculator blocker.
+# --------------------------------------------------------------------------- #
+def _flat_skill():
+    return " ".join((SPECIALIST / "SKILL.md").read_text().split())
+
+
+def _pipeline_body(marker, next_marker):
+    """One pipeline passage, from `marker` up to `next_marker`, whitespace-joined."""
+    text = (SPECIALIST / "SKILL.md").read_text()
+    return " ".join(text.split(marker, 1)[1].split(next_marker, 1)[0].split())
+
+
+def _rows(heading):
+    """The rows of one skill table, keyed by the first cell."""
+    text = (SPECIALIST / "SKILL.md").read_text()
+    table = text.split(heading, 1)[1].split("\n\n", 1)[0]
+    return {
+        line.split("|")[1].strip(): line
+        for line in table.splitlines()
+        if line.startswith("| `")
+    }
+
+
+def test_scene_preflight_runs_after_the_resolver_and_before_the_generic_route():
+    text = (SPECIALIST / "SKILL.md").read_text()
+    step = "**2b. Check the gene–disease–inheritance scene before any generic route.**"
+    assert step in text
+    resolver = text.index("**2. Resolve the current rule scene.**")
+    assert (
+        resolver
+        < text.index(step)
+        < text.index("**3. Collect and validate raw facts.**")
+    )
+    for marker in (
+        "`ACMG_check_gene_disease_scene(gene=..., mondo_id=..., inheritance_id=...)`",
+        "copied verbatim from the resolver's `data.scene`",
+        "It changes no resolver status and no calculator input",
+        "a `resolved` scene is never downgraded by it",
+    ):
+        assert marker in _flat_skill(), marker
+    wiring = (
+        _flat_skill().split("## Tool Wiring", 1)[1].split("## Standing Rules", 1)[0]
+    )
+    assert "`ACMG_check_gene_disease_scene` after the step-2 resolution" in wiring
+
+
+def test_only_an_explicit_scene_conflict_becomes_a_blocking_issue():
+    """Each preflight status has one stated action, and only conflict blocks."""
+    rows = _rows("| Preflight `status` | Action |")
+    assert sorted(rows) == ["`conflict`", "`consistent`", "`error`", "`unverified`"]
+    conflict = rows["`conflict`"]
+    assert "Append the receipt's `message` verbatim to `blocking_issues`" in conflict
+    assert "add nothing else" in conflict
+    assert "The calculator then pauses with `blocking_issues_present`" in conflict
+    for status, marker in (
+        (
+            "`unverified`",
+            "A disclosure, never a block: add nothing to `blocking_issues`",
+        ),
+        ("`consistent`", "It is not a classification and adds no evidence code"),
+        ("`error`", "never report an `error` as `needs_review`"),
+    ):
+        assert marker in rows[status], (status, marker)
+        assert "Append" not in rows[status]
+    # The two adopted rules, and the states that never become a conflict.
+    for marker in (
+        (
+            "`scene_refuted`, a record for the exact gene, exact MONDO disease and "
+            "requested inheritance carrying an explicit Refuted verdict"
+        ),
+        "`curated_subtype_gene_mismatch`, the exact MONDO disease",
+        "A `No Known Disease Relationship` record, a Limited or Disputed classification",
+        (
+            "similar name, an unknown inheritance and an unreadable source each "
+            "leave the scene `unverified`"
+        ),
+        "never generalize a `conflict` to the family",
+        "`pending_conflicts` are labelled not applied and are never carried",
+    ):
+        assert marker in _flat_skill(), marker
+    # Front-loaded as a trap, not buried in the pipeline.
+    traps = _flat_skill().split("## Traps", 1)[1].split("## Fixed Pipeline", 1)[0]
+    assert "Only its `conflict` status blocks" in traps
+
+
+def test_skill_distinguishes_tool_names_from_tool_name():
+    rows = _rows("| Name | Where it belongs |")
+    for cell, marker in (
+        (
+            "`tool_name`",
+            (
+                '`execute_tool(tool_name="ACMG_check_gene_disease_scene", '
+                "arguments={...})`"
+            ),
+        ),
+        (
+            "`tool_names`",
+            '`get_tool_info(tool_names=["ACMG_calculate_classification"])`',
+        ),
+        (
+            "`gene`, `mondo_id`, `inheritance_id`, `criterion`, `snapshot_id`",
+            "`ClinGen_resolve_cspec` arguments",
+        ),
+        (
+            (
+                "`variant_context.gene`, `variant_context.disease`, "
+                "`variant_context.inheritance_mode`"
+            ),
+            (
+                "copy `data.scene.gene`, `data.scene.mondo_id` and "
+                "`data.scene.inheritance_id` into them"
+            ),
+        ),
+        (
+            "`spec_id`, `version`, `sources.official_page`",
+            (
+                "`rule_context.specification.id`, `rule_context.specification.version` "
+                "and `rule_context.specification.source_url`"
+            ),
+        ),
+    ):
+        assert marker in rows[cell], cell
+    for marker in (
+        "the compact MCP `execute_tool` argument, singular",
+        "the compact MCP `get_tool_info` argument, plural",
+        "they are never fields of a tool's own `arguments`",
+        "is refused before any lookup",
+        "correct the request instead of retrying with more names",
+    ):
+        assert marker in _flat_skill(), marker
+
+
+def test_skill_separates_a_calculator_request_error_from_the_scene_pause():
+    for marker in (
+        "A `status: error` whose message names `variant_context.<field>` means the",
+        "`Hypogonadotropic hypogonadism 15 (MONDO:0013946; OMIM:614880)`",
+        "none is extracted from surrounding text",
+        "the three scene fields first and then the receipt and method fields",
+        "this is not `needs_review` and is never reported as a pause",
+        "A different exact identifier stays the `cspec_scene_binding_mismatch` pause",
+        "One receipt binds exactly one scene",
+    ):
+        assert marker in _flat_skill(), marker
+    traps = _flat_skill().split("## Traps", 1)[1].split("## Fixed Pipeline", 1)[0]
+    assert "never pull an identifier out of a display string" in traps
+
+
+def test_recalculation_is_documented_as_complete_replacement_with_both_receipts():
+    body = _pipeline_body("**3d. Recalculate", "**4. Evaluate all 28 criteria")
+    for marker in (
+        "It is a revision by complete criterion replacement",
+        "each entry of `replacements` replaces the whole record of one known criterion",
+        (
+            "New evidence or a correction is a revision; sending the same complete "
+            "record again is an exact retry"
+        ),
+        "A revision has `changed: true` and a revised `after` receipt",
+        (
+            "An exact retry has `changed: false` and identical `before` and `after` "
+            "receipts"
+        ),
+        "it is a disclosed no-op and proves nothing new",
+        "The tool mints no identifier of its own",
+        (
+            "Keep the original receipt (`before`), the revised receipt (`after`) and "
+            "the reason for the replacement"
+        ),
+        "A replacement cannot carry the variant, the rule context or `blocking_issues`",
+        "Send an assessor's record exactly as the assessor returned it",
+        "an original `needs_review` stays visible in `before`",
+    ):
+        assert marker in body, marker
+    for marker in (
+        "A changed scene or a changed blocker set is not a recalculation",
+        "go through complete reassessment",
+        "label an exact retry as unchanged",
+    ):
+        assert marker in _flat_skill(), marker
+
+
+def test_skill_keeps_population_absence_and_unavailability_states_apart():
+    for marker in (
+        (
+            "`ac_zero` (an explicit AC=0 record), `absent_from_callset` and "
+            "`not_found` are verified absences from that callset"
+        ),
+        (
+            "each yields `covered_no_alternate` only at a locus with a verified "
+            "positive AN and only for a single-nucleotide allele"
+        ),
+        (
+            "`unavailable` (a present record with no usable count), `mismatch`, "
+            "`transport_error` and `not_requested` are unknown states"
+        ),
+        "never become PM2 or an `AC=0`",
+        "An absence is bound to the exact dataset, release, assembly and callset",
+    ):
+        assert marker in _flat_skill(), marker
+
+
+def test_skill_binds_the_regional_oe_record_to_its_release_and_assembly():
+    for marker in (
+        "The OE record is bound to one release and one assembly",
+        "the default `2026_v3` calibration reads gnomAD v4.1.1 on GRCh38",
+        "the legacy `2024_pm1` calibration reads gnomAD v2.1.1 on GRCh37",
+        "returns `needs_review` with `source_release_mismatch`",
+        "never strip a transcript version or substitute a transcript to make a row fit",
+    ):
+        assert marker in _flat_skill(), marker
+    text = (SPECIALIST / "SKILL.md").read_text()
+    guidance = text.index("For a missense variant with a published missense")
+    binding = text.index("The OE record is bound to one release and one assembly")
+    assert guidance < binding < text.index("**4. Evaluate all 28 criteria")
+
+
+def test_report_template_and_reporting_carry_the_scene_check():
+    text = (SPECIALIST / "SKILL.md").read_text()
+    template = text.split("```markdown\n", 1)[1].split("\n```", 1)[0]
+    assert [line for line in template.splitlines() if line.startswith("## ")] == [
+        "## Variant identity and applicable specification",
+        "## Gene–disease–inheritance scene check",
+        "## Review reasons and provisional points returned by the calculator",
+        "## Met pathogenic and benign criteria",
+        "## Regional missense constraint (when considered)",
+        "## Other criteria and reasons they were not counted",
+        "## 外部专家组结论（引用）",
+        "## Gaps and unresolved items",
+    ]
+    for marker in (
+        "Report the scene check by its own status",
+        (
+            "An `unverified` scene is disclosed under `Gaps and unresolved items` "
+            "with every reason"
+        ),
+        "never appears as a blocker or as a confirmation",
+    ):
+        assert marker in _flat_skill(), marker

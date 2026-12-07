@@ -12,18 +12,19 @@ clinical judgement.
 """
 
 import math
-from typing import Dict, Any, Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
 from .acmg_ps4_lrcalc import assess_ps4_lrcalc
 from .acmg_recalculate import recalculate_classification
 from .acmg_regional_missense_constraint import assess_regional_missense_constraint
+from .acmg_scene_preflight import check_gene_disease_scene
 from .base_tool import BaseTool
 from .cspec_calculator_runtime import (
     _resolution_block,
     execute_resolution_snapshot,
+    scene_binding_diagnostic,
     summarize_result,
-    validate_resolution_scene,
 )
 from .cspec_runtime import load_cspec_snapshot
 from .tool_registry import register_tool
@@ -880,6 +881,38 @@ _ACMG_CSPEC_STATUSES = frozenset(
 )
 _ACMG_METHOD = "tavtigian2020"
 
+# Names that belong to another tool of this workflow. They are refused where
+# they are misfiled with a pointer to the right field, instead of being accepted
+# as aliases everywhere: an alias would let one name mean different things in
+# the resolver, the calculator and the compact MCP entry points.
+_ACMG_MISFILED_FIELDS = {
+    "mondo_id": "a ClinGen_resolve_cspec argument; here it is "
+    "variant_context.disease (copy data.scene.mondo_id)",
+    "inheritance_id": "a ClinGen_resolve_cspec argument; here it is "
+    "variant_context.inheritance_mode (copy data.scene.inheritance_id)",
+    "gene": "part of variant_context: {variant, gene, disease, inheritance_mode}",
+    "disease": "part of variant_context: {variant, gene, disease, inheritance_mode}",
+    "inheritance_mode": "part of variant_context: "
+    "{variant, gene, disease, inheritance_mode}",
+    "spec_id": "a ClinGen_resolve_cspec field; here it is "
+    "rule_context.specification.id",
+    "rule_set_id": "read from the resolution snapshot; do not pass it",
+    "resolution": "read from rule_context.resolution_id; do not pass a "
+    "resolution object",
+    "tool_name": "the compact-mode execute_tool argument, not a calculator field",
+    "tool_names": "the compact-mode get_tool_info argument, not a calculator field",
+}
+
+
+def _acmg_misfiled(names) -> str:
+    """Point at the right field for every misfiled name among ``names``."""
+    hints = [
+        f"'{name}' is {_ACMG_MISFILED_FIELDS[name]}"
+        for name in sorted(names)
+        if name in _ACMG_MISFILED_FIELDS
+    ]
+    return " Field names in this workflow: " + "; ".join(hints) + "." if hints else ""
+
 
 def _acmg_error(message: str) -> ValueError:
     return ValueError(f"ACMG_calculate_classification: {message}")
@@ -1062,7 +1095,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
             f"unexpected field(s): {', '.join(sorted(unexpected))}. Only "
             f"{', '.join(_ACMG_TOP_KEYS)} are accepted; scores, expected "
             "classifications, point overrides, and thresholds are derived "
-            "here, not supplied."
+            f"here, not supplied.{_acmg_misfiled(unexpected)}"
         )
 
     variant_context = a["variant_context"]
@@ -1081,6 +1114,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
     if extra_vc:
         raise _acmg_error(
             f"unexpected variant_context field(s): {', '.join(sorted(extra_vc))}"
+            f"{_acmg_misfiled(extra_vc)}"
         )
     for key in _ACMG_VC_OPTIONAL_KEYS:
         if key in variant_context and (
@@ -1130,6 +1164,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
     if extra_rc:
         raise _acmg_error(
             f"unexpected rule_context field(s): {', '.join(sorted(extra_rc))}"
+            f"{_acmg_misfiled(extra_rc)}"
         )
     cspec_status = rule_context["cspec_lookup_status"]
     if not isinstance(cspec_status, str) or cspec_status not in (_ACMG_CSPEC_STATUSES):
@@ -1372,8 +1407,16 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                 response_mode,
             )
         resolution_response = snapshot["response"]
-        scene_error = validate_resolution_scene(snapshot, variant_context)
-        if scene_error:
+        # A field that is not an exact identifier cannot be compared with the
+        # receipt at all: that is a malformed request, not a classification
+        # pause, and it is reported as an error naming the fields to copy. An
+        # exact identifier that differs is a genuine mismatch and stays a
+        # review reason (2026-12-07: both used to collapse into the same
+        # "does not match the verified resolution scene" pause).
+        binding = scene_binding_diagnostic(snapshot, variant_context)
+        if binding and binding["kind"] == "format":
+            raise _acmg_error(binding["message"])
+        if binding:
             return _acmg_finish(
                 {
                     "classification_status": "needs_review",
@@ -1381,7 +1424,11 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                     "review_reasons": [
                         {
                             "reason": "cspec_scene_binding_mismatch",
-                            "detail": scene_error,
+                            "detail": binding["message"],
+                            "field": binding["field"],
+                            "received": binding["received"],
+                            "expected": binding["expected"],
+                            "resolution_scene": binding["scene"],
                         }
                     ],
                     "variant_context": variant_context,
@@ -1830,6 +1877,7 @@ _DISPATCH: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
         arguments, _acmg_classification
     ),
     "acmg_regional_missense_constraint": assess_regional_missense_constraint,
+    "acmg_check_gene_disease_scene": check_gene_disease_scene,
 }
 
 

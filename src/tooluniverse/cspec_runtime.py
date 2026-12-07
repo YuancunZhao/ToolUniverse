@@ -820,6 +820,21 @@ def _unresolved(reason, candidates, **extra):
     )
 
 
+# Argument names of neighbouring tools that a caller may reach for by habit.
+# Each is reported rather than dropped: a dropped disease would quietly resolve
+# a gene-only scene, whose receipt cannot bind the calculator.
+_RESOLVER_MISNAMED_ARGUMENTS = {
+    "disease": "mondo_id (an exact MONDO id)",
+    "disease_id": "mondo_id (an exact MONDO id)",
+    "disease_name": "mondo_id (an exact MONDO id)",
+    "mondo": "mondo_id (an exact MONDO id)",
+    "inheritance": "inheritance_id",
+    "inheritance_mode": "inheritance_id",
+    "moi": "inheritance_id",
+    "variant_context": "gene, mondo_id and inheritance_id",
+}
+
+
 def resolve_cspec(
     tool,
     arguments: Dict[str, Any],
@@ -844,6 +859,25 @@ def resolve_cspec(
     gene = scene["gene"]
     if not gene:
         return {"status": "error", "error": "Missing required parameter: gene"}
+    misnamed = sorted(
+        name for name in arguments if name in _RESOLVER_MISNAMED_ARGUMENTS
+    )
+    if misnamed:
+        return {
+            "status": "error",
+            "error": (
+                "ClinGen_resolve_cspec has no argument "
+                f"{', '.join(repr(name) for name in misnamed)}: "
+                + "; ".join(
+                    f"pass {name} as {_RESOLVER_MISNAMED_ARGUMENTS[name]}"
+                    for name in misnamed
+                )
+                + ". Its arguments are gene, mondo_id, inheritance_id, criterion "
+                "and snapshot_id. A misnamed argument is reported instead of "
+                "dropped: a dropped one resolves a different scene, and a "
+                "gene-only receipt cannot bind ACMG_calculate_classification."
+            ),
+        }
     snapshot_id = arguments.get("snapshot_id")
     if snapshot_id:
         try:

@@ -2147,5 +2147,892 @@
         ]
       }
     ]
+  },
+  {
+    "name": "ACMG_check_gene_disease_scene",
+    "description": "Independent preflight of one gene-disease-inheritance scene before ACMG classification: does the curated gene-disease validity evidence agree with this exact gene (HGNC symbol), exact MONDO disease and inheritance? Reads the public GenCC submissions export and the ClinGen gene-disease validity file by exact identifiers only, beside a small bundled map of curated gene-defined subtypes (each grounded in exact identifiers and citations). Returns status consistent, conflict or unverified. Only two adopted rules yield conflict: scene_refuted (a record for the exact gene, exact MONDO disease and requested inheritance carries an explicit Refuted verdict) and curated_subtype_gene_mismatch (the exact MONDO disease is a curated gene-defined subtype whose named gene is not the requested gene). A No Known Disease Relationship record states that no relationship is established: it is unverified, never a refutation. Absence of a record, a similar name, the same disease under another gene, a broader or narrower term, an unknown inheritance and a provider failure never yield conflict either: each returns unverified with structured reasons, and contradictory evidence that no adopted rule settles is unverified with source_disagreement. consistent requires a Definitive, Strong or Moderate record for the exact scene with every source read. Every list is capped and totals are reported, so a receipt stays far below the compact-mode size limit. Independent of ClinGen_resolve_cspec, whose statuses stay about Released specifications: run it ahead of the generic route, translate only an explicit conflict into a blocking issue, and report unverified as a disclosure.",
+    "type": "ClinicalCalculatorTool",
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gene": {
+          "type": "string",
+          "minLength": 1,
+          "description": "HGNC gene symbol, exact match, case-insensitive, as ClinGen and GenCC index it (e.g. HS6ST1, TCF12). A previous symbol or alias is not resolved."
+        },
+        "mondo_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact MONDO identifier of the disease, as ClinGen_resolve_cspec returns it in data.scene.mondo_id. Accepted exact forms: MONDO:0013946, MONDO_0013946, 0013946, or the purl.obolibrary.org/obo/MONDO_0013946 URI. Disease names, abbreviations, OMIM ids and composite display strings are rejected; nothing is extracted from surrounding text."
+        },
+        "inheritance_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Inheritance as ClinGen_resolve_cspec returns it in data.scene.inheritance_id: an HP id (HP:0000006, HP:0000007, HP:0001417, HP:0001419, HP:0001423, HP:0001427, HP:0001450, HP:0032113), AD/AR, or the mode's label. null leaves the scene unverified and applies no conflict rule."
+        }
+      },
+      "required": [
+        "gene",
+        "mondo_id",
+        "inheritance_id"
+      ]
+    },
+    "fields": {
+      "calculator": "acmg_check_gene_disease_scene"
+    },
+    "return_schema": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "consistent",
+                "conflict",
+                "unverified"
+              ]
+            },
+            "scene": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "gene": {
+                  "type": "string"
+                },
+                "mondo_id": {
+                  "type": "string"
+                },
+                "inheritance_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "gene",
+                "mondo_id",
+                "inheritance_id"
+              ]
+            },
+            "rule": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                null,
+                "scene_refuted",
+                "curated_subtype_gene_mismatch"
+              ],
+              "description": "The adopted conflict rule that fired; null unless status is conflict."
+            },
+            "message": {
+              "type": "string",
+              "description": "The conclusion. For consistent and conflict it names the decisive records or citations; for unverified it names the reason codes, each of which is stated once in reasons."
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "Structured reason code, e.g. inheritance_unknown, no_exact_scene_record, alternative_gene_only, inheritance_mismatch, inheritance_not_stated, inheritance_not_established, limited_validity_classification, inconclusive_validity_classification, no_known_disease_relationship, source_disagreement, provider_unavailable."
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ]
+              }
+            },
+            "pending_conflicts": {
+              "type": "array",
+              "description": "Only when the request has no inheritance: rule matches that could not be applied.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "rule": {
+                    "type": "string",
+                    "enum": [
+                      "scene_refuted",
+                      "curated_subtype_gene_mismatch"
+                    ]
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "rule",
+                  "message"
+                ]
+              }
+            },
+            "exact_scene_records": {
+              "type": "array",
+              "description": "Validity records for the exact gene and exact MONDO disease, every stated inheritance, strongest stance first. At most 25 are listed; exact_scene_total is the full count.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "gencc",
+                      "clingen_gene_validity"
+                    ]
+                  },
+                  "gene": {
+                    "type": "string"
+                  },
+                  "mondo_id": {
+                    "type": "string"
+                  },
+                  "inheritance_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Normalized HP id of the mode the record states; null when the record states none."
+                  },
+                  "inheritance_as_stated": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "inheritance_matches_request": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ],
+                    "description": "False when the record states another mode, null when it states none or the request has none."
+                  },
+                  "classification": {
+                    "type": "string",
+                    "description": "Title as the source states it (Definitive, Strong, Moderate, Limited, Disputed Evidence, Refuted Evidence, No Known Disease Relationship, Supportive)."
+                  },
+                  "stance": {
+                    "type": "string",
+                    "enum": [
+                      "supports",
+                      "weak",
+                      "unclassified",
+                      "disputed",
+                      "no_relationship",
+                      "refutes"
+                    ]
+                  },
+                  "citation": {
+                    "type": "object",
+                    "properties": {
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "uuid": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "GenCC export row uuid."
+                      },
+                      "submission_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "submitter": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "submitted": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "run_date": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "hgnc_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "pmids": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "public_report_url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "gcep": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "ClinGen Gene Curation Expert Panel."
+                      },
+                      "sop": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "classified_on": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "disease_label": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "submitted_disease_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "inheritance_as_stated": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "source",
+                  "gene",
+                  "mondo_id",
+                  "inheritance_id",
+                  "inheritance_as_stated",
+                  "inheritance_matches_request",
+                  "classification",
+                  "stance",
+                  "citation"
+                ]
+              }
+            },
+            "exact_scene_total": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "How many validity records were found for the exact gene and exact MONDO disease. exact_scene_records lists at most 25 of them, so a larger total means the list is capped."
+            },
+            "curated_subtype": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "mondo_id": {
+                  "type": "string"
+                },
+                "mondo_label": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "abbreviation": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "omim_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "gene_symbol": {
+                  "type": "string"
+                },
+                "hgnc_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "subtype_kind": {
+                  "type": "string"
+                },
+                "gene_matches_request": {
+                  "type": "boolean",
+                  "description": "curated_subtype only."
+                },
+                "inheritance_stated_by_citations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "citations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "source": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "retrieved_on": {
+                        "type": "string"
+                      },
+                      "relationship": {
+                        "type": "string",
+                        "enum": [
+                          "gene_defined_subtype",
+                          "directly_associated_gene",
+                          "associated_gene",
+                          "validity_submission",
+                          "identifier_cross_reference"
+                        ]
+                      },
+                      "states": {
+                        "type": "string"
+                      },
+                      "inheritance_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "inheritance_statement": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "submitter": {
+                        "type": "string"
+                      },
+                      "accession": {
+                        "type": "string"
+                      },
+                      "classification": {
+                        "type": "string"
+                      },
+                      "classification_curie": {
+                        "type": "string"
+                      },
+                      "inheritance_label": {
+                        "type": "string"
+                      },
+                      "evaluated_on": {
+                        "type": "string"
+                      },
+                      "submitted_on": {
+                        "type": "string"
+                      },
+                      "pmids": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "public_report_url": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "requested_gene_entries": {
+              "type": "array",
+              "description": "Map entries naming the requested gene for another exact MONDO disease. Disclosed, never asserted to be the intended scene.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "mondo_id": {
+                    "type": "string"
+                  },
+                  "mondo_label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "abbreviation": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "omim_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "gene_symbol": {
+                    "type": "string"
+                  },
+                  "hgnc_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "subtype_kind": {
+                    "type": "string"
+                  },
+                  "inheritance_stated_by_citations": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "citations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "source": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "url": {
+                          "type": "string"
+                        },
+                        "retrieved_on": {
+                          "type": "string"
+                        },
+                        "relationship": {
+                          "type": "string",
+                          "enum": [
+                            "gene_defined_subtype",
+                            "directly_associated_gene",
+                            "associated_gene",
+                            "validity_submission",
+                            "identifier_cross_reference"
+                          ]
+                        },
+                        "states": {
+                          "type": "string"
+                        },
+                        "inheritance_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "inheritance_statement": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "submitter": {
+                          "type": "string"
+                        },
+                        "accession": {
+                          "type": "string"
+                        },
+                        "classification": {
+                          "type": "string"
+                        },
+                        "classification_curie": {
+                          "type": "string"
+                        },
+                        "inheritance_label": {
+                          "type": "string"
+                        },
+                        "evaluated_on": {
+                          "type": "string"
+                        },
+                        "submitted_on": {
+                          "type": "string"
+                        },
+                        "pmids": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "public_report_url": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "other_gene": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "total": {
+                  "type": "integer"
+                },
+                "genes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "records": {
+                  "type": "array",
+                  "description": "GenCC records of the same exact disease under other genes; disclosed for context, never a conflict basis.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "source": {
+                        "type": "string",
+                        "enum": [
+                          "gencc",
+                          "clingen_gene_validity"
+                        ]
+                      },
+                      "gene": {
+                        "type": "string"
+                      },
+                      "mondo_id": {
+                        "type": "string"
+                      },
+                      "inheritance_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Normalized HP id of the mode the record states; null when the record states none."
+                      },
+                      "inheritance_as_stated": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "inheritance_matches_request": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ],
+                        "description": "False when the record states another mode, null when it states none or the request has none."
+                      },
+                      "classification": {
+                        "type": "string",
+                        "description": "Title as the source states it (Definitive, Strong, Moderate, Limited, Disputed Evidence, Refuted Evidence, No Known Disease Relationship, Supportive)."
+                      },
+                      "stance": {
+                        "type": "string",
+                        "enum": [
+                          "supports",
+                          "weak",
+                          "unclassified",
+                          "disputed",
+                          "no_relationship",
+                          "refutes"
+                        ]
+                      },
+                      "citation": {
+                        "type": "object",
+                        "properties": {
+                          "url": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "uuid": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GenCC export row uuid."
+                          },
+                          "submission_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "submitter": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "submitted": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "run_date": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "hgnc_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "pmids": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "public_report_url": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "gcep": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "ClinGen Gene Curation Expert Panel."
+                          },
+                          "sop": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "classified_on": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "disease_label": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "submitted_disease_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "inheritance_as_stated": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "gene",
+                      "mondo_id",
+                      "inheritance_id",
+                      "inheritance_as_stated",
+                      "inheritance_matches_request",
+                      "classification",
+                      "stance",
+                      "citation"
+                    ]
+                  }
+                },
+                "note": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "total",
+                "genes",
+                "records",
+                "note"
+              ]
+            },
+            "sources": {
+              "type": "object",
+              "description": "Provenance of each source read: curated_subtype_mapping, gencc, clingen_gene_validity.",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "ok",
+                      "unavailable"
+                    ]
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "retrieved_at": {
+                    "type": "string"
+                  },
+                  "cached": {
+                    "type": "boolean"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  },
+                  "etag": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "last_modified": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "row_count": {
+                    "type": "integer"
+                  },
+                  "rows_returned": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "curated_genes_in_file": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "retrieved_on": {
+                    "type": "string"
+                  },
+                  "entry_count": {
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "schema": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "webpage": {
+                    "type": "string"
+                  },
+                  "resolved_url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              }
+            },
+            "notes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "status",
+            "scene",
+            "rule",
+            "message",
+            "reasons",
+            "exact_scene_records",
+            "exact_scene_total",
+            "curated_subtype",
+            "requested_gene_entries",
+            "other_gene",
+            "sources",
+            "notes"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "error"
+              ]
+            },
+            "error": {
+              "type": "string"
+            },
+            "error_details": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ]
+        }
+      ]
+    },
+    "test_examples": [
+      {
+        "gene": "TCF12",
+        "mondo_id": "MONDO:0013946",
+        "inheritance_id": "HP:0000006"
+      }
+    ]
   }
 ]

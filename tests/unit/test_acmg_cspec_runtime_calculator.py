@@ -2,16 +2,17 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
-
-from tooluniverse.clinical_calculators_tool import ClinicalCalculatorTool
-from tooluniverse.clingen_tool import ClinGenTool
-from tooluniverse.cspec_combination import build_combination_material
-from tooluniverse.frequency_evidence import store_frequency_observation
-
 from helpers.cspec_fixtures import attachment_block, serve_page_material
+
+from tooluniverse.clingen_tool import ClinGenTool
+from tooluniverse.clinical_calculators_tool import ClinicalCalculatorTool
+from tooluniverse.cspec_combination import build_combination_material
+from tooluniverse.cspec_runtime import _inheritance, _mondo
+from tooluniverse.frequency_evidence import store_frequency_observation
 
 pytestmark = pytest.mark.unit
 
@@ -1915,3 +1916,413 @@ def test_summary_output_keeps_rule_pauses_and_overrides(tmp_path, monkeypatch):
     assert overridden["data"]["strength_overrides"][0]["source_location"].endswith(
         "#ruleSet-135640513-BS2"
     )
+
+
+# --------------------------------------------------------------------------- #
+# Scene binding (2026-12-07): a field that is not an exact identifier is a
+# request error that names the resolver fields to copy; a different exact
+# identifier is still the cspec_scene_binding_mismatch review pause.
+# --------------------------------------------------------------------------- #
+_COMPOSITE_DISEASE = "Hypogonadotropic hypogonadism 15 (MONDO:0013946; OMIM:614880)"
+_GN094_SCENE = {
+    "gene": "LZTR1",
+    "mondo_id": "MONDO:0021060",
+    "inheritance_id": "HP:0000007",
+}
+
+
+def _bound_arguments(resolution_id, **context_changes):
+    changes = dict(_variant_context("GN094"))
+    changes.update(context_changes)
+    return _arguments(
+        spec_id="GN094",
+        resolution_id=resolution_id,
+        evidence=_bp4_bp7_evidence(),
+        variant_context=changes,
+    )
+
+
+def _rescene(
+    tmp_path, monkeypatch, spec_id, status, response_changes=None, **scene_changes
+):
+    """Write a snapshot whose scene is `scene_changes` over the default one.
+
+    A real receipt carries the resolver's own normalization of what it was
+    called with (cspec_runtime._request_scene), so the same normalizers write
+    the scene here: a disease name is frozen upper-cased, not as typed.
+    `response_changes` adds receipt fields the base fixture leaves out.
+    """
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    resolution_id = _snapshot(tmp_path, spec_id, status=status)
+    snapshot = json.loads((tmp_path / f"{resolution_id}.json").read_text())
+    normalizers = {"mondo_id": _mondo, "inheritance_id": _inheritance}
+    scene = dict(
+        snapshot["scene"],
+        **{
+            key: normalizers[key](value) if key in normalizers else value
+            for key, value in scene_changes.items()
+        },
+    )
+    material = snapshot["public_material"]
+    material["scene"] = scene
+    digest = hashlib.sha256(
+        json.dumps(
+            material, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode()
+    ).hexdigest()
+    rescened = f"cspec_{digest}"
+    snapshot.update(
+        public_material=material,
+        material_sha256=digest,
+        resolution_id=rescened,
+        scene=scene,
+    )
+    snapshot["response"].update(
+        scene=scene,
+        resolution_id=rescened,
+        material_sha256=digest,
+        **(response_changes or {}),
+    )
+    (tmp_path / f"{rescened}.json").write_text(json.dumps(snapshot))
+    return rescened
+
+
+def test_composite_disease_string_is_a_request_error_naming_the_scene_fields(
+    tmp_path, monkeypatch
+):
+    resolution_id = _rescene(tmp_path, monkeypatch, "GN094", "resolved")
+
+    result = _tool().run(_bound_arguments(resolution_id, disease=_COMPOSITE_DISEASE))
+
+    # Not a classification pause: the request itself cannot be compared.
+    assert result["status"] == "error"
+    message = result["error"]
+    assert message.startswith(
+        "ACMG_calculate_classification: variant_context.disease = "
+    )
+    assert _COMPOSITE_DISEASE in message
+    assert "not the exact MONDO identifier of the verified resolution scene" in message
+    assert "none is extracted from surrounding text" in message
+    # The three resolver fields to copy, with this receipt's own values.
+    for line in (
+        "variant_context.gene = data.scene.gene ('LZTR1')",
+        "variant_context.disease = data.scene.mondo_id ('MONDO:0021060')",
+        "variant_context.inheritance_mode = data.scene.inheritance_id ('HP:0000007')",
+    ):
+        assert line in message, line
+    assert "Accepted exact forms for mondo_id" in message
+    assert "MONDO_0021060" in message and "0021060" in message
+    assert "re-run ClinGen_resolve_cspec with the intended identifiers" in message
+
+
+def test_a_format_error_also_names_the_receipt_and_method_fields_to_copy(
+    tmp_path, monkeypatch
+):
+    """A caller who copied a display string copied the rest wrong too."""
+    resolution_id = _rescene(
+        tmp_path,
+        monkeypatch,
+        "GN094",
+        "resolved",
+        response_changes={"combination_method": "cspec_combination_v1"},
+    )
+
+    message = _tool().run(_bound_arguments(resolution_id, disease="HH15"))["error"]
+
+    for line in (
+        f"rule_context.resolution_id = data.resolution_id ('{resolution_id}')",
+        (
+            "rule_context.combination_method = data.combination_method "
+            "('cspec_combination_v1')"
+        ),
+        "rule_context.specification.id = data.spec_id ('GN094')",
+        "rule_context.specification.version = data.version ('1.3')",
+        (
+            "rule_context.specification.source_url = data.sources.official_page ("
+            "'https://cspec.clinicalgenome.org/cspec/ui/svi/doc/GN094?version=1.3')"
+        ),
+    ):
+        assert line in message, line
+    # The scene fields come first; the receipt fields never displace them.
+    assert message.index("variant_context.gene = data.scene.gene") < message.index(
+        "rule_context.resolution_id = data.resolution_id"
+    )
+
+
+def test_a_generic_format_error_lists_only_the_receipt_fields_that_exist(
+    tmp_path, monkeypatch
+):
+    resolution_id = _rescene(
+        tmp_path,
+        monkeypatch,
+        "GENERIC",
+        "no_applicable_spec",
+        response_changes={"combination_method": "tavtigian2020"},
+    )
+    variant_context = dict(_variant_context("GENERIC"), disease=_COMPOSITE_DISEASE)
+
+    message = _tool().run(
+        _arguments(
+            resolution_id=resolution_id,
+            evidence=_bp4_bp7_evidence(),
+            variant_context=variant_context,
+        )
+    )["error"]
+
+    for line in (
+        f"rule_context.resolution_id = data.resolution_id ('{resolution_id}')",
+        "rule_context.combination_method = data.combination_method ('tavtigian2020')",
+    ):
+        assert line in message, line
+    # A generic receipt carries no specification: nothing empty is offered to copy.
+    assert "rule_context.specification" not in message
+    assert "(None)" not in message
+
+
+@pytest.mark.parametrize(
+    "field, value, resolver_field",
+    [
+        ("disease", "LZTR1-related schwannomatosis", "mondo_id"),  # a name
+        ("disease", "OMIM:162091", "mondo_id"),  # another ontology's id
+        ("disease", "HH15", "mondo_id"),  # an abbreviation
+        ("disease", "MONDO:0021060 ( schwannomatosis )", "mondo_id"),
+        ("inheritance_mode", "Autosomal recessive (HP:0000007)", "inheritance_id"),
+        ("inheritance_mode", "AR or AD", "inheritance_id"),
+        ("gene", "LZTR1 (HGNC:20369)", "gene"),
+    ],
+)
+def test_every_non_identifier_scene_value_is_a_format_error_naming_its_field(
+    tmp_path, monkeypatch, field, value, resolver_field
+):
+    resolution_id = _rescene(tmp_path, monkeypatch, "GN094", "resolved")
+
+    result = _tool().run(_bound_arguments(resolution_id, **{field: value}))
+
+    assert result["status"] == "error"
+    assert f"variant_context.{field} = {value!r}" in result["error"]
+    assert f"variant_context.{field} = data.scene.{resolver_field}" in result["error"]
+
+
+def test_a_different_exact_identifier_is_still_the_review_pause(tmp_path, monkeypatch):
+    resolution_id = _rescene(tmp_path, monkeypatch, "GN094", "resolved")
+
+    result = _tool().run(_bound_arguments(resolution_id, disease="MONDO:0000002"))
+
+    assert result["status"] == "success"
+    data = result["data"]
+    assert data["classification_status"] == "needs_review"
+    assert data["classification"] is None
+    assert "combination_matches" not in data
+    reason = data["review_reasons"][0]
+    assert reason["reason"] == "cspec_scene_binding_mismatch"
+    assert reason["field"] == "mondo_id"
+    assert reason["received"] == "MONDO:0000002"
+    assert reason["expected"] == "MONDO:0021060"
+    assert reason["resolution_scene"] == _GN094_SCENE
+    # The pause says which scene the receipt binds and what to do about it.
+    assert resolution_id in reason["detail"]
+    assert "A receipt binds exactly one scene" in reason["detail"]
+    assert "copy data.scene verbatim" in reason["detail"]
+    assert (
+        "re-run ClinGen_resolve_cspec with the intended identifiers" in reason["detail"]
+    )
+
+
+def test_summary_mode_keeps_the_scene_pause_and_its_received_and_expected(
+    tmp_path, monkeypatch
+):
+    resolution_id = _rescene(tmp_path, monkeypatch, "GN094", "resolved")
+    arguments = _bound_arguments(resolution_id, inheritance_mode="HP:0000006")
+    arguments["rule_context"]["response_mode"] = "summary"
+
+    result = _tool().run(arguments)
+
+    reason = result["data"]["review_reasons"][0]
+    assert reason["reason"] == "cspec_scene_binding_mismatch"
+    assert (reason["field"], reason["received"], reason["expected"]) == (
+        "inheritance_id",
+        "HP:0000006",
+        "HP:0000007",
+    )
+    assert "evidence" not in result["data"]
+
+
+def test_a_gene_only_receipt_pause_names_the_scene_field_to_resolve_again(
+    tmp_path, monkeypatch
+):
+    # The resolver can be called without a disease or mode; such a receipt has
+    # no scene to compare, which is a property of the receipt, not a bad field.
+    resolution_id = _rescene(
+        tmp_path,
+        monkeypatch,
+        "GENERIC",
+        "no_applicable_spec",
+        mondo_id=None,
+        inheritance_id=None,
+    )
+    evidence = [_ev(code) for code in CRITERIA]
+    evidence[CRITERIA.index("PVS1")] = _ev("PVS1", "met", "VeryStrong")
+
+    result = _tool().run(_arguments(resolution_id=resolution_id, evidence=evidence))
+
+    reason = result["data"]["review_reasons"][0]
+    assert result["data"]["classification_status"] == "needs_review"
+    assert reason["reason"] == "cspec_scene_binding_mismatch"
+    assert reason["field"] == "mondo_id"
+    assert reason["expected"] is None
+    assert (
+        "Re-run ClinGen_resolve_cspec with gene, mondo_id and inheritance_id"
+        in reason["detail"]
+    )
+
+
+@pytest.mark.parametrize(
+    "disease",
+    [
+        "MONDO:0021060",
+        "mondo:0021060",
+        "MONDO_0021060",
+        "0021060",
+        "MONDO:0021060/",
+        "http://purl.obolibrary.org/obo/MONDO_0021060",
+    ],
+)
+def test_every_previously_accepted_disease_form_still_binds(
+    tmp_path, monkeypatch, disease
+):
+    resolution_id = _rescene(tmp_path, monkeypatch, "GN094", "resolved")
+
+    result = _tool().run(_bound_arguments(resolution_id, disease=disease))
+
+    assert result["data"]["classification"] == "Likely Benign"
+
+
+@pytest.mark.parametrize(
+    "inheritance",
+    ["HP:0000007", "hp:0000007", "AR", "ar", "Autosomal recessive inheritance"],
+)
+def test_every_previously_accepted_inheritance_form_still_binds(
+    tmp_path, monkeypatch, inheritance
+):
+    resolution_id = _rescene(tmp_path, monkeypatch, "GN094", "resolved")
+
+    result = _tool().run(_bound_arguments(resolution_id, inheritance_mode=inheritance))
+
+    assert result["data"]["classification"] == "Likely Benign"
+
+
+def test_identical_text_in_a_name_resolved_receipt_still_binds(tmp_path, monkeypatch):
+    # A resolver called with a disease name freezes that name as its scene.
+    # The same text still binds as before; another label is a format error, not
+    # a mismatch invented by comparing two names.
+    named = "LZTR1-related schwannomatosis"
+    resolution_id = _rescene(tmp_path, monkeypatch, "GN094", "resolved", mondo_id=named)
+    assert json.loads((tmp_path / f"{resolution_id}.json").read_text())["scene"] == {
+        **_GN094_SCENE,
+        "criterion": None,
+        "mondo_id": "LZTR1-RELATED SCHWANNOMATOSIS",
+    }
+
+    same = _tool().run(_bound_arguments(resolution_id, disease=named))
+    other = _tool().run(_bound_arguments(resolution_id, disease="schwannomatosis"))
+
+    assert same["data"]["classification"] == "Likely Benign"
+    assert other["status"] == "error"
+    assert "not the exact MONDO identifier" in other["error"]
+    # The receipt's scene is the only accepted spelling of a frozen name.
+    assert (
+        "Accepted exact forms for mondo_id: copy data.scene.mondo_id verbatim"
+        in other["error"]
+    )
+
+
+def _accepted_spellings(message: str, key: str) -> list:
+    """The quoted spellings a format error lists as accepted for ``key``."""
+    offered = message.split(f"Accepted exact forms for {key}: ", 1)[1]
+    return re.findall(r"'([^']+)'", offered.split(". If ", 1)[0])
+
+
+def test_every_form_a_format_error_lists_as_accepted_does_bind(tmp_path, monkeypatch):
+    # The diagnostic must not offer a spelling the calculator then refuses.
+    for inheritance_id in ("HP:0000006", "HP:0000007"):
+        resolution_id = _rescene(
+            tmp_path, monkeypatch, "GN094", "resolved", inheritance_id=inheritance_id
+        )
+        refused_disease = _tool().run(_bound_arguments(resolution_id, disease="HH15"))
+        refused_inheritance = _tool().run(
+            _bound_arguments(resolution_id, inheritance_mode="AR or AD")
+        )
+
+        mondo_forms = _accepted_spellings(refused_disease["error"], "mondo_id")
+        inheritance_forms = _accepted_spellings(
+            refused_inheritance["error"], "inheritance_id"
+        )
+        # The id itself, then every alias cspec_runtime._inheritance reads as it.
+        assert len(mondo_forms) == 3 and len(inheritance_forms) == 3
+        assert inheritance_forms[0] == inheritance_id
+        spellings = [("disease", form) for form in mondo_forms]
+        spellings.append(
+            ("disease", f"http://purl.obolibrary.org/obo/MONDO_{mondo_forms[2]}")
+        )
+        spellings += [("inheritance_mode", form) for form in inheritance_forms]
+
+        # Every other scene field stays bound to this receipt while one varies.
+        for field, value in spellings:
+            changes = {"inheritance_mode": inheritance_id, field: value}
+            result = _tool().run(_bound_arguments(resolution_id, **changes))
+            assert result["data"]["classification"] == "Likely Benign", (value, result)
+
+
+def test_a_lowercased_unaliased_inheritance_id_is_a_mismatch_not_a_format_error(
+    tmp_path, monkeypatch
+):
+    # cspec_runtime._inheritance has aliases only for HP:0000006/HP:0000007;
+    # any other id is compared as typed. The value is still an exact identifier,
+    # so a case difference is reported against the receipt, not as malformed.
+    resolution_id = _rescene(
+        tmp_path, monkeypatch, "GN094", "resolved", inheritance_id="HP:0001417"
+    )
+
+    result = _tool().run(_bound_arguments(resolution_id, inheritance_mode="hp:0001417"))
+
+    reason = result["data"]["review_reasons"][0]
+    assert reason["reason"] == "cspec_scene_binding_mismatch"
+    assert (reason["field"], reason["received"], reason["expected"]) == (
+        "inheritance_id",
+        "hp:0001417",
+        "HP:0001417",
+    )
+    assert (
+        "variant_context.inheritance_mode = data.scene.inheritance_id ('HP:0001417')"
+        in reason["detail"]
+    )
+
+
+def test_misfiled_scene_names_are_refused_with_a_pointer_to_the_right_field(
+    tmp_path, monkeypatch
+):
+    resolution_id = _rescene(tmp_path, monkeypatch, "GN094", "resolved")
+
+    misfiled = _bound_arguments(resolution_id)
+    misfiled["rule_context"]["mondo_id"] = "MONDO:0021060"
+    in_rule_context = _tool().run(misfiled)
+    top_level = _arguments(spec_id="GN094")
+    top_level["tool_name"] = "ACMG_calculate_classification"
+    unnamed = _arguments(spec_id="GN094")
+    unnamed["score"] = 10
+
+    assert in_rule_context["status"] == "error"
+    assert "unexpected rule_context field(s): mondo_id" in in_rule_context["error"]
+    assert (
+        "'mondo_id' is a ClinGen_resolve_cspec argument; here it is "
+        "variant_context.disease (copy data.scene.mondo_id)" in in_rule_context["error"]
+    )
+    top_level = _tool().run(top_level)
+    assert top_level["status"] == "error"
+    assert "unexpected field(s): tool_name" in top_level["error"]
+    assert "'tool_name' is the compact-mode execute_tool argument" in top_level["error"]
+    # A name with no counterpart in this workflow keeps the plain refusal.
+    unnamed = _tool().run(unnamed)
+    assert unnamed["status"] == "error"
+    assert "unexpected field(s): score" in unnamed["error"]
+    assert "Field names in this workflow" not in unnamed["error"]

@@ -19,6 +19,16 @@ record.
 
 ## Traps (read before classifying)
 
+- `ACMG_check_gene_disease_scene` checks the scene, not the variant. Only its
+  `conflict` status blocks: carry that receipt's `message` verbatim into
+  `blocking_issues`. `unverified` is a disclosure and `consistent` is not a
+  classification; neither adds a blocker. A `no_applicable_spec` receipt says
+  only that no Released specification applies, never that the gene and the
+  disease belong together, so the check runs before the generic route.
+- A calculator `status: error` that names `variant_context.<field>` is a
+  request-format problem, not a review: the field is not an exact identifier.
+  Copy the resolver's scene fields and call again; never report it as
+  `needs_review`, and never pull an identifier out of a display string.
 - The specification you apply is the specification the resolver selected for
   the verified gene–disease–inheritance scene. Never carry a specification
   over from an example, another case, or memory. No gene and no
@@ -125,6 +135,33 @@ BA1/BS1/PM2 or variant exemptions that cannot be independently verified all
 pause with `needs_review`; the calculator does not invent an exemption or
 resolve assay/predictor conflicts.
 
+**2b. Check the gene–disease–inheritance scene before any generic route.**
+Call `ACMG_check_gene_disease_scene(gene=..., mondo_id=..., inheritance_id=...)`
+once for each calculable path, with the three values copied verbatim from the
+resolver's `data.scene`. It runs after step 2 and before step 3: a
+`no_applicable_spec` receipt says only that no Released specification applies,
+and a variant's gene can be paired with a disease that belongs to another gene.
+The check is independent of the resolver. It changes no resolver status and no
+calculator input, and a `resolved` scene is never downgraded by it.
+
+| Preflight `status` | Action |
+|---|---|
+| `consistent` | Proceed. A Definitive, Strong or Moderate validity record supports the exact gene, exact MONDO disease and requested inheritance, every source was read and no record against the scene is left behind. Cite `exact_scene_records` under the applicable-specification section. It is not a classification and adds no evidence code. |
+| `conflict` | Append the receipt's `message` verbatim to `blocking_issues` and add nothing else. The calculator then pauses with `blocking_issues_present`. Do not drop the entry, do not assess criteria against the gene or disease the message names, and do not re-resolve a substituted gene to get past it: which scene was meant is the requester's decision. |
+| `unverified` | A disclosure, never a block: add nothing to `blocking_issues` and proceed. List every entry of `reasons` under `Gaps and unresolved items`. `source_disagreement` names records for and against the exact scene: report both as their submitters' assertions. `pending_conflicts` are labelled not applied and are never carried. Never relabel `unverified` as a conflict or as a confirmation. |
+| `error` | The request was refused before any source was read: a disease name or composite display string instead of an exact MONDO id, or a field that belongs to another tool. Correct the argument from `data.scene` and call again; never report an `error` as `needs_review`. If it persists, disclose that the scene was not checked. |
+
+Only two adopted rules produce `conflict`: `scene_refuted`, a record for the
+exact gene, exact MONDO disease and requested inheritance carrying an explicit
+Refuted verdict; and `curated_subtype_gene_mismatch`, the exact MONDO disease
+being a curated gene-defined subtype whose cited gene is not the requested gene.
+A `No Known Disease Relationship` record, a Limited or Disputed classification,
+a record for the same disease under another gene, a broader or narrower term, a
+similar name, an unknown inheritance and an unreadable source each leave the
+scene `unverified`. The bundled subtype map is a small cited list of exact
+MONDO terms: it states no inheritance and says nothing about other terms of a
+disease family, so never generalize a `conflict` to the family.
+
 **3. Collect and validate raw facts.** Population frequency (gnomAD per ancestry),
 computational predictions, ClinVar/CIViC entries, functional data, domain
 architecture, segregation/phenotype from the requester and literature. Call
@@ -160,6 +197,16 @@ same: it is never PM2 evidence by itself. For an indel the detectability stays
 and an allele number from another callset or release never fills a missing
 one. Use it to explain a PM2 assessment, never to make one.
 
+Read each callset's `alternate.status` there the same way. `ac_zero` (an
+explicit AC=0 record), `absent_from_callset` and `not_found` are verified
+absences from that callset; each yields `covered_no_alternate` only at a locus
+with a verified positive AN and only for a single-nucleotide allele.
+`unavailable` (a present record with no usable count), `mismatch`,
+`transport_error` and `not_requested` are unknown states: they are neither an
+absence nor a frequency and never become PM2 or an `AC=0`. An absence is bound
+to the exact dataset, release, assembly and callset that reported it and is
+never transferred to another.
+
 **3b. ClinVar submissions are someone else's assertion.** Call
 `ClinVar_get_submitted_records` with a versioned id (`VCV….<version>`) and
 keep `vcv_version` with the result. Read submissions by
@@ -186,6 +233,17 @@ interval to identify that row. Provide the CSpec context from step 2, the
 disease mechanism, and the source for any significant local depletion.
 For a legacy PM1 assessment, also provide an independently sourced
 hotspot or critical-domain fact and the strength it supports.
+
+The OE record is bound to one release and one assembly: the default `2026_v3`
+calibration reads gnomAD v4.1.1 on GRCh38, and the legacy `2024_pm1`
+calibration reads gnomAD v2.1.1 on GRCh37. Pass the release and assembly the
+published record itself states. A record from another release or assembly
+returns `needs_review` with `source_release_mismatch`; it is never switched to
+the other calibration, lifted over or replaced by a row from another release.
+Where a release uses a stable, unversioned transcript ID, the mapping to the
+versioned MANE transcript is verified from a pinned source before the assessor
+is called: never strip a transcript version or substitute a transcript to make
+a row fit.
 
 The default calibration is `2026_v3`, the Wang/Chao 2026 v3 preprint
 research calibration. Use `2024_pm1` only when explicitly requested,
@@ -227,9 +285,13 @@ Call `ACMG_assess_ps4_lrcalc(variant_context=..., target_or_association=..., tar
 The result always retains the cohort ledger, LR/logLR, continuous evidence points, model direction/strength and provenance. `model_only` is a research result, not a criterion record. Only `status="met"` with a non-null `evidence_record` may enter the 28-item review, and only when the exact resolved CSpec version authorizes `ps4_lrcalc_standard_v1`, the caller's target odds ratios, and the resulting strength after any rule cap. Never invent VCEP authorization or turn benign-direction model output into a benign criterion. `needs_review`, gated counts, shared/unknown overlap, phenotype mismatch and missing denominators remain unscored. Keep the PS4 and PP4 fact identities distinct only when the underlying proband sets are actually independent.
 
 **3d. Recalculate after a targeted evidence correction without rebuilding the scenario.**
-First-time classification still requires the complete four-key, 28-record request in step 6. For a later strength change, retraction, or reference correction, call `ACMG_recalculate_classification(original_request=<that valid four-key request>, replacements=[<complete replacement evidence records>])`. The Python helper signature used by integration is `recalculate_classification(arguments, calculate)`; the public tool injects the real P0 calculator itself.
+First-time classification still requires the complete four-key, 28-record request in step 6. For a later strength change, retraction, or reference correction, call `ACMG_recalculate_classification(original_request=<that valid four-key request>, replacements=[<complete replacement evidence records>])`. It is a revision by complete criterion replacement: each entry of `replacements` replaces the whole record of one known criterion. The Python helper signature used by integration is `recalculate_classification(arguments, calculate)`; the public tool injects the real P0 calculator itself.
 
-Each replacement is the complete seven-field record for one known criterion (plus only its sanctioned optional fields), not a partial patch. Duplicate or unknown criteria, point/classification overrides, and attempts to change variant/rule context or blocking issues are rejected. The tool runs P0 validation and calculation on both original and edited 28-record sets, preserves order and the CSpec receipt, and returns `before`, `after`, `point_delta`, bounded `changes`, and `affected_contributions`. Both old/new records and actual contributions are included even when the original request used `response_mode="summary"`. `point_delta` is null unless both receipts are computed with numeric totals; needs-review reasons and original blockers remain authoritative.
+Each replacement is the complete seven-field record for one known criterion (plus only its sanctioned optional fields), not a partial patch. Duplicate or unknown criteria and point/classification overrides are rejected. A replacement cannot carry the variant, the rule context or `blocking_issues`: those belong to the whole assessment and pass unchanged from `original_request`. Send an assessor's record exactly as the assessor returned it. Its `evidence_ids` are the fact identity the calculator checks, so renaming, reordering or re-deriving them makes a different record, not the same evidence.
+
+New evidence or a correction is a revision; sending the same complete record again is an exact retry. The tool runs P0 validation and calculation on both the original and the edited 28-record sets, preserves order and the CSpec receipt, and returns `before`, `after`, `point_delta`, bounded `changes`, and `affected_contributions`. A revision has `changed: true` and a revised `after` receipt. An exact retry has `changed: false` and identical `before` and `after` receipts, with `point_delta` 0 when both are computed; it is a disclosed no-op and proves nothing new. The tool mints no identifier of its own: the two receipts are the calculator's outcomes for the two requests. Keep the original receipt (`before`), the revised receipt (`after`) and the reason for the replacement together in the record; the replacement's `rationale` carries the new evidence and its source. Both old/new records and actual contributions are included even when the original request used `response_mode="summary"`. `point_delta` is null unless both receipts are computed with numeric totals; needs-review reasons and original blockers remain authoritative, so an original `needs_review` stays visible in `before` after a replacement clears it.
+
+A changed scene or a changed blocker set is not a recalculation. Another gene, disease, inheritance, specification or resolution, and any blocker added or removed, go through complete reassessment: step 2 and the scene check again, then one new `ACMG_calculate_classification` call with a complete request.
 
 These PS4 and recalculation results are bounded and need no host-side `_full_result_file` read. Prefer bounded resolver output, literature table pagination/supplementary locators, and calculator summary output elsewhere; if required text or an artifact remains unavailable, disclose that gap instead of assuming a server path is locally readable.
 
@@ -308,6 +370,36 @@ rejected. Use full output only when the complete 28-record audit payload is
 explicitly needed; summary leads with outcome, method, version and review
 reasons without the large evidence/citation payload.
 
+A `status: error` whose message names `variant_context.<field>` means the
+request could not be compared with the receipt: the field holds a disease name,
+an abbreviation or a composite display string such as
+`Hypogonadotropic hypogonadism 15 (MONDO:0013946; OMIM:614880)`. Identifiers
+are compared exactly and none is extracted from surrounding text. The message
+lists the resolver fields to copy, the three scene fields first and then the
+receipt and method fields, with this receipt's own values and the exact forms
+accepted. Copy them and call again: this is not `needs_review` and is never
+reported as a pause. A different exact identifier stays the
+`cspec_scene_binding_mismatch` pause. One receipt binds exactly one scene:
+either copy `data.scene` verbatim, or re-run the resolver for the intended scene.
+
+Names differ between the tools of this workflow, and each tool refuses a name
+that is not its own instead of guessing:
+
+| Name | Where it belongs |
+|---|---|
+| `gene`, `mondo_id`, `inheritance_id`, `criterion`, `snapshot_id` | `ClinGen_resolve_cspec` arguments; `gene`, `mondo_id` and `inheritance_id` are also the `ACMG_check_gene_disease_scene` arguments |
+| `variant_context.gene`, `variant_context.disease`, `variant_context.inheritance_mode` | `ACMG_calculate_classification`; copy `data.scene.gene`, `data.scene.mondo_id` and `data.scene.inheritance_id` into them |
+| `spec_id`, `version`, `sources.official_page` | resolver receipt fields; the calculator takes them as `rule_context.specification.id`, `rule_context.specification.version` and `rule_context.specification.source_url` |
+| `tool_name` | the compact MCP `execute_tool` argument, singular: `execute_tool(tool_name="ACMG_check_gene_disease_scene", arguments={...})` |
+| `tool_names` | the compact MCP `get_tool_info` argument, plural: `get_tool_info(tool_names=["ACMG_calculate_classification"])` |
+
+`tool_name` and `tool_names` name a tool for the host; they are never fields of
+a tool's own `arguments`. A resolver call that carries `disease`, `inheritance`
+or `variant_context` is refused before any lookup, and a calculator request
+with `mondo_id`, `inheritance_id`, `spec_id` or `tool_name` in the wrong place
+is refused with a pointer to the right field. Each refusal names the field to
+use; correct the request instead of retrying with more names.
+
 **7. Present the result.**
 When the calculator is absent or the call returns no receipt, use only the
 **Calculator unavailable report** below. Keep the result paragraph separate
@@ -368,6 +460,15 @@ selected explicitly and report `superseded_by_v3` when selected. Name the
 calculator outcome by the `method` the receipt returns — the resolver's
 `combination_method`; `tavtigian2020` only on the verified generic path.
 
+Report the scene check by its own status. `consistent` is one line under the
+applicable-specification section naming the records that support the scene.
+`conflict` appears among the review reasons as the blocker that paused the
+calculator, with its rule and the cited record or mapping behind it. An
+`unverified` scene is disclosed under `Gaps and unresolved items` with every
+reason, and never appears as a blocker or as a confirmation. When a
+recalculation was run, report the original receipt, the revised receipt and the
+reason for the replacement together, and label an exact retry as unchanged.
+
 Attribute external conclusions separately in every situation: a ClinVar
 expert-panel classification or a VCEP assertion is someone else's answer —
 cite it as such; it is never your PP5/BP6 (both retired). When the call used a
@@ -384,6 +485,7 @@ not performing this workflow's classification.
 |---|---|
 | Validate | `VariantValidator_validate_variant`, `VariantValidator_gene2transcripts`, `Tark_get_mane_transcripts` |
 | CSpec | `ClinGen_resolve_cspec` (current or explicitly historical snapshot), `ClinGen_search_cspec` (inspect candidates only; never a substitute for the resolver receipt), `get_webpage_text_from_url` (same-version official page/attachments) |
+| Gene–disease–inheritance scene | `ACMG_check_gene_disease_scene` after the step-2 resolution and before any generic route; only its `conflict` reaches `blocking_issues` |
 | Frequency | `gnomad_get_variant_populations(include_frequency_evidence=true)`, `gnomad_get_site_allele_number` (per-callset site allele number; interpretability, not frequency), `gnomad_search_variants`, `gnomad_get_variant`, `gnomad_get_gene_constraints`, `MyVariant_query_variants` |
 | Predictions | `MyVariant_query_variants` (REVEL/CADD/AlphaMissense/SpliceAI), `EnsemblVEP_annotate_hgvs` |
 | Clinical DBs | `ClinVar_search_variants`, `ClinVar_get_variant_details`, `ClinVar_get_submitted_records` (per-submitter rows, typed), `civic_get_variants_by_gene`, `ClinGen_get_variant_classifications` (VCEP-classified variants) |
@@ -439,6 +541,8 @@ as applicable.
 [State the outcome first. On a pause, give `needs_review` and `classification: null`, and state that no total score was returned. For a computed result, copy the exact classification and any returned total_score. If the call did not return a result, say so.]
 
 ## Variant identity and applicable specification
+## Gene–disease–inheritance scene check
+[ACMG_check_gene_disease_scene status with its rule and reasons: a conflict as the blocker carried into the calculator, an unverified scene as a disclosure with every reason, consistent in one line. If the check was not run, say so under gaps.]
 ## Review reasons and provisional points returned by the calculator
 ## Met pathogenic and benign criteria
 ## Regional missense constraint (when considered)

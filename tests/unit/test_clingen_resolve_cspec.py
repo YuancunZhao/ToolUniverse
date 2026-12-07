@@ -11,11 +11,10 @@ from pathlib import Path
 
 import pytest
 import requests
+from helpers.cspec_fixtures import FileResponse, serve_page_material
 
 from tooluniverse.clingen_tool import ClinGenTool
 from tooluniverse.cspec_runtime import _official_material, _select_entries
-
-from helpers.cspec_fixtures import FileResponse, serve_page_material
 
 pytestmark = pytest.mark.unit
 
@@ -1292,3 +1291,59 @@ def test_rule_set_with_criteria_but_no_official_combination_panel_says_so(
         in data["reason"]
     )
     assert "no combination method can be derived" in data["reason"]
+
+
+@pytest.mark.parametrize(
+    "arguments, expected",
+    [
+        (
+            {"gene": "MYOC", "disease": "MONDO:0005338", "inheritance": "AD"},
+            [
+                "pass disease as mondo_id (an exact MONDO id)",
+                "pass inheritance as inheritance_id",
+            ],
+        ),
+        (
+            {"gene": "MYOC", "disease_id": "MONDO:0005338", "moi": "AD"},
+            [
+                "pass disease_id as mondo_id (an exact MONDO id)",
+                "pass moi as inheritance_id",
+            ],
+        ),
+        (
+            {"gene": "MYOC", "variant_context": {"disease": "MONDO:0005338"}},
+            ["pass variant_context as gene, mondo_id and inheritance_id"],
+        ),
+    ],
+)
+def test_misnamed_scene_arguments_are_reported_instead_of_dropped(
+    monkeypatch, tmp_path, arguments, expected
+):
+    """A dropped `disease` would resolve a gene-only scene whose receipt cannot
+    bind the calculator; the request is refused before anything is read."""
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    calls = _patch(monkeypatch, [_record()], pages=_official_pages(version="2.1"))
+
+    result = _tool().run(arguments)
+
+    assert result["status"] == "error"
+    assert "ClinGen_resolve_cspec has no argument" in result["error"]
+    for fragment in expected:
+        assert fragment in result["error"]
+    assert (
+        "gene, mondo_id, inheritance_id, criterion and snapshot_id" in result["error"]
+    )
+    assert calls == []
+
+
+def test_the_same_scene_under_the_resolvers_own_names_still_resolves(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    _patch(monkeypatch, [_record()], pages=_official_pages(version="2.1"))
+
+    result = _tool().run(
+        {"gene": "MYOC", "mondo_id": "MONDO:0005338", "inheritance_id": "AD"}
+    )
+
+    assert result["data"]["resolution_status"] == "resolved"
