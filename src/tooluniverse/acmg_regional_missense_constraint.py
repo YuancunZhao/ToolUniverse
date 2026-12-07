@@ -92,6 +92,12 @@ def _positive_int(value: Any) -> bool:
     return type(value) is int and value > 0
 
 
+def _read_from(field: str, source: Any) -> str:
+    """Name where a mismatching value was read, with the citation given for it."""
+    url = source.get("url") if isinstance(source, dict) else None
+    return f"{field}, {url}" if _text(url) else field
+
+
 def _url(value: Any):
     if not _text(value):
         return None
@@ -270,7 +276,15 @@ def assess_regional_missense_constraint(arguments: dict[str, Any]) -> dict[str, 
         return finish(
             "needs_review",
             "source_release_mismatch",
-            "Use the gnomAD release and assembly matched to the selected calibration.",
+            "Source release mismatch: the "
+            f"{calibration_id} calibration was derived from gnomAD "
+            f"{calibration.version} on {calibration.assembly} (expected), but "
+            "the MCR source reports "
+            f"{source.get('version')} on {source.get('assembly')} (received "
+            "from "
+            f"{_read_from('oe_source.version and oe_source.assembly', source)}). "
+            "Use the gnomAD release and assembly matched to the selected "
+            "calibration.",
         )
     if not _official_mcr_url(source.get("url"), calibration) or not _text(
         source.get("region_id")
@@ -280,11 +294,24 @@ def assess_regional_missense_constraint(arguments: dict[str, Any]) -> dict[str, 
             "invalid_oe_source",
             "Cite the official gnomAD region record and include its ID.",
         )
-    if source.get("transcript") not in (transcript, match[1]):
+    published = source.get("transcript")
+    if published not in (transcript, match[1]):
+        # The published tables carry the stable ID alone, which matches the
+        # variant's stable ID. Another version of it does not.
+        other = _TRANSCRIPT.fullmatch(published) if isinstance(published, str) else None
+        version_note = (
+            " That is another version of the same stable ID."
+            if other and other[1] == match[1]
+            else ""
+        )
         return finish(
             "needs_review",
             "transcript_mismatch",
-            "Confirm that the variant and region use the same published transcript.",
+            "Transcript mismatch: the variant is on "
+            f"{transcript} (expected), but the MCR source names {published} "
+            f"(received from {_read_from('oe_source.transcript', source)})."
+            f"{version_note} Confirm that the variant and region use the same "
+            "published transcript.",
         )
     region_count = source.get("region_count")
     if not _positive_int(region_count):
@@ -293,6 +320,9 @@ def assess_regional_missense_constraint(arguments: dict[str, Any]) -> dict[str, 
         )
 
     variant = arguments.get("variant_position")
+    declared_assembly = (
+        variant.get("reference_genome") if isinstance(variant, dict) else None
+    )
     chrom, start, end = (source.get(key) for key in ("chrom", "start", "end"))
     if (
         not isinstance(chrom, str)
@@ -316,6 +346,33 @@ def assess_regional_missense_constraint(arguments: dict[str, Any]) -> dict[str, 
             "error",
             "invalid_variant_position",
             "Supply a valid chromosome and one-based variant position.",
+        )
+    if declared_assembly is not None and declared_assembly not in (
+        "GRCh37",
+        "GRCh38",
+    ):
+        return finish(
+            "error",
+            "invalid_variant_position",
+            "Supply a valid chromosome and one-based variant position; "
+            "variant_position.reference_genome must be GRCh37 or GRCh38, "
+            f"received {declared_assembly!r}.",
+        )
+    # A position in another assembly is not comparable to the region. The
+    # check comes before containment, which could only misreport the case as
+    # a position outside the region. Callers that omit the assembly are
+    # unaffected.
+    if declared_assembly is not None and declared_assembly != source["assembly"]:
+        return finish(
+            "needs_review",
+            "variant_assembly_mismatch",
+            "Variant assembly mismatch: the MCR source is built on "
+            f"{source['assembly']} (expected from "
+            f"{_read_from('oe_source.assembly', source)}), but "
+            "variant_position.reference_genome is "
+            f"{declared_assembly} (received from "
+            "variant_position.reference_genome). The variant position and the "
+            "region must be in the same assembly; nothing is lifted over.",
         )
     if variant["chrom"] != chrom or not start <= variant["position"] <= end:
         return finish(

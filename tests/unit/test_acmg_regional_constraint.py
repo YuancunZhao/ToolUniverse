@@ -457,6 +457,128 @@ def test_observation_identity_is_stable_across_positions_and_source_links():
     assert first["fact_id"] == second["fact_id"]
 
 
+@pytest.mark.parametrize(
+    "calibration, changes, expected, received",
+    [
+        (V3, {"version": "2.1.1"}, "4.1.1 on GRCh38", "2.1.1 on GRCh38"),
+        (V3, {"assembly": "GRCh37"}, "4.1.1 on GRCh38", "4.1.1 on GRCh37"),
+        (LEGACY, {"version": "4.1.1"}, "2.1.1 on GRCh37", "4.1.1 on GRCh37"),
+        (LEGACY, {"assembly": "GRCh38"}, "2.1.1 on GRCh37", "2.1.1 on GRCh38"),
+    ],
+)
+def test_source_release_mismatch_names_both_sides_and_where_they_came_from(
+    calibration, changes, expected, received
+):
+    """A reviewer is told which release the calibration needs and which arrived."""
+    arguments = _arguments(calibration=calibration)
+    arguments["oe_source"].update(changes)
+    result = assess_regional_missense_constraint(arguments)
+    assert (result["status"], result["reason"]) == (
+        "needs_review",
+        "source_release_mismatch",
+    )
+    rationale = result["rationale"]
+    assert expected in rationale and received in rationale
+    assert calibration in rationale
+    assert "oe_source.version and oe_source.assembly" in rationale
+    assert arguments["oe_source"]["url"] in rationale
+
+
+@pytest.mark.parametrize(
+    "source_transcript, note",
+    [
+        ("ENST00000123456.3", "another version of the same stable ID"),
+        ("ENST00000999999.1", None),
+    ],
+)
+def test_transcript_mismatch_names_both_transcripts_and_where_they_came_from(
+    source_transcript, note
+):
+    """A reviewer is told which transcript the variant and the region use."""
+    arguments = _arguments()
+    arguments["oe_source"]["transcript"] = source_transcript
+    result = assess_regional_missense_constraint(arguments)
+    assert (result["status"], result["reason"]) == (
+        "needs_review",
+        "transcript_mismatch",
+    )
+    rationale = result["rationale"]
+    assert "ENST00000123456.2" in rationale and source_transcript in rationale
+    assert "oe_source.transcript" in rationale
+    assert arguments["oe_source"]["url"] in rationale
+    assert (note in rationale) if note else ("another version" not in rationale)
+    assert result["evidence_record"] is None
+
+
+def test_unversioned_source_transcript_still_matches_its_stable_id():
+    """The published tables carry the stable ID alone; that is not a mismatch."""
+    arguments = _arguments()
+    arguments["oe_source"]["transcript"] = "ENST00000123456"
+    result = assess_regional_missense_constraint(arguments)
+    assert (result["status"], result["reason"]) == ("met", "calibrated_threshold_met")
+
+
+@pytest.mark.parametrize(
+    "calibration, variant_assembly, expected",
+    [(V3, "GRCh37", "GRCh38"), (LEGACY, "GRCh38", "GRCh37")],
+)
+def test_variant_position_assembly_must_match_the_source_assembly(
+    calibration, variant_assembly, expected
+):
+    """A position in another assembly is not comparable; nothing is lifted over."""
+    arguments = _arguments(calibration=calibration)
+    arguments["variant_position"]["reference_genome"] = variant_assembly
+    result = assess_regional_missense_constraint(arguments)
+    assert (result["status"], result["reason"]) == (
+        "needs_review",
+        "variant_assembly_mismatch",
+    )
+    rationale = result["rationale"]
+    assert expected in rationale and variant_assembly in rationale
+    assert "oe_source.assembly" in rationale
+    assert "variant_position.reference_genome" in rationale
+    assert arguments["oe_source"]["url"] in rationale
+    assert result["strength"] is None and result["evidence_record"] is None
+
+
+def test_variant_assembly_mismatch_is_reported_before_region_containment():
+    """The assembly disagreement explains the case; an interval check could not."""
+    arguments = _arguments()
+    arguments["variant_position"].update(reference_genome="GRCh37", position=999)
+    result = assess_regional_missense_constraint(arguments)
+    assert result["reason"] == "variant_assembly_mismatch"
+
+
+@pytest.mark.parametrize("calibration", [V3, LEGACY])
+@pytest.mark.parametrize("declared", [None, "same"])
+def test_variant_position_assembly_is_optional_and_a_matching_one_changes_nothing(
+    calibration, declared
+):
+    """Callers that omit the assembly, or declare the right one, are unaffected."""
+    arguments = _arguments(calibration=calibration)
+    legacy = assess_regional_missense_constraint(arguments)
+    if declared == "same":
+        arguments["variant_position"]["reference_genome"] = arguments["oe_source"][
+            "assembly"
+        ]
+    updated = assess_regional_missense_constraint(arguments)
+    assert updated == legacy
+    assert (updated["status"], updated["reason"]) == ("met", "calibrated_threshold_met")
+
+
+@pytest.mark.parametrize("declared", ["hg19", "GRCH38", "", 38])
+def test_unrecognised_variant_position_assembly_is_a_structured_error(declared):
+    """An assembly label that names nothing is refused, not read as a match."""
+    arguments = _arguments()
+    arguments["variant_position"]["reference_genome"] = declared
+    result = assess_regional_missense_constraint(arguments)
+    assert (result["status"], result["reason"]) == ("error", "invalid_variant_position")
+    assert "GRCh37 or GRCh38" in result["rationale"]
+    assert repr(declared) in result["rationale"]
+    assert result["error"] == result["rationale"]
+    assert result["evidence_record"] is None
+
+
 def test_sdk_discovers_default_regional_assessor():
     """Run the generated Python wrapper with the public default calibration."""
     from tooluniverse.tools import ACMG_assess_regional_missense_constraint

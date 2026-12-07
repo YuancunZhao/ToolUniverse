@@ -1,0 +1,604 @@
+[
+  {
+    "type": "GnomADRegionalMissenseConstraintTool",
+    "name": "gnomad_get_regional_missense_constraint",
+    "description": "Look up the published gnomAD regional missense constraint (MCR) record that covers one transcript position, for use with ACMG_assess_regional_missense_constraint. release 4.1.1 is read from the official GRCh38 tables in the gnomAD public bucket (the non-outlier table; the all-regions table only to recognise a transcript that has outlier regions). release 2.1.1 is read from the GRCh37 GraphQL field Gene.gnomad_v2_regional_missense_constraint, which the provider attaches to the gene's Ensembl canonical transcript. Nothing is lifted over between assemblies, so release and reference_genome must agree (4.1.1 with GRCh38, 2.1.1 with GRCh37) and the error release_assembly_mismatch names the expected assembly. transcript must carry the Ensembl version (e.g. ENST00000232975.8); the version is verified against the provider's gene model and is never assigned here, and the source's own unversioned transcript ID is returned unchanged. chrom may be written with or without the chr prefix. On status success, data.query_status is one of: matched (exactly one region holds the base); no_region (the transcript is absent, no published region covers the base, or the provider holds no searched record); ambiguous (more than one region holds the base; none is selected); outlier_only (the transcript has outlier regions, is absent from the non-outlier table, and is reported without a payload); mapping_unverified (a row was found but the provider's gene model did not confirm the gene symbol, the transcript, its version, the chromosome, that the base is in a coding exon, or that the record belongs to this transcript). data.mapping.checks lists each comparison with its expected and received values and source. data.eligible is true only when oe and oe_source are present: the published regional observed/expected ratio and the source block the assessor requires, supplied only for a matched region whose table is the one inspected for the research calibration. Region intervals span introns, so a base inside a region but outside a coding exon is mapping_unverified. The observed and expected counts, the chi-square statistic and its p-value are returned exactly as published and are never turned into a claim that a region is significantly depleted. Failures are status error, never an empty success: source_unavailable (with retryable), release_assembly_mismatch, source_integrity_failed (a table that fails its checksum or layout) and invalid_input. The outcome table, the hand-off to the assessor and the cache are described in docs/gnomad_regional_missense_constraint.md. No API key required.",
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "release": {
+          "type": "string",
+          "enum": [
+            "4.1.1",
+            "2.1.1"
+          ],
+          "description": "gnomAD release that published the regional records. 4.1.1 is built on GRCh38 and 2.1.1 on GRCh37."
+        },
+        "reference_genome": {
+          "type": "string",
+          "enum": [
+            "GRCh37",
+            "GRCh38"
+          ],
+          "description": "Assembly of `chrom` and `position`. It must be the assembly the release is built on; coordinates are not lifted over."
+        },
+        "gene": {
+          "type": "string",
+          "minLength": 1,
+          "description": "HGNC gene symbol as the provider spells it (e.g. 'TNNC1'). It is checked against the provider's gene model, not used to pick a row."
+        },
+        "transcript": {
+          "type": "string",
+          "pattern": "^ENST[0-9]+\\.[1-9][0-9]*$",
+          "description": "Versioned Ensembl transcript, e.g. 'ENST00000232975.8'. The version is verified against the provider; an unversioned ID is refused."
+        },
+        "chrom": {
+          "type": "string",
+          "pattern": "^(chr)?([1-9]|1[0-9]|2[0-2]|X|Y)$",
+          "description": "Nuclear chromosome of the variant, e.g. 'chr3' or '3'. The regional records publish no other chromosome."
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "One-based genomic base of the variant in the named assembly."
+        }
+      },
+      "required": [
+        "release",
+        "reference_genome",
+        "gene",
+        "transcript",
+        "chrom",
+        "position"
+      ]
+    },
+    "return_schema": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "not": {
+            "type": "object",
+            "required": [
+              "error"
+            ]
+          },
+          "required": [
+            "query_status",
+            "reason",
+            "eligible",
+            "query",
+            "provenance",
+            "mapping",
+            "rows",
+            "region",
+            "oe",
+            "oe_raw",
+            "oe_source",
+            "warnings",
+            "notes"
+          ],
+          "properties": {
+            "query_status": {
+              "type": "string",
+              "enum": [
+                "matched",
+                "no_region",
+                "ambiguous",
+                "outlier_only",
+                "mapping_unverified"
+              ],
+              "description": "Outcome of the lookup. Only `matched` with `eligible` true may be assessed."
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Machine-readable detail of the outcome, e.g. region_matched, position_outside_regions, transcript_absent, transcript_has_outlier_regions, overlapping_regions, mapping_checks_failed, gene_not_found, no_rmc_evidence, oe_not_supplied."
+            },
+            "eligible": {
+              "type": "boolean",
+              "description": "True only when `oe` and `oe_source` are present."
+            },
+            "query": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "release",
+                "reference_genome",
+                "gene",
+                "transcript",
+                "chrom",
+                "chrom_as_requested",
+                "position"
+              ],
+              "properties": {
+                "release": {
+                  "type": "string"
+                },
+                "reference_genome": {
+                  "type": "string"
+                },
+                "gene": {
+                  "type": "string"
+                },
+                "transcript": {
+                  "type": "string"
+                },
+                "chrom": {
+                  "type": "string",
+                  "description": "The chromosome as a chr-prefixed label."
+                },
+                "chrom_as_requested": {
+                  "type": "string",
+                  "description": "The chromosome exactly as supplied."
+                },
+                "position": {
+                  "type": "integer"
+                }
+              }
+            },
+            "provenance": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "release",
+                "assembly",
+                "source",
+                "coordinate_convention",
+                "retrieved_at",
+                "cache"
+              ],
+              "properties": {
+                "release": {
+                  "type": "string"
+                },
+                "assembly": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kind",
+                    "url",
+                    "api_url",
+                    "table",
+                    "field_path",
+                    "schema_url",
+                    "generation",
+                    "md5",
+                    "sha256",
+                    "size",
+                    "integrity",
+                    "matches_inspected_snapshot"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "object_table",
+                        "graphql"
+                      ]
+                    },
+                    "url": {
+                      "type": "string",
+                      "description": "Original source URL: the table object, or the gnomAD gene page on the v2 dataset."
+                    },
+                    "api_url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "GraphQL endpoint consulted for the gene model."
+                    },
+                    "table": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "enum": [
+                        "non_outlier",
+                        "all",
+                        null
+                      ]
+                    },
+                    "field_path": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "schema_url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The provider's published GraphQL type for the field read."
+                    },
+                    "generation": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Cloud Storage generation of the table object."
+                    },
+                    "md5": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "sha256": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "size": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "integrity": {
+                      "type": "string",
+                      "enum": [
+                        "verified",
+                        "unverified",
+                        "not_applicable"
+                      ]
+                    },
+                    "matches_inspected_snapshot": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ],
+                      "description": "For a table: whether it is the object inspected on 2026-12-07 for the research calibration. A changed table is delivered with eligible false."
+                    }
+                  }
+                },
+                "coordinate_convention": {
+                  "type": "string"
+                },
+                "retrieved_at": {
+                  "type": "string"
+                },
+                "cache": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "table",
+                    "gene"
+                  ],
+                  "properties": {
+                    "table": {
+                      "type": "string",
+                      "enum": [
+                        "hit",
+                        "miss",
+                        "not_used"
+                      ]
+                    },
+                    "gene": {
+                      "type": "string",
+                      "enum": [
+                        "hit",
+                        "miss",
+                        "not_used"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "mapping": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "status",
+                "method",
+                "provider",
+                "checks"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "verified",
+                    "unverified",
+                    "not_evaluated"
+                  ]
+                },
+                "method": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "provider": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "The provider gene document the checks were made against."
+                },
+                "checks": {
+                  "type": "array",
+                  "description": "Each comparison the mapping rests on, empty when it was not evaluated.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "name",
+                      "expected",
+                      "received",
+                      "source",
+                      "passed"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "expected": {
+                        "description": "What the mapping requires, as the caller supplied it."
+                      },
+                      "received": {
+                        "description": "What the provider or the published row states."
+                      },
+                      "source": {
+                        "type": "string",
+                        "description": "Where the received value was read."
+                      },
+                      "passed": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "rows": {
+              "type": "array",
+              "description": "The published region rows that hold the base, exactly as the source published them: for 4.1.1 every value as the table prints it, for 2.1.1 the provider's region objects. Every value is a string (the table), a number or null (the provider's region fields are nullable); neither source publishes a boolean, list or object inside a row.",
+              "items": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "integer",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "region": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "The one region that holds the base, or null when none or several do.",
+              "additionalProperties": false,
+              "required": [
+                "chrom",
+                "start",
+                "end",
+                "chrom_as_published"
+              ],
+              "properties": {
+                "chrom": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "start": {
+                  "type": "integer"
+                },
+                "end": {
+                  "type": "integer"
+                },
+                "chrom_as_published": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "oe": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "The published regional observed/expected ratio, passed through unrounded. Null unless eligible."
+            },
+            "oe_raw": {
+              "type": [
+                "string",
+                "number",
+                "null"
+              ],
+              "description": "The ratio exactly as the source published it."
+            },
+            "oe_source": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "The source block ACMG_assess_regional_missense_constraint expects. Null unless eligible.",
+              "additionalProperties": false,
+              "required": [
+                "dataset",
+                "version",
+                "metric",
+                "region_id",
+                "url",
+                "transcript",
+                "assembly",
+                "chrom",
+                "start",
+                "end",
+                "region_count"
+              ],
+              "properties": {
+                "dataset": {
+                  "type": "string",
+                  "enum": [
+                    "gnomad_mcr"
+                  ]
+                },
+                "version": {
+                  "type": "string",
+                  "enum": [
+                    "4.1.1",
+                    "2.1.1"
+                  ]
+                },
+                "metric": {
+                  "type": "string",
+                  "enum": [
+                    "regional_missense_oe"
+                  ]
+                },
+                "region_id": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "transcript": {
+                  "type": "string",
+                  "description": "The transcript ID as the source publishes it, which is unversioned."
+                },
+                "assembly": {
+                  "type": "string",
+                  "enum": [
+                    "GRCh37",
+                    "GRCh38"
+                  ]
+                },
+                "chrom": {
+                  "type": "string"
+                },
+                "start": {
+                  "type": "integer"
+                },
+                "end": {
+                  "type": "integer"
+                },
+                "region_count": {
+                  "type": "integer"
+                }
+              }
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "notes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "error": {
+              "type": "string",
+              "description": "What failed. A failure is never an empty result."
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "source_unavailable",
+                "release_assembly_mismatch",
+                "invalid_input",
+                "source_integrity_failed"
+              ]
+            },
+            "component": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Which source failed: mcr_table, outlier_table, gene_mapping or rmc_source."
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status_code": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "error_code": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected": {
+              "description": "What was required, for a mismatch or a damaged source."
+            },
+            "received": {
+              "description": "What was supplied or served."
+            },
+            "rows": {
+              "type": "array",
+              "description": "Published rows already read before the failure, when any were."
+            },
+            "query": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ]
+        }
+      ]
+    },
+    "test_examples": [
+      {
+        "release": "4.1.1",
+        "reference_genome": "GRCh38",
+        "gene": "TNNC1",
+        "transcript": "ENST00000232975.8",
+        "chrom": "chr3",
+        "position": 52452498
+      },
+      {
+        "release": "2.1.1",
+        "reference_genome": "GRCh37",
+        "gene": "TNNC1",
+        "transcript": "ENST00000232975.3",
+        "chrom": "chr3",
+        "position": 52488019
+      }
+    ],
+    "tags": [
+      "gnomad",
+      "regional missense constraint",
+      "MCR",
+      "missense",
+      "observed over expected",
+      "ACMG",
+      "variant interpretation",
+      "GRCh38",
+      "GRCh37"
+    ]
+  }
+]
