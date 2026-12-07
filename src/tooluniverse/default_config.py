@@ -182,6 +182,10 @@ default_tool_files = {
     "gnomad_constraint": os.path.join(
         current_dir, "data", "gnomad_constraint_tools.json"
     ),
+    # gnomAD regional missense constraint (MCR) records for the ACMG regional assessor
+    "gnomad_regional_missense_constraint": os.path.join(
+        current_dir, "data", "gnomad_regional_missense_constraint_tools.json"
+    ),
     # HuggingFace Inference API (hosted ML models: classify / embed / fill-mask)
     "huggingface_inference": os.path.join(
         current_dir, "data", "huggingface_inference_tools.json"

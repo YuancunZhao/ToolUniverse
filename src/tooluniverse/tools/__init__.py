@@ -1,7 +1,7 @@
 """
 ToolUniverse Tools
 
-Type-safe Python interface to 2912 scientific tools.
+Type-safe Python interface to 2914 scientific tools.
 Each tool is in its own module for minimal import overhead.
 
 Usage:
@@ -31,6 +31,7 @@ from .ACMG_assess_regional_missense_constraint import (
     ACMG_assess_regional_missense_constraint,
 )
 from .ACMG_calculate_classification import ACMG_calculate_classification
+from .ACMG_check_gene_disease_scene import ACMG_check_gene_disease_scene
 from .ACMG_recalculate_classification import ACMG_recalculate_classification
 from .ADA_get_standards_section import ADA_get_standards_section
 from .ADA_list_standards_sections import ADA_list_standards_sections
@@ -3295,6 +3296,9 @@ from .gnomad_get_constraint import gnomad_get_constraint
 from .gnomad_get_gene import gnomad_get_gene
 from .gnomad_get_gene_constraints import gnomad_get_gene_constraints
 from .gnomad_get_region import gnomad_get_region
+from .gnomad_get_regional_missense_constraint import (
+    gnomad_get_regional_missense_constraint,
+)
 from .gnomad_get_site_allele_number import gnomad_get_site_allele_number
 from .gnomad_get_sv_by_gene import gnomad_get_sv_by_gene
 from .gnomad_get_sv_by_region import gnomad_get_sv_by_region
@@ -3489,6 +3493,7 @@ __all__ = [
     "ACMG_assess_ps4_lrcalc",
     "ACMG_assess_regional_missense_constraint",
     "ACMG_calculate_classification",
+    "ACMG_check_gene_disease_scene",
     "ACMG_recalculate_classification",
     "ADA_get_standards_section",
     "ADA_list_standards_sections",
@@ -6221,6 +6226,7 @@ __all__ = [
     "gnomad_get_gene",
     "gnomad_get_gene_constraints",
     "gnomad_get_region",
+    "gnomad_get_regional_missense_constraint",
     "gnomad_get_site_allele_number",
     "gnomad_get_sv_by_gene",
     "gnomad_get_sv_by_region",

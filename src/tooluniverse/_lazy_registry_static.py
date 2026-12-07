@@ -356,6 +356,7 @@ STATIC_LAZY_REGISTRY = {
     "GlyGenTool": "glygen_tool",
     "GmrepoTool": "gmrepo_tool",
     "GnomADConstraintTool": "gnomad_constraint_tool",
+    "GnomADRegionalMissenseConstraintTool": "gnomad_regional_missense_constraint",
     "GoaTTool": "goat_tool",
     "GraphQLTool": "graphql_tool",
     "GrepTools": "tool_discovery_tools",

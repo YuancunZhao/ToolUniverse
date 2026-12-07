@@ -22,7 +22,7 @@ def gnomad_get_variant(
     Parameters
     ----------
     variant_id : str
-        Variant ID (e.g., '19-44908822-C-T').
+        Variant ID (e.g., '19-44908822-C-T'), written in the assembly of `dataset`; i...
     dataset : str
         gnomAD dataset ID. Allowed values: gnomad_r4, gnomad_r4_non_ukb, gnomad_r3, g...
     stream_callback : Callable, optional
