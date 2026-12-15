@@ -556,8 +556,9 @@ def main():
         from tooluniverse import ToolUniverse
         from tooluniverse.logging_config import setup_logging
 
-        tu = ToolUniverse()
+        # The constructor can load a local workspace profile before load_tools().
         setup_logging("WARNING")
+        tu = ToolUniverse()
         tu.load_tools()
         check(REQUIRED <= set(tu.all_tool_dict), str(REQUIRED - set(tu.all_tool_dict)))
         if args.entrypoints:
