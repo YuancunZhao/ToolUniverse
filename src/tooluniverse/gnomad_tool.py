@@ -8,17 +8,28 @@ using GraphQL.
 
 import hashlib
 import json
-import random
 import re
 import time
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from typing import Any, Dict, Optional, Tuple
 
 import requests
 
 from .base_tool import BaseTool
 from .frequency_evidence import store_frequency_observation
+from .lookup_reliability import (
+    DEFAULT_BACKOFF_SCHEDULE,
+    DEFAULT_RETRY_BUDGET_SECONDS,
+    DEFAULT_SELF_TEST_TTL_SECONDS,
+    LOOKUP_STATUS_FOUND,
+    LOOKUP_STATUS_INVALID_QUERY,
+    LOOKUP_STATUS_NOT_FOUND,
+    LOOKUP_STATUS_RATE_LIMITED,
+    LOOKUP_STATUS_SERVICE_ERROR,
+    PositiveControlCache,
+    execute_with_retry,
+    parse_retry_after,
+)
 from .tool_registry import register_tool
 
 
@@ -261,12 +272,21 @@ def payload_reference_genome(payload: Any) -> Optional[str]:
 # moment later). Before this block existed every gnomAD tool made one attempt
 # and reported "gnomAD API returned HTTP 429". That is a safe unknown, but it
 # is also an unhelpful one: the caller cannot tell a transient rate limit from
-# a rejected query, and nothing retried. The retry is bounded (three attempts)
+# a rejected query, and nothing retried. The retry is bounded (five attempts for populations)
 # and every outcome names what happened, so a rate limit can never be mistaken
 # for "no variant" or "no data".
+# Legacy retry constants kept at their previous values because
+# `gnomad_regional_missense_constraint.py` imports them directly.
 GNOMAD_MAX_ATTEMPTS = 3
 GNOMAD_BACKOFF_SECONDS = 0.5
 GNOMAD_MAX_RETRY_AFTER_SECONDS = 30.0
+
+# New bounded 429 / transient retry policy for gnomAD GraphQL lookups:
+# 2/4/8/16 s exponential backoff + jitter (5 attempts, >= 30 s wait without
+# Retry-After) within a 90 s total retry budget.
+GNOMAD_BACKOFF_SCHEDULE: Tuple[float, ...] = DEFAULT_BACKOFF_SCHEDULE
+GNOMAD_GRAPHQL_MAX_ATTEMPTS = len(GNOMAD_BACKOFF_SCHEDULE) + 1
+GNOMAD_RETRY_BUDGET_SECONDS = DEFAULT_RETRY_BUDGET_SECONDS
 GNOMAD_RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 _TRANSIENT_EXCEPTIONS = (
     requests.exceptions.ConnectionError,
@@ -274,70 +294,29 @@ _TRANSIENT_EXCEPTIONS = (
 )
 _NOT_FOUND_MESSAGE = "Variant not found"
 
+# Verified positive-control variants per reference assembly for first-use
+# self-testing. A negative (`not_found`) is never reported unless the positive
+# control for the active (endpoint, dataset, assembly) has passed within TTL.
+GNOMAD_POSITIVE_CONTROLS: Dict[str, Dict[str, str]] = {
+    "GRCh38": {
+        "variant_id": "1-169549811-C-T",
+        "rsid": "rs6025",
+    },
+    "GRCh37": {
+        "variant_id": "1-169519049-T-C",
+        "rsid": "rs6025",
+    },
+}
+
+GNOMAD_SELF_TEST_CACHE = PositiveControlCache(ttl_seconds=DEFAULT_SELF_TEST_TTL_SECONDS)
+
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def parse_retry_after(
-    value: Any, now: Optional[datetime] = None
-) -> Tuple[Optional[float], Optional[str]]:
-    """Seconds to wait per a ``Retry-After`` header, and which syntax it used.
-
-    RFC 9110 allows either delay-seconds or an HTTP-date. Returns
-    ``(seconds, "seconds" | "http_date")``, with seconds clamped at zero (a
-    date in the past asks for no wait), or ``(None, None)`` when the header is
-    absent or cannot be read.
-    """
-    if value is None:
-        return None, None
-    text = str(value).strip()
-    if not text:
-        return None, None
-    try:
-        return max(0.0, float(text)), "seconds"
-    except ValueError:
-        pass
-    try:
-        when = parsedate_to_datetime(text)
-    except (TypeError, ValueError, IndexError):
-        return None, None
-    if when is None:
-        return None, None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    current = now or _utcnow()
-    return max(0.0, (when - current).total_seconds()), "http_date"
-
-
-def _retry_decision(response: Any, attempt: int) -> Dict[str, Any]:
-    """How long to wait before the next attempt, and on what basis.
-
-    A readable ``Retry-After`` is honoured but capped: the sleep happens outside
-    the per-request timeout, so a server asking for an hour must not hold the
-    caller for an hour. ``retry_after_capped`` records that the wait was cut.
-    Without a usable header the wait is the exponential backoff, as before.
-    """
-    try:
-        header = (getattr(response, "headers", None) or {}).get("Retry-After")
-    except Exception:  # noqa: BLE001 - never raise from an error path
-        header = None
-    seconds, kind = parse_retry_after(header)
-    decision: Dict[str, Any] = {
-        "retry_after_seconds": seconds,
-        "retry_after_format": kind,
-        "retry_after_capped": False,
-    }
-    if kind is None:
-        wait = GNOMAD_BACKOFF_SECONDS * (2**attempt)
-    else:
-        decision["retry_after_capped"] = seconds > GNOMAD_MAX_RETRY_AFTER_SECONDS
-        wait = min(seconds, GNOMAD_MAX_RETRY_AFTER_SECONDS)
-    # A little jitter so retried clients do not return in lockstep.
-    decision["waited_seconds"] = wait + random.uniform(
-        0.0, GNOMAD_BACKOFF_SECONDS * 0.25
-    )
-    return decision
+def _monotonic() -> float:
+    return time.monotonic()
 
 
 class gnomADGraphQLTool(BaseTool):
@@ -364,55 +343,31 @@ class gnomADGraphQLTool(BaseTool):
         )
         self.timeout = 30
         self.max_attempts = GNOMAD_MAX_ATTEMPTS
+        self.retry_budget_seconds = GNOMAD_RETRY_BUDGET_SECONDS
 
     def _post(self, payload, use_retry=False):
         return self.session.post(self.endpoint_url, json=payload, timeout=self.timeout)
 
     def _send(self, payload, use_retry=False):
-        """POST once, retrying rate limits and transient failures a bounded number of times.
+        """POST once, retrying rate limits and transient failures within a budget.
 
-        Returns ``(response, retry)`` on any HTTP status. When the attempts run
-        out on a connection error or timeout the exception is returned in place
-        of the response, so the caller reports a transport failure rather than
-        an empty answer. ``use_retry`` is accepted for backwards compatibility:
-        the bounded policy now applies to every call, opt-in or not.
+        Returns ``(response, retry)`` on any HTTP status. When the attempts or
+        budget run out on a connection error or timeout the exception is
+        returned in place of the response, so the caller reports a transport
+        failure rather than an empty answer. ``use_retry`` is accepted for
+        backwards compatibility: the bounded policy now applies to every call.
         """
-        attempts = max(1, int(self.max_attempts))
-        retry: Dict[str, Any] = {
-            "attempts": 0,
-            "max_attempts": attempts,
-            "exhausted": False,
-            "status_codes": [],
-            "retry_after_seconds": None,
-            "retry_after_format": None,
-            "retry_after_capped": False,
-            "waited_seconds": None,
-        }
-        for attempt in range(attempts):
-            retry["attempts"] = attempt + 1
-            try:
-                response = self._post(payload, use_retry=use_retry)
-            except requests.exceptions.RequestException as exc:
-                # Only a dropped connection or a timeout is worth another
-                # attempt; a malformed URL fails the same way every time.
-                transient = isinstance(exc, _TRANSIENT_EXCEPTIONS)
-                retry["status_codes"].append(None)
-                if transient and attempt < attempts - 1:
-                    retry.update(_retry_decision(None, attempt))
-                    time.sleep(retry["waited_seconds"])
-                    continue
-                retry["exhausted"] = transient
-                return exc, retry
-            code = getattr(response, "status_code", None)
-            retry["status_codes"].append(code)
-            if code not in GNOMAD_RETRY_STATUSES:
-                return response, retry
-            if attempt == attempts - 1:
-                retry["exhausted"] = True
-                return response, retry
-            retry.update(_retry_decision(response, attempt))
-            time.sleep(retry["waited_seconds"])
-        return None, retry  # pragma: no cover - unreachable
+        return execute_with_retry(
+            lambda: self._post(payload, use_retry=use_retry),
+            retry_statuses=GNOMAD_RETRY_STATUSES,
+            transient_exceptions=_TRANSIENT_EXCEPTIONS,
+            backoff_schedule=GNOMAD_BACKOFF_SCHEDULE,
+            max_attempts=self.max_attempts,
+            budget_seconds=self.retry_budget_seconds,
+            sleep_fn=lambda seconds: time.sleep(seconds),
+            monotonic_fn=lambda: _monotonic(),
+            utcnow_fn=lambda: _utcnow(),
+        )
 
     @staticmethod
     def _error(
@@ -477,19 +432,31 @@ class gnomADGraphQLTool(BaseTool):
             )
 
         # GraphQL errors are returned with HTTP 200; surface them to users.
+        # Only an unambiguous single "Variant not found" with no variant data
+        # qualifies as `not_found`; mixed GraphQL errors + partial data or
+        # multiple errors are always `graphql_error`.
         errors = result.get("errors") if isinstance(result, dict) else None
         if errors:
             first = errors[0] if isinstance(errors, list) and errors else None
             msg = first.get("message") if isinstance(first, dict) else None
             msg = msg or "gnomAD GraphQL query returned errors"
+            raw_data = result.get("data") if isinstance(result, dict) else None
+            has_non_null_data = isinstance(raw_data, dict) and any(
+                v is not None for v in raw_data.values()
+            )
+            is_explicit_not_found = (
+                status_code == 200
+                and isinstance(errors, list)
+                and len(errors) == 1
+                and msg == _NOT_FOUND_MESSAGE
+                and not has_non_null_data
+            )
             return self._error(
                 msg,
                 url=url,
                 status_code=status_code,
                 detail=errors[:3],
-                error_code="not_found"
-                if msg == _NOT_FOUND_MESSAGE
-                else "graphql_error",
+                error_code="not_found" if is_explicit_not_found else "graphql_error",
                 retry=retry if retried else None,
             )
 
@@ -521,7 +488,7 @@ class gnomADGraphQLTool(BaseTool):
         """Execute GraphQL query with given arguments."""
         payload = {"query": query_schema or self.query_schema, "variables": arguments}
         response, retry = self._send(payload, use_retry=use_retry)
-        retried = retry["attempts"] > 1
+        retried = retry["attempts"] > 1 or bool(retry.get("budget_exceeded"))
 
         if isinstance(response, BaseException):
             transient = isinstance(response, _TRANSIENT_EXCEPTIONS)
@@ -1035,7 +1002,7 @@ class gnomADGraphQLQueryTool(gnomADGraphQLTool):
 
 
 @register_tool("gnomADGetVariantPopulations")
-class gnomADGetVariantPopulations(gnomADGraphQLTool):
+class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
     """
     Get per-ancestry (population-stratified) allele frequencies for a variant.
 
@@ -1044,8 +1011,16 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
     genome vs exome callset.
     """
 
+    _SELF_TEST_QUERY = (
+        "query($variantId: String!, $dataset: DatasetId!) { "
+        "variant(variantId: $variantId, dataset: $dataset) { "
+        "variant_id reference_genome chrom pos ref alt rsid } }"
+    )
+
     def __init__(self, tool_config):
         super().__init__(tool_config)
+        self.max_attempts = GNOMAD_GRAPHQL_MAX_ATTEMPTS
+        self.default_variables.setdefault("dataset", "gnomad_r4")
         if not self.query_schema:
             self.query_schema = (
                 "query($variantId: String!, $dataset: DatasetId!) { "
@@ -1054,6 +1029,123 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
                 "genome { ac an populations { id ac an } } "
                 "exome { ac an populations { id ac an } } } }"
             )
+
+    @staticmethod
+    def _classify_lookup_status(
+        result: Dict[str, Any],
+        *,
+        self_test_passed: bool = True,
+    ) -> str:
+        """Map a gnomAD populations envelope to the standardized `lookup_status`."""
+        if result.get("status") == "success":
+            return LOOKUP_STATUS_FOUND
+        code = result.get("error_code")
+        if code in {"invalid_variant_id", "invalid_dataset"}:
+            return LOOKUP_STATUS_INVALID_QUERY
+        if code == "rate_limited":
+            return LOOKUP_STATUS_RATE_LIMITED
+        if code == "not_found" and self_test_passed:
+            return LOOKUP_STATUS_NOT_FOUND
+        return LOOKUP_STATUS_SERVICE_ERROR
+
+    def _run_positive_self_test(
+        self, dataset: str, assembly: Optional[str], *, control_response=None
+    ) -> Dict[str, Any]:
+        """Verify the (endpoint, dataset, assembly) returns its known positive control."""
+        resolved_assembly = assembly or request_bound_assembly(dataset)
+        control = (
+            GNOMAD_POSITIVE_CONTROLS.get(resolved_assembly)
+            if resolved_assembly
+            else None
+        )
+        if not control:
+            return {
+                "passed": False,
+                "cached": False,
+                "error_code": "self_test_unconfigured",
+                "error": (
+                    f"No verified positive control configured for dataset '{dataset}' "
+                    f"(assembly={resolved_assembly!r})."
+                ),
+                "dataset": dataset,
+                "reference_genome": resolved_assembly,
+            }
+
+        cache_key = (self.endpoint_url, dataset, resolved_assembly)
+        expected_id = control["variant_id"]
+        expected_rsid = control.get("rsid")
+
+        def _probe() -> Dict[str, Any]:
+            probe_result = (
+                control_response
+                if control_response is not None
+                else gnomADGraphQLTool.run(
+                    self,
+                    {"variantId": expected_id, "dataset": dataset},
+                    query_schema=self._SELF_TEST_QUERY,
+                    use_retry=True,
+                )
+            )
+            base: Dict[str, Any] = {
+                "dataset": dataset,
+                "reference_genome": resolved_assembly,
+                "control_variant_id": expected_id,
+                "control_rsid": expected_rsid,
+            }
+            if probe_result.get("status") != "success":
+                base.update(
+                    passed=False,
+                    error_code=probe_result.get("error_code") or "self_test_failed",
+                    error=probe_result.get("error")
+                    or "gnomAD positive-control self-test failed",
+                    status_code=probe_result.get("status_code"),
+                )
+                if "retry" in probe_result:
+                    base["retry"] = probe_result["retry"]
+                return base
+
+            variant = (probe_result.get("data") or {}).get("variant")
+            if not isinstance(variant, dict):
+                base.update(
+                    passed=False,
+                    error_code="self_test_failed",
+                    error="gnomAD positive-control self-test returned no variant record",
+                )
+                return base
+
+            returned_id = variant.get("variant_id")
+            returned_rsid = variant.get("rsid")
+            id_matches = (
+                parse_variant_id_lenient(returned_id)
+                == parse_variant_id_lenient(expected_id)
+                if returned_id
+                else False
+            )
+            rsid_matches = expected_rsid is None or (
+                returned_rsid is not None
+                and str(returned_rsid).lower() == str(expected_rsid).lower()
+            )
+            if not id_matches or not rsid_matches:
+                base.update(
+                    passed=False,
+                    error_code="self_test_mismatch",
+                    error=(
+                        f"gnomAD positive-control self-test expected {expected_id} "
+                        f"({expected_rsid}) but received {returned_id!r} ({returned_rsid!r})."
+                    ),
+                    returned_variant_id=returned_id,
+                    returned_rsid=returned_rsid,
+                )
+                return base
+
+            base.update(
+                passed=True,
+                returned_variant_id=returned_id,
+                returned_rsid=returned_rsid,
+            )
+            return base
+
+        return GNOMAD_SELF_TEST_CACHE.ensure(cache_key, _probe)
 
     @staticmethod
     def _observation_id(value):
@@ -1128,10 +1220,36 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
         """Fetch a variant's per-ancestry allele frequencies."""
         arguments = arguments or {}
         variant_id = arguments.get("variant_id")
-        if not variant_id:
-            return {"status": "error", "error": "variant_id is required", "data": None}
+        if isinstance(variant_id, str):
+            # A site written as CHROM:POS:REF:ALT, four whitespace-delimited
+            # fields, or a full tab-delimited VCF row. gnomAD checks the allele.
+            columns = variant_id.strip().split("\t")
+            if len(columns) >= 8:
+                chrom, pos, _, ref, alt = columns[:5]
+                variant_id = f"{chrom}-{pos}-{ref}-{alt}"
+            elif len(parts := variant_id.split()) == 4:
+                variant_id = "-".join(parts)
+            elif variant_id.count(":") == 3:
+                variant_id = variant_id.replace(":", "-")
+            if (locus := parse_variant_id_lenient(variant_id)) is not None:
+                variant_id = "-".join(map(str, locus))
 
-        dataset = arguments.get("dataset") or "gnomad_r4"
+        dataset = arguments.get("dataset")
+        graphql_args = {
+            "variantId": variant_id,
+            "dataset": self.default_variables["dataset"]
+            if dataset is None
+            else dataset,
+        }
+        request, error = self._normalise_variant_request(
+            graphql_args, dataset is not None
+        )
+        if error:
+            invalid = self._invalid_request(error, request)
+            invalid["lookup_status"] = LOOKUP_STATUS_INVALID_QUERY
+            return invalid
+
+        dataset = graphql_args["dataset"]
         include_frequency_evidence = bool(
             arguments.get("include_frequency_evidence", False)
         )
@@ -1149,29 +1267,86 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
                 "faf95 { popmax popmax_population } faf99 { popmax popmax_population } "
                 "populations { id ac an homozygote_count } } } }"
             )
-        graphql_args = {"variantId": variant_id, "dataset": dataset}
 
-        result = gnomADGraphQLTool.run(
-            self,
-            graphql_args,
-            query_schema=query_schema,
-            use_retry=include_frequency_evidence,
-        )
+        assembly = request.get("reference_genome")
+        control_id = GNOMAD_POSITIVE_CONTROLS.get(assembly, {}).get("variant_id")
+
+        # If the requested variant is the control, its full response also
+        # serves as the probe. Never turn a miss on the control into absence.
+        def fetch():
+            return gnomADGraphQLTool.run(
+                self,
+                graphql_args,
+                query_schema=query_schema,
+                use_retry=include_frequency_evidence,
+            )
+
+        is_control = control_id is not None and variant_id == control_id
+        result = fetch() if is_control else None
+        self_test = None
+        if control_id:
+            self_test = self._run_positive_self_test(
+                dataset, assembly, control_response=result
+            )
+            if not self_test.get("passed"):
+                code = self_test.get("error_code") or "self_test_failed"
+                limited = code == "rate_limited"
+                failure = self._error(
+                    self_test.get("error") or "gnomAD positive control failed",
+                    url=self.endpoint_url,
+                    status_code=self_test.get("status_code"),
+                    error_code="self_test_failed" if code == "not_found" else code,
+                    detail={"control": control_id},
+                    retryable=limited,
+                    retry=self_test.get("retry"),
+                )
+                failure.update(
+                    self_test=self_test,
+                    query=self._query_block(request),
+                    lookup_status=LOOKUP_STATUS_RATE_LIMITED
+                    if limited
+                    else LOOKUP_STATUS_SERVICE_ERROR,
+                )
+                return failure
+        result = self._disclose_request(fetch() if result is None else result, request)
         if result.get("status") != "success":
+            verified = bool(self_test and self_test.get("passed") and not is_control)
+            if result.get("error_code") == "not_found" and not verified:
+                result["error_code"] = "self_test_failed"
+            result["lookup_status"] = self._classify_lookup_status(
+                result, self_test_passed=verified
+            )
+            if self_test is not None:
+                result["self_test"] = self_test
             return result
-
-        variant = (result.get("data") or {}).get("variant")
-        if not variant:
-            return {
-                "status": "error",
-                "error": f"No variant found for variant_id '{variant_id}' in dataset '{dataset}'",
-                "url": result.get("url"),
-                "status_code": 200,
-                "detail": None,
-                "data": None,
-                "error_code": "not_found",
-                "retryable": False,
-            }
+        variant = result["data"].get("variant")
+        if (
+            isinstance(variant, dict)
+            and variant.get("variant_id")
+            and request["requested_locus"] is not None
+            and parse_variant_id_lenient(variant["variant_id"])
+            != request["requested_locus"]
+        ):
+            result.update(
+                status="error",
+                error="gnomAD returned a different variant ID",
+                error_code="variant_mismatch",
+                data=None,
+                lookup_status=LOOKUP_STATUS_SERVICE_ERROR,
+                self_test=self_test,
+            )
+            return result
+        if not isinstance(variant, dict) or not variant:
+            result.update(
+                status="error",
+                error="gnomAD did not return a usable variant record",
+                error_code="invalid_response",
+                data=None,
+                lookup_status=LOOKUP_STATUS_SERVICE_ERROR,
+            )
+            if self_test is not None:
+                result["self_test"] = self_test
+            return result
 
         data = {
             "variant_id": variant.get("variant_id"),
@@ -1187,7 +1362,7 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
         # gnomad_r3, so the two disagree on the same variant by design. The
         # dataset id was always reported here; the assembly and the structural
         # null now come with it.
-        data.update(describe_dataset(dataset, data))
+        data.update(self._describe_answered_dataset(dataset, variant))
         if include_frequency_evidence:
             observations = [
                 self._frequency_observation(
@@ -1199,11 +1374,15 @@ class gnomADGetVariantPopulations(gnomADGraphQLTool):
                 observation for observation in observations if observation is not None
             ]
 
-        response = {
+        response: Dict[str, Any] = {
             "status": "success",
+            "lookup_status": LOOKUP_STATUS_FOUND,
             "data": data,
             "url": result.get("url"),
+            "query": result["query"],
         }
+        if self_test is not None:
+            response["self_test"] = self_test
         if "retry" in result:
             response["retry"] = result["retry"]
         return response

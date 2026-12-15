@@ -6,6 +6,11 @@ import re
 from pathlib import Path
 
 import pytest
+from helpers.acmg_sources import (
+    source_record,
+    bind_test_request,
+    isolated_receipts as isolated_receipts,
+)
 from helpers.cspec_fixtures import attachment_block, serve_page_material
 
 from tooluniverse.clingen_tool import ClinGenTool
@@ -14,7 +19,7 @@ from tooluniverse.cspec_combination import build_combination_material
 from tooluniverse.cspec_runtime import _inheritance, _mondo
 from tooluniverse.frequency_evidence import store_frequency_observation
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("isolated_receipts")]
 
 GN003_PDF_URL = (
     "https://cspec.genome.network/cspec/File/id/"
@@ -67,7 +72,7 @@ def _ev(criterion, status="not_assessed", strength=None, **extra):
         "evidence_ids": [f"fact-{criterion}"] if status == "met" else [],
     }
     record.update(extra)
-    return record
+    return source_record(record)
 
 
 def _variant_context(spec_id=None):
@@ -403,7 +408,9 @@ def test_no_applicable_receipt_protects_generic_points(tmp_path, monkeypatch):
     evidence[CRITERIA.index("PVS1")] = _ev("PVS1", "met", "VeryStrong")
     evidence[CRITERIA.index("PM2")] = _ev("PM2", "met", "Supporting")
 
-    result = _tool().run(_arguments(resolution_id=snapshot_id, evidence=evidence))
+    result = _tool().run(
+        bind_test_request(_arguments(resolution_id=snapshot_id, evidence=evidence))
+    )
 
     assert result["data"]["classification"] == "Likely Pathogenic"
     assert result["data"]["total_score"] == 9
@@ -444,15 +451,17 @@ def test_legacy_case3_and_fractional_boundary_are_unchanged():
     evidence = [_ev(code) for code in CRITERIA]
     evidence[CRITERIA.index("PVS1")] = _ev("PVS1", "met", "VeryStrong")
     evidence[CRITERIA.index("PM2")] = _ev("PM2", "met", "Supporting")
-    result = _tool().run(_arguments(evidence=evidence))
+    req = _arguments(evidence=evidence)
+    assert _tool().run(req)["data"]["classification"] is None
+    result = _tool().run(bind_test_request(req))
     assert result["data"]["total_score"] == 9
-    assert "resolution" not in result["data"]
+    assert result["data"]["resolution"]["resolution_status"] == "no_applicable_spec"
 
     fractional = [_ev(code) for code in CRITERIA]
     fractional[CRITERIA.index("PM2")] = _ev("PM2", "met", "Supporting")
     fractional[CRITERIA.index("PP3")] = _ev("PP3", "met", "Moderate")
     fractional[CRITERIA.index("PP4")] = _ev("PP4", "met", "Moderate", svi_points=2.99)
-    bounded = _tool().run(_arguments(evidence=fractional))
+    bounded = _tool().run(bind_test_request(_arguments(evidence=fractional)))
     assert bounded["data"]["classification"] == "VUS"
     assert bounded["data"]["total_score"] == 5.99
 
@@ -688,7 +697,7 @@ def test_real_current_and_historical_receipts_remain_distinct_when_interleaved(
         assert result["resolution"]["historical"] is False
         assert result["resolution"]["current_index_reconfirmed"] is True
         assert "replayed_from" not in result["resolution"]
-    assert historical_result["classification"] == "Likely Benign"
+    assert historical_result["classification"] is None and historical_result["degraded"]
     assert historical_result["resolution"]["historical"] is True
     assert historical_result["resolution"]["current_index_reconfirmed"] is False
     assert historical_result["resolution"]["replayed_from"] == current["resolution_id"]
@@ -744,24 +753,21 @@ def test_real_empty_current_and_historical_receipts_label_generic_summary(
     evidence[CRITERIA.index("PVS1")] = _ev("PVS1", "met", "VeryStrong")
     evidence[CRITERIA.index("PM2")] = _ev("PM2", "met", "Supporting")
 
-    current_result = _tool().run(
-        _arguments(
-            resolution_id=current["resolution_id"],
+    def score(receipt):
+        args = _arguments(
+            resolution_id=receipt["resolution_id"],
             response_mode="summary",
             evidence=evidence,
         )
-    )["data"]
-    historical_result = _tool().run(
-        _arguments(
-            resolution_id=historical["resolution_id"],
-            response_mode="summary",
-            evidence=evidence,
-        )
-    )["data"]
+        return _tool().run(bind_test_request(args))["data"]
 
+    current_result = score(current)
+    historical_result = score(historical)
+    assert current_result["classification"] == "Likely Pathogenic"
+    assert current_result["total_score"] == 9
+    assert historical_result["classification"] is None and historical_result["degraded"]
+    assert "total_score" not in historical_result
     for result in (current_result, historical_result):
-        assert result["classification"] == "Likely Pathogenic"
-        assert result["total_score"] == 9
         assert "evidence" not in result
     assert current_result["resolution"]["historical"] is False
     assert current_result["resolution"]["current_index_reconfirmed"] is True
@@ -1315,9 +1321,9 @@ def test_gn019_historical_replay_preserves_method_and_labels(tmp_path, monkeypat
 
     data = _calculate_gn019(historical, evidence)
 
-    assert data["classification"] == "Likely Pathogenic"
-    assert data["total_score"] == 6
-    assert data["method"]["name"] == "gn019_point_v1"
+    assert data["classification"] is None and data["degraded"]
+    assert "total_score" not in data
+    assert data["resolution"]["combination_method"] == "gn019_point_v1"
     assert data["resolution"]["historical"] is True
     assert data["resolution"]["current_index_reconfirmed"] is False
     assert data["resolution"]["replayed_from"] == current["resolution_id"]
@@ -1339,8 +1345,8 @@ def test_gn019_historical_frequency_review_preserves_verified_resolution(
 
     assert data["classification_status"] == "needs_review"
     assert data["classification"] is None
-    assert data["review_reasons"][0]["reason"] == "frequency_rule_unresolved"
-    assert data["method"]["name"] == "gn019_point_v1"
+    assert data["review_reasons"][0]["reason"] == "historical_snapshot"
+    assert data["resolution"]["combination_method"] == "gn019_point_v1"
     assert data["resolution"]["resolution_id"] == historical["resolution_id"]
     assert data["resolution"]["historical"] is True
     assert data["resolution"]["current_index_reconfirmed"] is False

@@ -1,9 +1,11 @@
 """Runtime resolution and public-material snapshots for ClinGen CSpec rules."""
 
+import errno
 import hashlib
 import json
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -14,6 +16,7 @@ from .cspec_combination import (
     official_combination_panel,
     page_visible_text,
 )
+from .cspec_failures import lookup_failed_fields, run_index_search
 from .cspec_material import fetch_attachment, resolve_attachments
 from .cspec_points import build_gn019_point_material
 from .cspec_scope import (
@@ -23,6 +26,49 @@ from .cspec_scope import (
     scope_class,
     verify_rule_set_scope,
 )
+
+RECEIPT_FORMAT = "tooluniverse.cspec.resolution_receipt"
+RECEIPT_VERSION = 1
+_SNAPSHOT_KEYS = frozenset(
+    {"resolution_id", "material_sha256", "scene", "response", "public_material"}
+)
+_RECEIPT_KEYS = _SNAPSHOT_KEYS | {"receipt_format", "receipt_version"}
+
+
+class CspecReceiptError(ValueError):
+    """Refusal of a malformed, tampered, historical, or superseded receipt."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str,
+        detail: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.degraded = True
+        self.detail = dict(detail or {})
+
+
+class CspecReceiptUnavailable(OSError):
+    """Receipt could not be confirmed because cache or index is unavailable."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str,
+        retryable: bool = False,
+        retry: Optional[Dict[str, Any]] = None,
+        detail: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.degraded = True
+        self.retryable = retryable
+        self.retry = dict(retry) if retry is not None else None
+        self.detail = dict(detail or {})
 
 
 def _canonical(value: Any) -> str:
@@ -78,28 +124,131 @@ def _inheritance_label(value: Optional[str]) -> Optional[str]:
     return value.casefold() if value else None
 
 
-def _cache_dir() -> Path:
-    configured = os.environ.get("TOOLUNIVERSE_CSPEC_RUNTIME_DIR")
+def _cache_location() -> Tuple[Path, str]:
+    configured = (os.environ.get("TOOLUNIVERSE_CSPEC_RUNTIME_DIR") or "").strip()
     if configured:
-        return Path(configured)
-    return Path.home() / ".tooluniverse" / "cspec_runtime"
+        return Path(configured).expanduser(), "TOOLUNIVERSE_CSPEC_RUNTIME_DIR"
+    cache_root = (os.environ.get("TOOLUNIVERSE_CACHE_DIR") or "").strip()
+    if cache_root:
+        return Path(cache_root).expanduser() / "cspec_runtime", "TOOLUNIVERSE_CACHE_DIR"
+    xdg_cache = (os.environ.get("XDG_CACHE_HOME") or "").strip()
+    if xdg_cache:
+        return (
+            Path(xdg_cache).expanduser() / "tooluniverse" / "cspec_runtime",
+            "XDG_CACHE_HOME",
+        )
+    return Path.home() / ".tooluniverse" / "cspec_runtime", "default"
 
 
-def load_cspec_snapshot(
-    snapshot_id: str, cache_dir: Optional[Path] = None
+def _cache_dir() -> Path:
+    return _cache_location()[0]
+
+
+def _cache_error(
+    directory: Path,
+    exc: OSError,
+    *,
+    operation: str = "write",
 ) -> Dict[str, Any]:
-    """Load and authenticate a public-rule snapshot without network access."""
-    if not isinstance(snapshot_id, str) or not re.fullmatch(
-        r"cspec_[0-9a-f]{64}", snapshot_id
+    source = _cache_location()[1]
+    verb = "read" if operation == "read" else "write"
+    guidance = [
+        (
+            "Set TOOLUNIVERSE_CSPEC_RUNTIME_DIR to an absolute writable "
+            "directory shared by the resolver and calculator (or configure "
+            "TOOLUNIVERSE_CACHE_DIR or XDG_CACHE_HOME)."
+        ),
+        (f"Ensure the active process can {verb} snapshot files in {directory}."),
+        (
+            "To transfer a resolution across isolated processes, resolve in a "
+            "writable environment with include_receipt=true and pass the "
+            "portable receipt."
+        ),
+    ]
+    return {
+        "status": "error",
+        "error_code": "cspec_cache_unwritable",
+        "degraded": True,
+        "retryable": False,
+        "retriable": False,
+        "operation": operation,
+        "path": str(directory),
+        "path_source": source,
+        "guidance": guidance,
+        "error": (
+            f"Cannot {verb} CSpec snapshots in {directory}: {exc}. "
+            "Set TOOLUNIVERSE_CSPEC_RUNTIME_DIR to an absolute writable "
+            "directory and use it for both the resolver and calculator."
+        ),
+    }
+
+
+# ``os.link`` answers these where a filesystem has no hard links (exFAT, some
+# SMB shares). A shared or external snapshot directory is a normal thing to
+# configure, so the publish step must not report such a directory as unwritable.
+_NO_HARD_LINK_ERRNOS = frozenset(
+    {
+        errno.EPERM,
+        errno.EACCES,
+        getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+        getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+        errno.EMLINK,
+    }
+)
+
+
+def _store_snapshot(path: Path, snapshot: Dict[str, Any]) -> bool:
+    """Publish one complete snapshot, or report that it is already there.
+
+    The bytes are written to a private temporary file in the snapshot directory
+    and linked into place, so a reader never sees a half-written file and a
+    snapshot that already exists is never overwritten: two processes resolving
+    the same scene at once end with the same content-addressed file. The file
+    gets the mode a plain write gives it (``0o666`` less the umask), so a
+    calculator running under another account can read what the resolver wrote.
+
+    Returns False when the snapshot already exists; the caller then reads and
+    authenticates that copy. Raises ``OSError`` when nothing could be written.
+    """
+    if path.is_symlink() or path.exists():
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.pending"
+    # O_EXCL: the temporary file is this call's own. 0o666: the kernel applies
+    # the umask, exactly as it does for ``Path.write_text``.
+    descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write((_canonical(snapshot) + "\n").encode("utf-8"))
+        try:
+            os.link(pending, path)
+        except FileExistsError:
+            return False
+        except OSError as exc:
+            if exc.errno not in _NO_HARD_LINK_ERRNOS:
+                raise
+            if path.is_symlink() or path.exists():
+                return False
+            # Rename is atomic for the reader; only a racing writer of this
+            # same content-addressed file could be replaced, with the same bytes.
+            os.replace(pending, path)
+    finally:
+        try:
+            os.unlink(pending)
+        except FileNotFoundError:
+            pass
+    return True
+
+
+def _validate_snapshot_object(
+    snapshot: Any, expected_id: Optional[str] = None
+) -> Dict[str, Any]:
+    """Authenticate an in-memory snapshot dictionary without touching disk."""
+    if expected_id is not None and (
+        not isinstance(expected_id, str)
+        or not re.fullmatch(r"cspec_[0-9a-f]{64}", expected_id)
     ):
-        raise ValueError(f"invalid CSpec snapshot_id: {snapshot_id!r}")
-    directory = cache_dir or _cache_dir()
-    path = directory / f"{snapshot_id}.json"
-    if path.is_symlink():
-        raise ValueError("CSpec snapshot symlinks are not allowed")
-    if not path.is_file():
-        raise FileNotFoundError(f"unknown CSpec snapshot_id: {snapshot_id}")
-    snapshot = json.loads(path.read_text(encoding="utf-8"))
+        raise ValueError(f"invalid CSpec snapshot_id: {expected_id!r}")
     if not isinstance(snapshot, dict):
         raise ValueError("CSpec snapshot must be an object")
     material = snapshot.get("public_material")
@@ -107,17 +256,19 @@ def load_cspec_snapshot(
     if not isinstance(material, dict) or not isinstance(response, dict):
         raise ValueError("CSpec snapshot is missing public material or response")
     material_sha = hashlib.sha256(_canonical(material).encode("utf-8")).hexdigest()
+    expected_res_id = f"cspec_{material_sha}"
     if (
         snapshot.get("material_sha256") != material_sha
         or response.get("material_sha256") != material_sha
-        or snapshot_id != f"cspec_{material_sha}"
+        or (expected_id is not None and expected_id != expected_res_id)
     ):
         raise ValueError("CSpec snapshot material_sha256 does not match its content")
+    snapshot_id = expected_id if expected_id is not None else expected_res_id
     if (
         snapshot.get("resolution_id") != snapshot_id
         or response.get("resolution_id") != snapshot_id
     ):
-        raise ValueError("CSpec snapshot resolution_id does not match its filename")
+        raise ValueError("CSpec snapshot resolution_id does not match its material")
     identity = material.get("identity")
     scene = material.get("scene")
     if not isinstance(identity, dict) or not isinstance(scene, dict):
@@ -186,12 +337,55 @@ def load_cspec_snapshot(
     return snapshot
 
 
+def load_cspec_snapshot(
+    snapshot_id: str, cache_dir: Optional[Path] = None
+) -> Dict[str, Any]:
+    """Load and authenticate a public-rule snapshot without network access."""
+    if not isinstance(snapshot_id, str) or not re.fullmatch(
+        r"cspec_[0-9a-f]{64}", snapshot_id
+    ):
+        raise ValueError(f"invalid CSpec snapshot_id: {snapshot_id!r}")
+    directory = cache_dir or _cache_dir()
+    path = directory / f"{snapshot_id}.json"
+    if path.is_symlink():
+        raise ValueError("CSpec snapshot symlinks are not allowed")
+    try:
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f"unknown CSpec snapshot_id: {snapshot_id} in {directory}. "
+            "Use the resolver's TOOLUNIVERSE_CSPEC_RUNTIME_DIR in both processes, "
+            "or rerun ClinGen_resolve_cspec for the same scene from the calculator's "
+            "environment and use its new resolution_id."
+        ) from exc
+    except OSError as exc:
+        raise OSError(
+            f"Cannot read CSpec snapshot {path}: {exc}. "
+            "Check read access to TOOLUNIVERSE_CSPEC_RUNTIME_DIR in both processes."
+        ) from exc
+    return _validate_snapshot_object(snapshot, expected_id=snapshot_id)
+
+
 def _envelope(data: Dict[str, Any]) -> Dict[str, Any]:
     return {"status": "success", "data": data}
 
 
-def _failed(reason: str, **extra) -> Dict[str, Any]:
-    return _envelope({"resolution_status": "lookup_failed", "reason": reason, **extra})
+def _failed(
+    reason: str,
+    *,
+    error_code: str = "request_failed",
+    retryable: bool = False,
+    retry: Optional[Dict[str, Any]] = None,
+    **extra,
+) -> Dict[str, Any]:
+    return _envelope(
+        {
+            "resolution_status": "lookup_failed",
+            "reason": reason,
+            **lookup_failed_fields(error_code, retryable, retry),
+            **extra,
+        }
+    )
 
 
 def _candidate_entry(
@@ -594,6 +788,56 @@ def _official_material(
         return None, f"{type(exc).__name__}: {exc}"
 
 
+def _receipt_from_snapshot(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    return json.loads(
+        _canonical(
+            {
+                "receipt_format": RECEIPT_FORMAT,
+                "receipt_version": RECEIPT_VERSION,
+                "resolution_id": snapshot["resolution_id"],
+                "material_sha256": snapshot["material_sha256"],
+                "scene": snapshot["scene"],
+                "response": snapshot["response"],
+                "public_material": snapshot["public_material"],
+            }
+        )
+    )
+
+
+def _parse_include_receipt(raw: Any) -> Tuple[Optional[bool], Optional[str]]:
+    if raw is None:
+        return False, None
+    if isinstance(raw, bool):
+        return raw, None
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if cleaned == "true":
+            return True, None
+        if cleaned == "false":
+            return False, None
+    return (
+        None,
+        f"include_receipt must be a boolean (true or false), got {raw!r}",
+    )
+
+
+def export_cspec_receipt(
+    snapshot_id: str, cache_dir: Optional[Path] = None
+) -> Dict[str, Any]:
+    """Export one locally verified current snapshot as a portable JSON receipt."""
+    snapshot = load_cspec_snapshot(snapshot_id, cache_dir)
+    if (
+        "historical_replay" in snapshot["public_material"]
+        or snapshot["response"].get("historical") is True
+    ):
+        raise CspecReceiptError(
+            "historical CSpec replay snapshots cannot be exported as portable "
+            "receipts for formal classification",
+            code="receipt_historical",
+        )
+    return _receipt_from_snapshot(snapshot)
+
+
 def _freeze(
     arguments: Dict[str, Any],
     resolution_status: str,
@@ -603,6 +847,8 @@ def _freeze(
     scope_basis: str,
     verified_material: Optional[Dict[str, Any]] = None,
     scope_exclusions: Optional[List[Dict[str, Any]]] = None,
+    *,
+    include_receipt: bool = False,
 ) -> Dict[str, Any]:
     criterion = scene.get("criterion")
     entry = selected[0] if selected else None
@@ -702,8 +948,8 @@ def _freeze(
     if criterion:
         data["criteria"] = criteria
     directory = _cache_dir()
-    directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{resolution_id}.json"
+    data["snapshot_reused"] = False
     snapshot = {
         "resolution_id": resolution_id,
         "material_sha256": material_sha,
@@ -711,17 +957,28 @@ def _freeze(
         "response": data,
         "public_material": material,
     }
-    if path.exists() or path.is_symlink():
-        try:
-            load_cspec_snapshot(resolution_id)
-        except (OSError, ValueError) as exc:
-            return _failed(f"cached CSpec snapshot is invalid: {exc}")
-        data["snapshot_reused"] = True
+    try:
+        stored = _store_snapshot(path, snapshot)
+    except OSError as exc:
+        return _cache_error(directory, exc, operation="write")
+    if stored:
+        trusted_snapshot = snapshot
     else:
-        data["snapshot_reused"] = False
-        snapshot["response"] = data
-        path.write_text(_canonical(snapshot) + "\n", encoding="utf-8")
-    return _envelope(data)
+        try:
+            trusted_snapshot = load_cspec_snapshot(resolution_id, directory)
+        except OSError as exc:
+            return _cache_error(directory, exc, operation="read")
+        except ValueError as exc:
+            return _failed(
+                f"cached CSpec snapshot is invalid: {exc}",
+                error_code="snapshot_invalid",
+                retryable=False,
+            )
+        data["snapshot_reused"] = True
+    payload = dict(data)
+    if include_receipt:
+        payload["resolution_receipt"] = _receipt_from_snapshot(trusted_snapshot)
+    return _envelope(payload)
 
 
 def _request_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -765,10 +1022,9 @@ def _historical_replay(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     }
     directory = _cache_dir()
     path = directory / f"{resolution_id}.json"
-    if path.exists() or path.is_symlink():
-        return load_cspec_snapshot(resolution_id)
-    path.write_text(_canonical(replay) + "\n", encoding="utf-8")
-    return replay
+    if _store_snapshot(path, replay):
+        return replay
+    return load_cspec_snapshot(resolution_id, directory)
 
 
 def _candidate_receipt(entry):
@@ -873,29 +1129,51 @@ def resolve_cspec(
                     for name in misnamed
                 )
                 + ". Its arguments are gene, mondo_id, inheritance_id, criterion "
-                "and snapshot_id. A misnamed argument is reported instead of "
-                "dropped: a dropped one resolves a different scene, and a "
-                "gene-only receipt cannot bind ACMG_calculate_classification."
+                "and snapshot_id (plus optional include_receipt). A misnamed "
+                "argument is reported instead of dropped: a dropped one "
+                "resolves a different scene, and a gene-only receipt cannot "
+                "bind ACMG_calculate_classification."
             ),
         }
+    include_receipt, receipt_arg_error = _parse_include_receipt(
+        arguments.get("include_receipt")
+    )
+    if receipt_arg_error is not None:
+        return {"status": "error", "error": receipt_arg_error}
     snapshot_id = arguments.get("snapshot_id")
     if snapshot_id:
+        directory = _cache_dir()
         try:
             snapshot = load_cspec_snapshot(str(snapshot_id))
-        except (OSError, ValueError) as exc:
-            return _failed(str(exc))
+        except FileNotFoundError as exc:
+            return _failed(str(exc), error_code="snapshot_unavailable", retryable=False)
+        except OSError as exc:
+            return _cache_error(directory, exc, operation="read")
+        except ValueError as exc:
+            return _failed(str(exc), error_code="snapshot_invalid", retryable=False)
         if snapshot["scene"] != scene:
-            return _failed("requested scene does not match the historical snapshot")
+            return _failed(
+                "requested scene does not match the historical snapshot",
+                error_code="snapshot_scene_mismatch",
+                retryable=False,
+            )
         try:
             replay = _historical_replay(snapshot)
-        except (OSError, ValueError) as exc:
-            return _failed(str(exc))
-        return _envelope(dict(replay["response"]))
+        except OSError as exc:
+            return _cache_error(directory, exc, operation="write")
+        except ValueError as exc:
+            return _failed(str(exc), error_code="snapshot_invalid", retryable=False)
+        payload = dict(replay["response"])
+        if include_receipt:
+            payload["resolution_receipt"] = None
+        return _envelope(payload)
 
     scope_members = {MITOCHONDRIAL_SCOPE: mtdna_genes}
-    search = tool._search_cspec({"gene": gene}, _internal=True)
-    if search.get("status") != "success":
-        return _failed(search.get("error", "CSpec lookup failed"))
+    search, failure = run_index_search(
+        lambda: tool._search_cspec({"gene": gene}, _internal=True)
+    )
+    if failure is not None:
+        return _envelope({"resolution_status": "lookup_failed", **failure})
     entries = list(search.get("data") or [])
     candidates = list(search.get("unresolved_scope_specs") or [])
     scope_exclusions: List[Dict[str, Any]] = []
@@ -1065,6 +1343,7 @@ def resolve_cspec(
             scene,
             "current_index_exhausted",
             scope_exclusions=scope_exclusions or None,
+            include_receipt=bool(include_receipt),
         )
 
     entry, rule_set = selected[0]
@@ -1100,4 +1379,248 @@ def resolve_cspec(
         scope_basis,
         verified,
         scope_exclusions=scope_exclusions or None,
+        include_receipt=bool(include_receipt),
     )
+
+
+def import_cspec_receipt(receipt: Any, *, tool: Any = None) -> Dict[str, Any]:
+    """Validate and confirm a portable CSpec receipt against a trusted source.
+
+    Returns a validated snapshot dict with the exact shape of
+    ``load_cspec_snapshot``. The returned object is always loaded from a
+    trusted source -- either an existing verified snapshot in the local
+    runtime directory under the same content ID, or a fresh authoritative
+    resolution against the current ClinGen CSpec index whose content ID
+    matches the receipt -- never the untrusted imported payload itself.
+
+    Raises:
+        CspecReceiptError (ValueError): if the receipt is malformed, tampered,
+            historical, or superseded/forged relative to the current index.
+        CspecReceiptUnavailable (OSError): if the local snapshot is unusable,
+            the runtime directory cannot be read/written, or the current
+            index cannot be reached to confirm the receipt.
+    """
+    if isinstance(receipt, str):
+        try:
+            parsed = json.loads(receipt)
+        except ValueError as exc:
+            raise CspecReceiptError(
+                f"CSpec receipt is not valid JSON: {exc}",
+                code="receipt_malformed",
+            ) from exc
+    else:
+        parsed = receipt
+    if not isinstance(parsed, dict):
+        raise CspecReceiptError(
+            "CSpec receipt must be a JSON object", code="receipt_malformed"
+        )
+    if parsed.get("receipt_format") != RECEIPT_FORMAT:
+        raise CspecReceiptError(
+            f"CSpec receipt has unsupported receipt_format: "
+            f"{parsed.get('receipt_format')!r}",
+            code="receipt_malformed",
+        )
+    version = parsed.get("receipt_version")
+    if type(version) is not int or version != RECEIPT_VERSION:
+        raise CspecReceiptError(
+            f"CSpec receipt has unsupported receipt_version: {version!r}",
+            code="receipt_malformed",
+        )
+    actual_keys = set(parsed.keys())
+    if actual_keys != _RECEIPT_KEYS:
+        missing = sorted(_RECEIPT_KEYS - actual_keys)
+        extra = sorted(actual_keys - _RECEIPT_KEYS)
+        parts = []
+        if missing:
+            parts.append(f"missing {', '.join(missing)}")
+        if extra:
+            parts.append(f"unexpected {', '.join(extra)}")
+        raise CspecReceiptError(
+            f"CSpec receipt structure is invalid ({'; '.join(parts)})",
+            code="receipt_malformed",
+        )
+
+    snapshot_view = {key: parsed[key] for key in _SNAPSHOT_KEYS}
+    try:
+        _validate_snapshot_object(snapshot_view)
+    except ValueError as exc:
+        raise CspecReceiptError(str(exc), code="receipt_tampered") from exc
+
+    material = snapshot_view["public_material"]
+    response = snapshot_view["response"]
+    if (
+        "historical_replay" in material
+        or response.get("historical") is True
+        or response.get("current_index_reconfirmed") is not True
+    ):
+        raise CspecReceiptError(
+            "historical CSpec replay receipts cannot be imported for formal "
+            "classification; resolve the scene against the current index "
+            "instead.",
+            code="receipt_historical",
+        )
+
+    method = response.get("combination_method")
+    if not isinstance(method, str) or not method.strip():
+        raise CspecReceiptError(
+            "CSpec receipt is missing a verified combination_method",
+            code="receipt_tampered",
+        )
+
+    scene = snapshot_view["scene"]
+    raw_gene = scene.get("gene")
+    if not isinstance(raw_gene, str) or not raw_gene.strip():
+        raise CspecReceiptError(
+            "CSpec receipt scene is missing a gene symbol",
+            code="receipt_tampered",
+        )
+    for optional_key in ("mondo_id", "inheritance_id", "criterion"):
+        val = scene.get(optional_key)
+        if val is not None and not isinstance(val, str):
+            raise CspecReceiptError(
+                f"CSpec receipt scene.{optional_key} must be a string or null",
+                code="receipt_tampered",
+            )
+    if scene != _request_scene(scene):
+        raise CspecReceiptError(
+            "CSpec receipt scene is not in canonical normalized form",
+            code="receipt_tampered",
+        )
+    gene = scene["gene"]
+
+    resolution_id = snapshot_view["resolution_id"]
+    directory = _cache_dir()
+    path_source = _cache_location()[1]
+    local_path = directory / f"{resolution_id}.json"
+
+    try:
+        trusted = load_cspec_snapshot(resolution_id, directory)
+    except FileNotFoundError:
+        trusted = None
+    except ValueError as exc:
+        raise CspecReceiptUnavailable(
+            f"local CSpec snapshot {local_path} failed verification and will "
+            f"not be bypassed: {exc}",
+            code="snapshot_unusable",
+            retryable=False,
+            detail={"path": str(local_path)},
+        ) from exc
+    except OSError as exc:
+        raise CspecReceiptUnavailable(
+            f"Cannot read CSpec snapshots in {directory}: {exc}. "
+            "Set TOOLUNIVERSE_CSPEC_RUNTIME_DIR to an absolute writable "
+            "directory and use it for both the resolver and calculator.",
+            code="cspec_cache_unwritable",
+            retryable=False,
+            detail={
+                "path": str(directory),
+                "path_source": path_source,
+                "operation": "read",
+            },
+        ) from exc
+
+    if trusted is not None:
+        # Authenticated by load_cspec_snapshot. A current id can only name a
+        # current snapshot: the validator binds the historical labels to the
+        # material, so a replay can never sit under a current id.
+        return trusted
+
+    from .clingen_tool import (
+        _MTDNA_ONLY_SCOPE,
+        _MTDNA_REFERENCE_GENOME_GENES,
+        ClinGenTool,
+    )
+
+    resolver_tool = tool or ClinGenTool(
+        {"name": "ClinGen_resolve_cspec", "fields": {"operation": "resolve_cspec"}}
+    )
+    resolve_args: Dict[str, Any] = {"gene": gene}
+    if scene.get("mondo_id") is not None:
+        resolve_args["mondo_id"] = scene["mondo_id"]
+    if scene.get("inheritance_id") is not None:
+        resolve_args["inheritance_id"] = scene["inheritance_id"]
+    if scene.get("criterion") is not None:
+        resolve_args["criterion"] = scene["criterion"]
+
+    resolved = resolve_cspec(
+        resolver_tool,
+        resolve_args,
+        _MTDNA_ONLY_SCOPE,
+        _MTDNA_REFERENCE_GENOME_GENES,
+    )
+    if resolved.get("status") != "success":
+        error_code = resolved.get("error_code") or "request_failed"
+        detail: Dict[str, Any] = {}
+        for key in ("path", "path_source", "operation", "guidance"):
+            if key in resolved:
+                detail[key] = resolved[key]
+        raise CspecReceiptUnavailable(
+            resolved.get("error") or "CSpec resolution failed",
+            code=error_code,
+            retryable=bool(resolved.get("retryable", False)),
+            detail=detail,
+        )
+
+    fresh = resolved["data"]
+    fresh_status = fresh.get("resolution_status")
+    if fresh_status == "lookup_failed":
+        raise CspecReceiptUnavailable(
+            fresh.get("reason") or "CSpec index lookup failed",
+            code=fresh.get("error_code") or "request_failed",
+            retryable=bool(fresh.get("retryable", False)),
+            retry=fresh.get("retry"),
+            detail={"guidance": fresh.get("guidance")},
+        )
+
+    fresh_id = fresh.get("resolution_id")
+    # The id is the hash of the whole public material (identity, scene, rule
+    # content, index provenance), so an equal id is an equal resolution.
+    if fresh_status != response["resolution_status"] or fresh_id != resolution_id:
+        detail = {
+            "receipt_resolution_id": resolution_id,
+            "receipt_resolution_status": response["resolution_status"],
+            "current_resolution_status": fresh_status,
+            "current_resolution_id": fresh_id,
+            "current_spec_id": fresh.get("spec_id"),
+            "current_version": fresh.get("version"),
+            "reason": fresh.get("reason"),
+        }
+        if fresh_id:
+            version_note = (
+                f" (version {fresh.get('version')})" if fresh.get("version") else ""
+            )
+            message = (
+                f"imported CSpec receipt {resolution_id} does not match the "
+                f"current authoritative index resolution {fresh_id}"
+                f"{version_note}; the receipt is superseded or forged and is "
+                "refused."
+            )
+        else:
+            message = (
+                f"imported CSpec receipt {resolution_id} cannot be confirmed "
+                f"against the current authoritative index (status "
+                f"{fresh_status!r}: {fresh.get('reason')}); the receipt is "
+                "superseded or forged and is refused."
+            )
+        raise CspecReceiptError(message, code="receipt_superseded", detail=detail)
+
+    try:
+        return load_cspec_snapshot(resolution_id, directory)
+    except ValueError as exc:
+        raise CspecReceiptUnavailable(
+            f"newly stored CSpec snapshot {local_path} failed verification: {exc}",
+            code="snapshot_unusable",
+            retryable=False,
+            detail={"path": str(local_path)},
+        ) from exc
+    except OSError as exc:
+        raise CspecReceiptUnavailable(
+            f"Cannot read newly stored CSpec snapshot {local_path}: {exc}",
+            code="cspec_cache_unwritable",
+            retryable=False,
+            detail={
+                "path": str(directory),
+                "path_source": path_source,
+                "operation": "read",
+            },
+        ) from exc

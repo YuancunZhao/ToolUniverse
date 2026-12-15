@@ -18,6 +18,14 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+from helpers.acmg_sources import (
+    bind_test_request,
+    isolated_receipts as isolated_receipts,
+)
+
+pytestmark = pytest.mark.usefixtures("isolated_receipts")
+
 SERVER = str(Path(sys.prefix) / "bin" / "tooluniverse-smcp-stdio")
 
 PATHOGENIC = [
@@ -98,7 +106,7 @@ def _golden_arguments():
         "variant_context": {
             "variant": "NM_999999.1:c.1000C>T",
             "gene": "TESTGENE",
-            "disease": "Synthetic fixture disease",
+            "disease": "MONDO:0000001",
             "inheritance_mode": "Autosomal dominant inheritance",
         },
         "rule_context": {
@@ -131,6 +139,12 @@ def _run_mcp_session():
                 "ACMG_calculate_classification",
             ],
             env={
+                "TOOLUNIVERSE_CSPEC_RUNTIME_DIR": os.environ[
+                    "TOOLUNIVERSE_CSPEC_RUNTIME_DIR"
+                ],
+                "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR": os.environ[
+                    "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR"
+                ],
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "PYTHONUNBUFFERED": "1",
                 "TOOLUNIVERSE_LIGHT_IMPORT": "1",
@@ -151,7 +165,7 @@ def _run_mcp_session():
 
                 legal = await client.call_tool(
                     "ACMG_calculate_classification",
-                    arguments=_golden_arguments(),
+                    arguments=bind_test_request(_golden_arguments()),
                 )
 
                 rejected_args = _golden_arguments()
@@ -160,7 +174,7 @@ def _run_mcp_session():
                         record["evidence_ids"] = [None]
                 rejected = await client.call_tool(
                     "ACMG_calculate_classification",
-                    arguments=rejected_args,
+                    arguments=bind_test_request(rejected_args),
                 )
 
                 paused_args = _golden_arguments()
@@ -169,7 +183,7 @@ def _run_mcp_session():
                 )
                 paused = await client.call_tool(
                     "ACMG_calculate_classification",
-                    arguments=paused_args,
+                    arguments=bind_test_request(paused_args),
                 )
 
                 incomplete_rules_args = _golden_arguments()
@@ -178,7 +192,7 @@ def _run_mcp_session():
                 )
                 incomplete_rules = await client.call_tool(
                     "ACMG_calculate_classification",
-                    arguments=incomplete_rules_args,
+                    arguments=bind_test_request(incomplete_rules_args),
                 )
 
                 # 2026-11-03 (Batch A): raw SVI point-table values through
@@ -228,7 +242,7 @@ def _run_mcp_session():
                         )
                 svi_ok = await client.call_tool(
                     "ACMG_calculate_classification",
-                    arguments=svi_payload,
+                    arguments=bind_test_request(svi_payload),
                 )
 
                 clamp_payload = _golden_arguments()
@@ -249,7 +263,7 @@ def _run_mcp_session():
                         )
                 clamp_ok = await client.call_tool(
                     "ACMG_calculate_classification",
-                    arguments=clamp_payload,
+                    arguments=bind_test_request(clamp_payload),
                 )
 
                 svips_bad = _golden_arguments()
@@ -266,7 +280,7 @@ def _run_mcp_session():
                         )
                 svips_rejected = await client.call_tool(
                     "ACMG_calculate_classification",
-                    arguments=svips_bad,
+                    arguments=bind_test_request(svips_bad),
                 )
 
                 # 2026-11-09 (Batch A): precision, extreme, and negative-
@@ -313,7 +327,7 @@ def _run_mcp_session():
                         )
                 precision_ok = await client.call_tool(
                     "ACMG_calculate_classification",
-                    arguments=precision_payload,
+                    arguments=bind_test_request(precision_payload),
                 )
 
                 overflow_payload = _golden_arguments()
@@ -331,7 +345,7 @@ def _run_mcp_session():
                         )
                 overflow_result = await client.call_tool(
                     "ACMG_calculate_classification",
-                    arguments=overflow_payload,
+                    arguments=bind_test_request(overflow_payload),
                 )
 
                 negative_payload = _golden_arguments()
@@ -363,7 +377,7 @@ def _run_mcp_session():
                         )
                 negative_ok = await client.call_tool(
                     "ACMG_calculate_classification",
-                    arguments=negative_payload,
+                    arguments=bind_test_request(negative_payload),
                 )
 
                 return names, {
@@ -517,6 +531,12 @@ def _run_compact_session():
             command=SERVER,
             args=["--compact-mode"],
             env={
+                "TOOLUNIVERSE_CSPEC_RUNTIME_DIR": os.environ[
+                    "TOOLUNIVERSE_CSPEC_RUNTIME_DIR"
+                ],
+                "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR": os.environ[
+                    "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR"
+                ],
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "PYTHONUNBUFFERED": "1",
                 "TOOLUNIVERSE_LIGHT_IMPORT": "1",
@@ -548,7 +568,7 @@ def _run_compact_session():
                     "execute_tool",
                     arguments={
                         "tool_name": "ACMG_calculate_classification",
-                        "arguments": _golden_arguments(),
+                        "arguments": bind_test_request(_golden_arguments()),
                     },
                 )
 
@@ -558,7 +578,7 @@ def _run_compact_session():
                     "execute_tool",
                     arguments={
                         "tool_name": "ACMG_calculate_classification",
-                        "arguments": incomplete_args,
+                        "arguments": bind_test_request(incomplete_args),
                     },
                 )
 
@@ -599,7 +619,7 @@ def _run_compact_session():
                     "execute_tool",
                     arguments={
                         "tool_name": "ACMG_calculate_classification",
-                        "arguments": precision_args,
+                        "arguments": bind_test_request(precision_args),
                     },
                 )
                 return names, infos, parse(legal), parse(incomplete), parse(precision)
@@ -745,6 +765,12 @@ def _run_regional_session():
             command=SERVER,
             args=["--include-tools", RESOLVER, ASSESSOR, CALCULATOR],
             env={
+                "TOOLUNIVERSE_CSPEC_RUNTIME_DIR": os.environ[
+                    "TOOLUNIVERSE_CSPEC_RUNTIME_DIR"
+                ],
+                "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR": os.environ[
+                    "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR"
+                ],
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "PYTHONUNBUFFERED": "1",
                 "TOOLUNIVERSE_LIGHT_IMPORT": "1",
@@ -779,7 +805,7 @@ def _run_regional_session():
                         by_criterion.get(criterion, _ev(criterion))
                         for criterion in PATHOGENIC + BENIGN
                     ]
-                    receipt = await call(CALCULATOR, arguments)
+                    receipt = await call(CALCULATOR, bind_test_request(arguments))
                     assert receipt["status"] == "success", receipt
                     return receipt["data"]
 
@@ -819,7 +845,7 @@ def _run_regional_session():
                 # has its own suite.
                 receipts = {}
                 for mode in (None, "full", "summary", "full"):
-                    payload = _precision_arguments()
+                    payload = bind_test_request(_precision_arguments())
                     if mode is not None:
                         payload["rule_context"]["response_mode"] = mode
                     receipts[len(receipts)] = await call(CALCULATOR, payload)
@@ -865,7 +891,7 @@ def test_regional_mcr_evidence_handoff_and_dedup_over_stdio():
             "Moderate",
         ), result
         record = result["evidence_record"]
-        assert set(record) == set(_ev(criterion))
+        assert set(record) == set(_ev(criterion)) | {"source_facts"}
         assert result["fact_id"] in record["evidence_ids"]
         assert "gnomad_mcr_observation:ENST00000123456" in record["evidence_ids"]
         data = classified[criterion]
@@ -957,6 +983,12 @@ def _run_regional_compact_session():
             command=SERVER,
             args=["--compact-mode"],
             env={
+                "TOOLUNIVERSE_CSPEC_RUNTIME_DIR": os.environ[
+                    "TOOLUNIVERSE_CSPEC_RUNTIME_DIR"
+                ],
+                "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR": os.environ[
+                    "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR"
+                ],
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "PYTHONUNBUFFERED": "1",
                 "TOOLUNIVERSE_LIGHT_IMPORT": "1",
@@ -997,9 +1029,11 @@ def _run_regional_compact_session():
                         by_criterion.get(criterion, _ev(criterion))
                         for criterion in PATHOGENIC + BENIGN
                     ]
-                    classified[mode] = await execute(CALCULATOR, arguments)
+                    classified[mode] = await execute(
+                        CALCULATOR, bind_test_request(arguments)
+                    )
 
-                precision = _precision_arguments()
+                precision = bind_test_request(_precision_arguments())
                 precision["rule_context"]["response_mode"] = "summary"
                 boundary = await execute(CALCULATOR, precision)
                 return names, info, assessed, classified, boundary
@@ -1045,7 +1079,7 @@ def test_compact_mode_regional_mcr_assessment():
         "Moderate",
     ), assessed
     record = assessed["evidence_record"]
-    assert set(record) == set(_ev("PP2"))
+    assert set(record) == set(_ev("PP2")) | {"source_facts"}
     assert assessed["fact_id"] in record["evidence_ids"]
 
     for mode in ("summary", "full"):

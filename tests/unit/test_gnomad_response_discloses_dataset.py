@@ -38,6 +38,7 @@ covered by `TestFeatureToolsDiscloseTheirAssembly` below.
 Fully offline: `requests.Session.post` is patched.
 """
 
+from helpers.lookup_health import healthy_catalog as healthy_catalog
 from unittest.mock import MagicMock, patch
 
 import pytest

@@ -14,6 +14,7 @@ def ClinGen_resolve_cspec(
     inheritance_id: Optional[str] = None,
     criterion: Optional[str] = None,
     snapshot_id: Optional[str] = None,
+    include_receipt: Optional[bool] = None,
     *,
     stream_callback: Optional[Callable[[str], None]] = None,
     use_cache: bool = False,
@@ -34,6 +35,8 @@ def ClinGen_resolve_cspec(
         Optional criterion to expand, e.g. PM2. Omit for a short response.
     snapshot_id : str
         Optional prior resolution_id for an explicitly historical, offline replay. Th...
+    include_receipt : bool
+        Optional boolean (default false). When true on a current resolved or no_appli...
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False
@@ -56,6 +59,7 @@ def ClinGen_resolve_cspec(
             "inheritance_id": inheritance_id,
             "criterion": criterion,
             "snapshot_id": snapshot_id,
+            "include_receipt": include_receipt,
         }.items()
         if v is not None
     }

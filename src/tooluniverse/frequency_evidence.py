@@ -1,6 +1,7 @@
 """Structured CSpec frequency rules and their gnomAD observation binding."""
 
 import hashlib
+import math
 import json
 import os
 import re
@@ -11,7 +12,13 @@ from typing import Any, Dict, List, Optional
 def _observation_dir() -> Path:
     configured = os.environ.get("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR")
     if configured:
-        return Path(configured)
+        return Path(configured).expanduser()
+    cache = os.environ.get("TOOLUNIVERSE_CACHE_DIR")
+    if cache:
+        return Path(cache).expanduser() / "frequency_observations"
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    if xdg:
+        return Path(xdg).expanduser() / "tooluniverse" / "frequency_observations"
     return Path.home() / ".tooluniverse" / "frequency_observations"
 
 
@@ -61,6 +68,46 @@ def load_frequency_observation(observation_id: str) -> Dict[str, Any]:
     ):
         raise ValueError("frequency observation_id does not match its content")
     return observation
+
+
+def generic_observation_problem(observation: Dict[str, Any]) -> Optional[str]:
+    """Check provenance and counts, without selecting any clinical threshold."""
+    from .gnomad_tool import request_bound_assembly
+
+    source = observation.get("source")
+    if not isinstance(source, dict) or not source.get("api_url"):
+        return "missing frequency source"
+    if any(
+        block.get("degraded")
+        or block.get("error")
+        or block.get("error_code")
+        or block.get("lookup_status", "found") != "found"
+        or block.get("status", "success") not in ("success", "found")
+        for block in (source, observation)
+    ):
+        return "unsuccessful lookup cannot establish a frequency"
+    dataset = observation.get("dataset")
+    if not isinstance(dataset, str) or request_bound_assembly(
+        dataset
+    ) != observation.get("reference_genome"):
+        return "frequency dataset and assembly do not agree"
+    if not observation.get("dataset_release") or observation.get("callset") not in (
+        "joint",
+        "exome",
+        "genome",
+    ):
+        return "frequency release or callset missing"
+    ac, an = observation.get("ac"), observation.get("an")
+    if type(ac) is not int or type(an) is not int or an <= 0 or ac < 0 or ac > an:
+        return "a verified AC and positive AN are required"
+    af = observation.get("af")
+    if af is not None and (
+        type(af) not in (float, int)
+        or not 0 <= af <= 1
+        or not math.isclose(af, ac / an, rel_tol=1e-6)
+    ):
+        return "allele frequency and counts do not agree"
+    return None
 
 
 def parse_frequency_rule(

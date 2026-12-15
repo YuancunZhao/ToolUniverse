@@ -291,6 +291,34 @@ Tool not found errors
 
       tu.load_tools(include_tool_types=["OpenTarget"])
 
+A tool is there in one place and missing in another
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Symptom:** a tool works from the MCP server and ``Tool 'XYZ' not found`` from
+the command line, or the reverse. ``tu --version`` and the server disagree about
+the version.
+
+**Cause:** the two are different processes. Each has its own interpreter, code
+checkout, environment and caches, and a ``tu`` wrapper or an older editable
+install can put a different checkout on ``PYTHONPATH`` from the one the server
+runs. A variable exported in a shell profile is also absent from a server that a
+desktop application launched, which leaves every tool needing it unloaded.
+
+**Diagnosis:** print the manifest in each environment and compare them.
+
+.. code-block:: bash
+
+   tu tools --json > cli.json
+   tu tools --json | jq -r '.runtime'          # version, interpreter, module path
+
+A differing ``manifest_sha256`` means the tool lists differ. Then compare
+``tools`` by name for a changed contract or availability, and ``gated`` for a
+tool withheld in one process for a missing variable.
+
+**Solution:** make the two environments agree — the same checkout, the same
+variables — or call the one you meant to. :doc:`../guide/tu_cli` has the
+entry-point comparison and how to read each difference.
+
 API Authentication errors
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 

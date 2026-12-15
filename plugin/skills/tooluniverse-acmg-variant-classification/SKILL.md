@@ -60,6 +60,15 @@ transcripts with different consequences, unresolvable representation), stop
 formal classification and carry it as a blocking issue.
 
 **2. Resolve the current rule scene.**
+
+All formal computations, including generic ones, require a verified
+current resolution. For cross-process use share the configured CSpec and
+frequency directories or request `include_receipt=true` and pass
+`data.resolution_receipt` as `rule_context.resolution_receipt`. A receiving
+runtime without a trusted snapshot must recheck current public material.
+A historical replay, lookup failure, or missing receipt cannot authorize
+a generic computation. Keep a shared trusted frequency store or fetch
+fresh observations in the receiving runtime.
 Call `ClinGen_resolve_cspec(gene=..., mondo_id=..., inheritance_id=...)` for every
 new interpretation. It reconfirms the current Released index, so an old
 snapshot is never presented as current. Use `criterion` only when its expanded
@@ -174,10 +183,16 @@ prefix. Never substitute AF, FAF99, a single callset or a hand calculation for
 a required joint Grpmax FAF95. Upstream null and a real zero are different.
 Facts you could not obtain are recorded as gaps, not as evidence.
 
+Check `lookup_status` and the positive-control result before interpreting a
+miss. Never score PM2 from a lookup miss alone. Check the exact allelic
+observation and callability. A valid gene without dosage curation
+(`no_entry`) says nothing about the validity of a LoF mechanism. A zero-hit
+PubMed query with `possible_overconstraint` needs a broader search.
+
 A failed gnomAD call is an unknown, never an absence. Read `error_code`:
 `rate_limited`, `transport_error` and `upstream_unavailable` mean retry
-later, never absence; `not_found` and `empty_response` are explicit lookup
-misses. A `retry` block reports the bounded attempts that were made. Such a
+later, never absence; `not_found` is an explicit lookup miss only after successful controls. An
+empty response is inconclusive. A `retry` block reports the bounded attempts that were made. Such a
 failure leaves PM2/BS1/BA1 unassessed: keep the record `not_assessed` or
 `needs_review` with the failure as the reason and carry it in
 `blocking_issues`. Never mark a frequency criterion `met` on a failed or
@@ -293,7 +308,7 @@ The result always retains the cohort ledger, LR/logLR, continuous evidence point
 **3d. Recalculate after a targeted evidence correction without rebuilding the scenario.**
 First-time classification still requires the complete four-key, 28-record request in step 6. For a later strength change, retraction, or reference correction, call `ACMG_recalculate_classification(original_request=<that valid four-key request>, replacements=[<complete replacement evidence records>])`. It is a revision by complete criterion replacement: each entry of `replacements` replaces the whole record of one known criterion. The Python helper signature used by integration is `recalculate_classification(arguments, calculate)`; the public tool injects the real P0 calculator itself.
 
-Each replacement is the complete seven-field record for one known criterion (plus only its sanctioned optional fields), not a partial patch. Duplicate or unknown criteria and point/classification overrides are rejected. A replacement cannot carry the variant, the rule context or `blocking_issues`: those belong to the whole assessment and pass unchanged from `original_request`. Send an assessor's record exactly as the assessor returned it. Its `evidence_ids` are the fact identity the calculator checks, so renaming, reordering or re-deriving them makes a different record, not the same evidence.
+Each replacement is the complete seven-field record for one known criterion (plus only its sanctioned optional fields), not a partial patch. Duplicate or unknown criteria and point/classification overrides are rejected. A replacement cannot carry the variant, the rule context or `blocking_issues`: those belong to the whole assessment and pass unchanged from `original_request`. Send an assessor's record exactly as the assessor returned it. Its `source_facts` and `evidence_ids` carry the observation identities the calculator checks, so renaming, reordering or re-deriving them makes a different record, not the same evidence.
 
 New evidence or a correction is a revision; sending the same complete record again is an exact retry. The tool runs P0 validation and calculation on both the original and the edited 28-record sets, preserves order and the CSpec receipt, and returns `before`, `after`, `point_delta`, bounded `changes`, and `affected_contributions`. A revision has `changed: true` and a revised `after` receipt. An exact retry has `changed: false` and identical `before` and `after` receipts, with `point_delta` 0 when both are computed; it is a disclosed no-op and proves nothing new. The tool mints no identifier of its own: the two receipts are the calculator's outcomes for the two requests. Keep the original receipt (`before`), the revised receipt (`after`) and the reason for the replacement together in the record; the replacement's `rationale` carries the new evidence and its source. Both old/new records and actual contributions are included even when the original request used `response_mode="summary"`. `point_delta` is null unless both receipts are computed with numeric totals; needs-review reasons and original blockers remain authoritative, so an original `needs_review` stays visible in `before` after a replacement clears it.
 
@@ -302,6 +317,23 @@ A changed scene or a changed blocker set is not a recalculation. Another gene, d
 These PS4 and recalculation results are bounded and need no host-side `_full_result_file` read. Prefer bounded resolver output, literature table pagination/supplementary locators, and calculator summary output elsewhere; if required text or an artifact remains unavailable, disclose that gap instead of assuming a server path is locally readable.
 
 **4. Evaluate all 28 criteria, one record each.**
+
+For each `met` record include a nonempty `source_facts` array. Each item
+identifies an original observation with nonblank `source_id`, `subject_id`
+(a stable pseudonym), `observation_type`, and `observation_id`. Use the
+same identity across criteria and revisions. Never derive those fields
+from the scoring code, point value, or free-text rationale. Preserve
+assessor-produced records verbatim.
+
+Supply `assay_type` for PS3/BS3 and for records based on an assay.
+Route `rna_splicing` to PVS1 or BP7 per Walker et al. 2023 and the
+applicable decision tree. Remove the corresponding PP3/BP4 splice
+prediction when RNA establishes the outcome. Do not infer PVS1 strength
+from the existence of an RNA assay. A distinct protein function study
+requires its own verified source facts. Use null strength for every
+status other than `met`.
+
+
 For every code (PVS1, PS1–PS4, PM1–PM6, PP1–PP5, BA1, BS1–BS4, BP1–BP7) record
 seven required fields: `criterion`, `status`, `strength`, `rationale`,
 `source_refs`, `rule_refs`, `evidence_ids`. Only a `met` PP1 or PP4 record may
@@ -358,8 +390,8 @@ rather than automatically requiring review.
 `ACMG_calculate_classification` with exactly four fields:
 - `variant_context`: `{variant, gene, disease, inheritance_mode}`. Use the validated variant identity and the resolver scene values from step 2. Add `{genomic_id, reference_genome}` whenever any CSpec frequency record carries `frequency_observation_ids`. Both are then mandatory and must match every observation exactly.
 - `rule_context`: `{cspec_lookup_status, specification: {id, version, source_url, vcep} | null, applicable_rules_complete, combination_method, resolution_id, response_mode="summary"}`
-- `evidence`: the 28 records, with `frequency_observation_ids` on each met BA1/BS1/PM2 item when a resolution is present
-- `blocking_issues`: explicit list (empty `[]` only when nothing is blocking)
+- `evidence`: the 28 records, with `frequency_observation_ids` on every met BA1/BS1/PM2 item
+- `blocking_issues`: a list of material issues (legacy strings block) and optional structured entries with `code`, `message`, `severity` (`material` or `informational`) and `affected_criteria`. Only use informational severity for gaps that cannot affect the conclusion.
 
 The keys above are the full calculator input. Set `applicable_rules_complete`
 to `true` only when the applicable rule material is complete. Keep `id`,

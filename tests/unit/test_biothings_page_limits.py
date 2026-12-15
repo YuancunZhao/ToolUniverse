@@ -1,5 +1,6 @@
 """Regression tests for BioThings page-size and result-window semantics."""
 
+from helpers.lookup_health import healthy_catalog as healthy_catalog
 from unittest.mock import Mock
 
 import pytest

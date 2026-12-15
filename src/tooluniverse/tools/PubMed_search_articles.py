@@ -10,6 +10,7 @@ from ._shared_client import get_shared_client
 
 def PubMed_search_articles(
     query: str,
+    query_mode: Optional[str] = "auto",
     limit: Optional[int] = 10,
     mindate: Optional[str] = None,
     maxdate: Optional[str] = None,
@@ -29,6 +30,8 @@ def PubMed_search_articles(
     ----------
     query : str
         Search query for PubMed articles. Use keywords, author names, journal names, ...
+    query_mode : str
+        What to send to PubMed. 'auto' (default) groups each known bare word of a pla...
     limit : int
         Number of articles to return. This sets the maximum number of articles retrie...
     mindate : str
@@ -61,6 +64,7 @@ def PubMed_search_articles(
         k: v
         for k, v in {
             "query": query,
+            "query_mode": query_mode,
             "limit": limit,
             "mindate": mindate,
             "maxdate": maxdate,

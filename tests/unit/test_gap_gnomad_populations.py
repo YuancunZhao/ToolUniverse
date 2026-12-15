@@ -7,6 +7,7 @@ tests run offline.
 """
 
 import pytest
+from helpers.lookup_health import healthy_catalog as healthy_catalog
 
 from tooluniverse.gnomad_tool import gnomADGetVariantPopulations
 

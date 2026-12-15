@@ -61,6 +61,7 @@ EVIDENCE_FIELDS = {
     "source_refs",
     "rule_refs",
     "evidence_ids",
+    "source_facts",
 }
 ALL_CRITERIA = [
     "PVS1",
@@ -1885,8 +1886,10 @@ def _ev(criterion, status="not_assessed", strength=None, **extra):
         "rule_refs": ["synthetic:rule"] if met else [],
         "evidence_ids": [f"fact-{criterion}"] if met else [],
     }
+    from helpers.acmg_sources import source_record
+
     record.update(extra)
-    return record
+    return source_record(record)
 
 
 def _classify(snapshot, *records, generic=False):

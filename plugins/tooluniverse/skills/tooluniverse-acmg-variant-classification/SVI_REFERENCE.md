@@ -844,3 +844,8 @@ Strength modifiers shift a code along ±1/±2/±4/±8; BA1 never converts.
 | One segregation dataset | PP1 xor BS4 |
 | One reference pathogenic variant | Establishes at most one of PS1 (same AA) and PM5 (same residue, different AA) — the same reference cannot prove both |
 | Protein-length-affecting variant | PVS1 xor PM4 — never both, at any PVS1 strength; LoF types go to PVS1, in-frame/stop-loss to PM4, and "PVS1 not applicable" alone never makes PM4 met |
+
+
+## Calculator handoff for assays
+
+Use `assay_type: rna_splicing` for a splice assay and retain stable, pseudonymized observation identifiers in `source_facts`. An independent protein-function assay needs its own observation. Never re-label the RNA observation as PS3/BS3 or add the corresponding splice prediction after RNA confirmation.

@@ -34,7 +34,21 @@ def test_ordinary_hit_reports_the_executed_query(tu):
     assert metadata["query"] == "KMT2D AND Kabuki"
     # PubMed's Automatic Term Mapping expands the bare gene symbol.
     assert '"Kabuki"[All Fields]' in metadata["executed_query"]
-    assert set(metadata) == {"count", "total", "query", "source", "executed_query"}
+    # The keys every search carries are all present; an unaltered hit adds
+    # no disclosure key on top of them.
+    assert {
+        "count",
+        "total",
+        "query",
+        "source",
+        "submitted_query",
+        "effective_query",
+        "executed_query",
+        "warnings",
+        "suggested_queries",
+        "possible_overconstraint",
+    } <= set(metadata)
+    assert not {"warning", "query_not_executed_as_submitted"} & set(metadata)
 
 
 def test_a_valid_zero_reports_the_executed_query_and_no_warning(tu):

@@ -6,6 +6,7 @@ compact mode available in the ToolUniverse MCP server.
 
 Subcommands:
     list    List available tools (mirrors list_tools)
+    tools   Full manifest of the loaded tools: contract digests, runtime paths
     grep    Search by text/regex pattern (mirrors grep_tools)
     info    Get tool details (mirrors get_tool_info)
     find    Find tools by natural-language query (mirrors find_tools)
@@ -19,15 +20,21 @@ Subcommands:
 import argparse
 import contextlib
 import difflib
+import hashlib
+import importlib.metadata
 import inspect
 import json
 import os
+import platform
+import re
+import shutil
 import sys
 import threading
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 # Shared with the platform tool, so the two cannot name different sites or key variables.
 from tooluniverse.remote_connections import (
@@ -769,6 +776,65 @@ def _render_run(d: dict) -> str:
     return "\n".join(lines)
 
 
+def _render_tools(d: dict) -> str:
+    """Render the tool manifest: where it came from, what loaded, then the table.
+
+    The table has a row for every loaded tool, because the point of the command
+    is that nothing is held back; pipe to ``grep`` or ``less`` to narrow it.
+    """
+    if "error" in d:
+        return f"Error: {d['error']}"
+    runtime = d.get("runtime") or {}
+    cache = d.get("cache") or {}
+    summary = d.get("summary") or {}
+    counts = summary.get("availability") or {}
+
+    version = runtime.get("tooluniverse_version", "?")
+    declared = runtime.get("pyproject_version")
+    if declared and declared != version:
+        version += f"  (the code running here declares {declared})"
+    cspec_dir = cache.get("cspec_runtime_dir", "?")
+    if not cache.get("cspec_runtime_dir_exists"):
+        cspec_dir += "  (absent)"
+
+    tools = d.get("tools") or []
+    name_w = max((len(str(t.get("name", ""))) for t in tools), default=4)
+    cat_w = max((len(str(t.get("category", ""))) for t in tools), default=8)
+
+    lines = [
+        f"version:          {version}",
+        f"python:           {runtime.get('python_version', '?')}  "
+        f"{runtime.get('python_executable', '?')}",
+        f"module:           {runtime.get('module_file', '?')}",
+        f"launcher:         {runtime.get('argv0', '?')}",
+        f"workspace:        {(d.get('load') or {}).get('workspace') or '-'}",
+        f"result cache:     {cache.get('result_cache_path') or '-'}",
+        f"cspec runtime:    {cspec_dir}",
+        f"tools:            {summary.get('total_tools', 0)} loaded · "
+        f"{counts.get('available', 0)} available · "
+        f"{counts.get('unavailable', 0)} unavailable · "
+        f"{counts.get('unknown', 0)} unknown · "
+        f"{summary.get('gated_not_loaded', 0)} gated (not loaded)",
+        f"categories:        {summary.get('categories', 0)}",
+        f"manifest sha256:   {d.get('manifest_sha256', '?')}",
+        "",
+        f"{'name':<{name_w}}  {'category':<{cat_w}}  availability   contract",
+        "─" * (name_w + cat_w + 31),
+    ]
+    for t in tools:
+        reasons = "; ".join(
+            f"{r.get('reason')}={r.get('name', '')}" for r in t.get("reasons") or []
+        )
+        contract = str(t.get("contract_sha256", ""))[:16]
+        suffix = f"  {reasons}" if reasons else ""
+        lines.append(
+            f"{str(t.get('name', '')):<{name_w}}  "
+            f"{str(t.get('category', '')):<{cat_w}}  "
+            f"{str(t.get('availability', '')):<12}  {contract}{suffix}"
+        )
+    return "\n".join(lines)
+
+
 def _render_status(d: dict) -> str:
     """Render status as key-value pairs + top categories list."""
     lines = [
@@ -1124,6 +1190,440 @@ def cmd_list(args: argparse.Namespace) -> None:
         # R21A-06: do NOT exit 1 when offset is past end of results. An empty
         # page at a high offset is normal pagination termination, not an error.
         # This is consistent with `find` (Feature-R14B-02) and `grep` behavior.
+
+
+# ── tool manifest (`tu tools`) ────────────────────────────────────────────────
+#
+# `tu list` is a catalogue browser: modes, paging flags, names and descriptions,
+# answered by the `list_tools` engine function. `tu tools` answers a different
+# question -- "what is actually loaded in this process, and is it the same as in
+# that other one?" -- so it reads the loaded registry directly, holds nothing
+# back, and digests it. The digest is over the loaded config, which is the
+# schema arguments are validated against; `get_tool_info` presents a rewritten
+# schema (nested `required` lists become `true`), so a digest of its output is
+# not comparable with this one.
+
+
+# Document version; bumped only when the shape changes incompatibly.
+_TOOLS_MANIFEST_VERSION = 1
+
+# The keys of a loaded config that say how a tool is called and what it returns.
+# Everything else -- ``source_file``, ``category``, ``test_examples`` -- records
+# where a definition came from or how to exercise it, so it is not part of
+# ``contract_sha256``.
+_CONTRACT_KEYS = ("name", "description", "parameter", "return_schema")
+
+# The only environment variables the manifest reports. Each is a path or an
+# on/off switch that changes what loads or where state is written. None can
+# hold a credential, so no secret can reach stdout through this list.
+_MANIFEST_ENV_VARS = (
+    "TOOLUNIVERSE_HOME",
+    "TOOLUNIVERSE_PROFILE",
+    "TOOLUNIVERSE_CACHE_DIR",
+    "TOOLUNIVERSE_CACHE_PATH",
+    "TOOLUNIVERSE_CACHE_ENABLED",
+    "TOOLUNIVERSE_CACHE_PERSIST",
+    "TOOLUNIVERSE_CSPEC_RUNTIME_DIR",
+    "TOOLUNIVERSE_LIGHT_IMPORT",
+    "TOOLUNIVERSE_LAZY_LOADING",
+    "TOOLUNIVERSE_STRICT_VALIDATION",
+    "TOOLUNIVERSE_COERCE_TYPES",
+    "TOOLUNIVERSE_QUIET",
+    "TOOLUNIVERSE_VERBOSE",
+    "TOOLUNIVERSE_STDIO_MODE",
+    "TOOLUNIVERSE_SEALED_RUNTIME",
+    "TOOLUNIVERSE_TMPDIR",
+    "XDG_CACHE_HOME",
+)
+
+
+def _manifest_normal(value: Any) -> Any:
+    """Reduce *value* to JSON that is the same in every process.
+
+    ``str()`` of a function or an arbitrary object embeds its memory address,
+    and a set iterates in hash order; either would change a digest from one
+    run to the next.
+    """
+    if isinstance(value, dict):
+        return {
+            str(key): _manifest_normal(item)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_manifest_normal(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((_manifest_normal(item) for item in value), key=_canonical_json)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if callable(value):
+        module = getattr(value, "__module__", "")
+        name = getattr(value, "__qualname__", getattr(value, "__name__", ""))
+        return f"{module}.{name}"
+    if isinstance(value, os.PathLike):
+        return os.fspath(value)
+    text = repr(value)
+    if " at 0x" in text:
+        return f"<{type(value).__module__}.{type(value).__qualname__}>"
+    return text
+
+
+def _canonical_json(value: Any) -> str:
+    """Compact JSON with sorted keys and ASCII escapes: same content, same bytes."""
+    return json.dumps(
+        _manifest_normal(value),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+
+
+def _tool_contract_sha256(config: Mapping) -> str:
+    """Digest of a tool's calling contract (the keys in ``_CONTRACT_KEYS``)."""
+    contract = {key: config[key] for key in _CONTRACT_KEYS if key in config}
+    return hashlib.sha256(_canonical_json(contract).encode("utf-8")).hexdigest()
+
+
+def _package_installed(name: str) -> bool:
+    """True when a ``required_packages`` entry is satisfied in this interpreter.
+
+    Entries mix PyPI names (``epam.indigo``, which imports as ``indigo``) with
+    import names (``rdkit``), so evidence of either kind counts.
+    """
+    from tooluniverse.extras import _is_importable
+
+    if _is_importable(name):
+        return True
+    try:
+        importlib.metadata.distribution(name)
+    except Exception:
+        # PackageNotFoundError, or metadata that cannot be read: either way the
+        # distribution is not evidence of an install.
+        return False
+    return True
+
+
+def _binary_available(entry: Any) -> bool:
+    """True when a ``required_binaries`` entry is on PATH or overridden."""
+    name, override = entry, None
+    if isinstance(entry, dict):
+        name, override = entry.get("name"), entry.get("env_var")
+    if not name:
+        # Nothing named is nothing the tool declared it needs.
+        return True
+    configured = os.environ.get(override) if override else None
+    if configured:
+        return os.path.isfile(configured) and os.access(configured, os.X_OK)
+    return shutil.which(str(name)) is not None
+
+
+def _tool_unavailable_reasons(tu, name: str, config: Mapping) -> list:
+    """Why a loaded tool is not usable right now; empty when nothing is wrong.
+
+    A local, static check against what the config declares: it reads the
+    environment and the registry and calls nothing. An empty list therefore
+    does not say that a remote service is up -- only that nothing declared is
+    missing here.
+    """
+    reasons = []
+    missing = getattr(tu, "_missing_required_credentials", None)
+    for key in missing(name) if missing else []:
+        reasons.append({"reason": "missing_api_key", "name": str(key)})
+    for package in config.get("required_packages") or []:
+        package_name = (
+            package if isinstance(package, str) else (package or {}).get("name")
+        )
+        if package_name and not _package_installed(str(package_name)):
+            reasons.append({"reason": "missing_package", "name": str(package_name)})
+    for entry in config.get("required_binaries") or []:
+        if not _binary_available(entry):
+            binary = entry.get("name") if isinstance(entry, dict) else entry
+            reasons.append({"reason": "missing_binary", "name": str(binary)})
+    # `init_tool` resolves the implementation through these two registries and
+    # only then falls back to a full scan, so a type in neither is not known to
+    # be broken -- only not known to be present. With nothing populated to look
+    # in, there is nothing to conclude either way.
+    from tooluniverse import tool_registry
+
+    known = [
+        registry
+        for registry in (
+            getattr(tool_registry, "_lazy_registry", None),
+            getattr(tool_registry, "_tool_registry", None),
+        )
+        if isinstance(registry, Mapping)
+    ]
+    tool_type = config.get("type")
+    if any(known) and not any(tool_type in registry for registry in known):
+        reasons.append(
+            {"reason": "implementation_not_registered", "name": str(tool_type)}
+        )
+    return reasons
+
+
+def _pyproject_version(module_file: str) -> str | None:
+    """``[project].version`` of the checkout that supplied ``tooluniverse``.
+
+    An installed wheel has no pyproject.toml beside it, so this is null there.
+    It is the version of the code that is *running*, where
+    ``tooluniverse_version`` is the version of the installed distribution; the
+    two disagree whenever a checkout is put on PYTHONPATH in front of an older
+    editable install, which is how a CLI can report one version and run another.
+    """
+    if not module_file:
+        return None
+    package_dir = Path(module_file).resolve().parent
+    for candidate in (
+        package_dir.parent / "pyproject.toml",
+        package_dir.parent.parent / "pyproject.toml",
+    ):
+        if not candidate.is_file():
+            continue
+        try:
+            text = candidate.read_text(encoding="utf-8")
+            try:
+                import tomllib
+
+                project = tomllib.loads(text).get("project") or {}
+            except ImportError:
+                # Python 3.10 has no tomllib; the table is simple enough to read.
+                table = re.search(r"(?ms)^\[project\]\s*\n(.*?)(?=^\[|\Z)", text)
+                found = re.search(
+                    r"""(?m)^\s*version\s*=\s*["']([^"']+)["']""",
+                    table.group(1) if table else "",
+                )
+                project = {"version": found.group(1)} if found else {}
+        except (OSError, ValueError):
+            return None
+        version = project.get("version")
+        return version if isinstance(version, str) and version else None
+    return None
+
+
+def _manifest_runtime() -> dict:
+    """Which interpreter is running which code."""
+    import tooluniverse
+
+    module_file = getattr(tooluniverse, "__file__", None) or ""
+    try:
+        dist = importlib.metadata.distribution("tooluniverse")
+        distribution = {
+            "name": "tooluniverse",
+            "version": dist.version,
+            "path": str(dist.locate_file("")),
+            **_distribution_origin(dist.read_text("direct_url.json")),
+        }
+    except Exception:
+        distribution = None
+    return {
+        "tooluniverse_version": _TU_VERSION,
+        "pyproject_version": _pyproject_version(module_file),
+        "python_version": platform.python_version(),
+        "python_executable": sys.executable,
+        "python_executable_real": os.path.realpath(sys.executable),
+        "module_file": module_file,
+        "module_file_real": os.path.realpath(module_file),
+        "cli_file": __file__,
+        "argv0": sys.argv[0] if sys.argv else "",
+        "distribution": distribution,
+    }
+
+
+def _distribution_origin(direct_url: str | None) -> dict:
+    """Where an installed distribution came from, without repeating its URL.
+
+    PEP 610 records the URL a distribution was installed from, and that URL
+    can carry a password or a signed token in it: a private index, a VCS URL
+    with a token in it. This document is meant to be saved and passed around,
+    so only two things are safe to repeat -- the fact of the source, and a
+    path on this machine. A remote URL is reported as ``remote`` and no more.
+    """
+    origin = {"source": None, "source_path": None, "editable": None}
+    if not direct_url:
+        return origin
+    try:
+        record = json.loads(direct_url)
+        if not isinstance(record, dict):
+            return origin
+        editable = (record.get("dir_info") or {}).get("editable")
+        url = urlsplit(str(record.get("url") or ""))
+    except Exception:
+        # Not JSON, or not a URL: nothing is known about the origin.
+        return origin
+    if url.scheme == "file" and not url.query and not url.fragment:
+        # url2pathname turns a file URL into a path the way this platform
+        # writes them. It lives in urllib.request, which is heavier than the
+        # rest of this module needs, so it is imported only when there is one.
+        from urllib.request import url2pathname
+
+        origin["source"] = "local"
+        origin["source_path"] = url2pathname(url.path)
+    elif url.scheme:
+        origin["source"] = "remote"
+    origin["editable"] = editable if isinstance(editable, bool) else None
+    return origin
+
+
+def _manifest_environment() -> dict:
+    """The whitelisted non-secret knobs, as this process sees them.
+
+    Nested under one key so the object can never be mistaken for the whole
+    environment, and so a later non-variable field has somewhere to go.
+    """
+    return {"variables": {name: os.environ.get(name) for name in _MANIFEST_ENV_VARS}}
+
+
+def _manifest_load(tu) -> dict:
+    """What the engine was pointed at before anything loaded."""
+    workspace = getattr(tu, "_workspace_dir", None)
+    return {
+        "workspace": str(workspace) if workspace else None,
+        "workspace_exists": bool(workspace) and Path(workspace).exists(),
+        "profile_active": getattr(tu, "_workspace_profile_config", None) is not None,
+        "tool_files": len(getattr(tu, "tool_files", None) or {}),
+    }
+
+
+def _manifest_cache(tu) -> dict:
+    """Where this process writes cached state.
+
+    ``cspec_runtime_dir`` comes from the resolver ``ClinGen_resolve_cspec``
+    itself uses rather than from a restatement of its rule here, so the two
+    cannot drift apart. Nothing is created to answer: a write probe would make
+    an inspection command leave a directory behind.
+    """
+    from tooluniverse import cspec_runtime
+
+    persistent = getattr(getattr(tu, "cache_manager", None), "persistent", None)
+    cspec_dir = cspec_runtime._cache_dir()
+    nearest = cspec_dir
+    while not nearest.exists() and nearest != nearest.parent:
+        nearest = nearest.parent
+    snapshots = None
+    if cspec_dir.is_dir():
+        try:
+            snapshots = sum(
+                1
+                for entry in cspec_dir.iterdir()
+                if entry.name.startswith("cspec_") and entry.name.endswith(".json")
+            )
+        except OSError:
+            snapshots = None
+    return {
+        "result_cache_dir": os.environ.get("TOOLUNIVERSE_CACHE_DIR"),
+        "result_cache_path": str(getattr(persistent, "path", "") or "") or None,
+        "cspec_runtime_dir": str(cspec_dir),
+        "cspec_runtime_dir_exists": cspec_dir.is_dir(),
+        # What access() says about the directory or its nearest existing
+        # parent. It is not a write test: a sandbox can deny a write that
+        # access() allows.
+        "cspec_runtime_dir_access_writable": (
+            os.access(nearest, os.W_OK) if nearest.exists() else None
+        ),
+        "cspec_snapshots": snapshots,
+    }
+
+
+def _manifest_gated(tu) -> list:
+    """Tools the catalogue declares that this process did not load, and why.
+
+    These are the registration records the engine kept at load time -- the
+    same ones ``tu grep`` reports as ``gated_matches``. Key names only; a value
+    is never read.
+    """
+    gated = {}
+    all_of = getattr(tu, "_excluded_api_key_tools", None)
+    any_of = getattr(tu, "_excluded_any_api_key_tools", None)
+    for source, is_any in ((all_of, False), (any_of, True)):
+        for name, keys in (source if isinstance(source, dict) else {}).items():
+            gated[str(name)] = {
+                "name": str(name),
+                "any_of": is_any,
+                "missing_api_keys": [str(key) for key in keys or []],
+            }
+    return [gated[name] for name in sorted(gated)]
+
+
+def build_tool_manifest(tu) -> dict:
+    """The manifest of what *this process* has loaded, in the shape `tu tools` emits.
+
+    Reads ``tu.all_tool_dict`` -- the registry ``run_one_function`` resolves
+    names against -- so a tool withheld by a credential gate is not in
+    ``tools``. The result holds no timestamp and no random value, so the same
+    environment produces the same bytes and two entry points can be diffed.
+    """
+    from tooluniverse.tool_discovery_tools import _get_tool_category
+
+    tools = []
+    categories = {}
+    counts = {"available": 0, "unavailable": 0, "unknown": 0}
+    for name in sorted(tu.all_tool_dict, key=str):
+        config = tu.all_tool_dict[name]
+        if not isinstance(config, Mapping):
+            config = {}
+        category = _get_tool_category(config, name, tu)
+        categories[category] = categories.get(category, 0) + 1
+        reasons = _tool_unavailable_reasons(tu, name, config)
+        if not reasons:
+            availability = "available"
+        elif all(
+            reason["reason"] == "implementation_not_registered" for reason in reasons
+        ):
+            # Only the implementation is in question, and the engine may still
+            # find it with a full scan at call time: not known either way.
+            availability = "unknown"
+        else:
+            availability = "unavailable"
+        counts[availability] += 1
+        tools.append(
+            {
+                "name": name,
+                "category": category,
+                "type": config.get("type"),
+                "availability": availability,
+                "reasons": reasons,
+                "contract_sha256": _tool_contract_sha256(config),
+            }
+        )
+    gated = _manifest_gated(tu)
+    manifest = {
+        "manifest_version": _TOOLS_MANIFEST_VERSION,
+        "command": "tu tools",
+        "runtime": _manifest_runtime(),
+        "environment": _manifest_environment(),
+        "load": _manifest_load(tu),
+        "cache": _manifest_cache(tu),
+        "summary": {
+            "total_tools": len(tools),
+            "availability": counts,
+            "categories": len(categories),
+            "gated_not_loaded": len(gated),
+        },
+        "gated": gated,
+        "tools": tools,
+    }
+    # Over the tool list alone: two entry points with the same tools hash the
+    # same even on different interpreters, paths or caches.
+    manifest["manifest_sha256"] = hashlib.sha256(
+        _canonical_json(tools).encode("utf-8")
+    ).hexdigest()
+    return manifest
+
+
+def cmd_tools(args: argparse.Namespace) -> None:
+    with _status_to_stderr():
+        tu = _get_tu()
+        tu._auto_load_tools_if_empty()
+        try:
+            manifest = build_tool_manifest(tu)
+        except Exception as exc:
+            # Keep stdout parseable for --json callers, but do not hide why.
+            import traceback
+
+            traceback.print_exc()
+            manifest = {"error": f"could not build the tool manifest: {exc}"}
+    _print_result(manifest, args, _render_tools)
+    if isinstance(manifest, dict) and "error" in manifest:
+        sys.exit(1)
 
 
 def cmd_grep(args: argparse.Namespace) -> None:
@@ -4184,6 +4684,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Examples:\n"
             "  tu list\n"
             "  tu list --categories uniprot\n"
+            "  tu tools --json\n"
             "  tu grep protein --field description\n"
             "  tu find 'protein structure analysis' --limit 5\n"
             "  tu info UniProt_get_entry_by_accession\n"
@@ -4280,6 +4781,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="Group results by category",
     )
     p.set_defaults(func=cmd_list)
+
+    # ── tools ──────────────────────────────────────────────────────────────────
+    p = sub.add_parser(
+        "tools",
+        help="Full manifest of the tools actually loaded (unpaginated)",
+        parents=[_out],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Unlike `tu list`, this is not a browser. It prints every loaded tool,\n"
+            "sorted by name, with a SHA-256 of each tool's calling contract and of\n"
+            "the whole list, plus the interpreter, module path, environment and cache\n"
+            "locations that produced it. Tools withheld for a missing API key are\n"
+            "listed separately under `gated`. Availability is a local check of what\n"
+            "each tool declares; it does not call the tool or the network.\n"
+            "\n"
+            "Compare two installations by saving both and diffing the JSON.\n"
+            "\n"
+            "Examples:\n"
+            "  tu tools --json > cli.json\n"
+            "  tu tools --raw | jq -r '.manifest_sha256'\n"
+            "  tu tools --json | jq -r '.tools[] | select(.availability != \"available\") | .name'\n"
+        ),
+    )
+    p.set_defaults(func=cmd_tools)
 
     # ── grep ──────────────────────────────────────────────────────────────────
     p = sub.add_parser(

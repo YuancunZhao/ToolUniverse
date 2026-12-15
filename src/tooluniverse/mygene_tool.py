@@ -10,11 +10,25 @@ API Documentation: https://mygene.info/doc
 
 import re
 import socket
+import time
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List, Tuple
 from urllib.parse import urlparse
 
 import requests
 from .base_tool import BaseTool
+from .lookup_reliability import (
+    DEFAULT_BACKOFF_SCHEDULE,
+    DEFAULT_RETRY_BUDGET_SECONDS,
+    DEFAULT_SELF_TEST_TTL_SECONDS,
+    LOOKUP_STATUS_FOUND,
+    LOOKUP_STATUS_INVALID_QUERY,
+    LOOKUP_STATUS_NOT_FOUND,
+    LOOKUP_STATUS_RATE_LIMITED,
+    LOOKUP_STATUS_SERVICE_ERROR,
+    PositiveControlCache,
+    execute_with_retry,
+)
 from .tool_registry import register_tool
 
 # Base URL for MyGene.info API v3
@@ -95,6 +109,58 @@ def _paged_query_result(
 # An rsID resolves in either assembly and to any number of records; an HGVS id
 # does neither. Several MyVariant behaviours below fork on this distinction.
 RSID_PATTERN = re.compile(r"^rs\d+$", re.IGNORECASE)
+
+MYVARIANT_BACKOFF_SCHEDULE: Tuple[float, ...] = DEFAULT_BACKOFF_SCHEDULE
+MYVARIANT_MAX_ATTEMPTS = len(MYVARIANT_BACKOFF_SCHEDULE) + 1
+MYVARIANT_RETRY_BUDGET_SECONDS = DEFAULT_RETRY_BUDGET_SECONDS
+MYVARIANT_RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+_MYVARIANT_TRANSIENT_EXCEPTIONS = (requests.exceptions.Timeout,)
+
+# Verified positive-control queries per assembly for MyVariant_query_variants.
+MYVARIANT_POSITIVE_CONTROLS: Dict[str, Dict[str, str]] = {
+    "hg38": {
+        "query": "dbsnp.rsid:rs1801133",
+        "expected_id": "chr1:g.11796321G>A",
+    },
+    "hg19": {
+        "query": "dbsnp.rsid:rs1801133",
+        "expected_id": "chr1:g.11856378G>A",
+    },
+}
+
+MYVARIANT_SELF_TEST_CACHE = PositiveControlCache(
+    ttl_seconds=DEFAULT_SELF_TEST_TTL_SECONDS
+)
+
+# Structured query patterns for distinguishing identifier/fielded lookups from
+# free-text searches (whose zero-hit outcome is distinct from variant absence).
+_STRUCTURED_MYVARIANT_QUERY_RE = re.compile(
+    r"^(?:"
+    r"rs\d+"
+    r"|chr(?:[0-9]{1,2}|X|Y|M|MT):(?:g\.|m\.|\d+)"
+    r"|[A-Za-z0-9_.-]+:\S+"
+    r"|(?:clinvar\.|VCV)0*[1-9][0-9]*"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _myvariant_utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _myvariant_monotonic() -> float:
+    return time.monotonic()
+
+
+def _is_structured_myvariant_query(query: str) -> bool:
+    """True when `query` is a structured identifier or fielded BioThings query."""
+    stripped = (query or "").strip()
+    if not stripped:
+        return False
+    if ":" in stripped and not any(ch.isspace() for ch in stripped):
+        return True
+    return bool(_STRUCTURED_MYVARIANT_QUERY_RE.match(stripped))
 
 
 # --- MyVariant transport failures --------------------------------------------
@@ -230,6 +296,9 @@ def classify_myvariant_failure(exc: BaseException) -> Tuple[str, Optional[str]]:
     if isinstance(exc, requests.exceptions.ConnectionError):
         return "connection_error", None
     if isinstance(exc, requests.exceptions.HTTPError):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status == 429:
+            return "rate_limited", None
         return "http_error", None
     # A 200 whose body is not JSON (a maintenance page, a truncated reply).
     # Checked by class and not as a ValueError: InvalidURL is a ValueError too.
@@ -455,6 +524,130 @@ class MyVariantTool(BaseTool):
         super().__init__(tool_config)
         self.timeout = tool_config.get("timeout", 30)
         self.operation = tool_config.get("fields", {}).get("operation", "query")
+        self.max_attempts = MYVARIANT_MAX_ATTEMPTS
+        self.retry_budget_seconds = MYVARIANT_RETRY_BUDGET_SECONDS
+
+    def _get_with_retry(
+        self, url: str, *, params: Dict[str, Any]
+    ) -> Tuple[Any, Dict[str, Any]]:
+        """GET with bounded 429/transient retry honoring Retry-After and budget."""
+        return execute_with_retry(
+            lambda: requests.get(url, params=params, timeout=self.timeout),
+            retry_statuses=MYVARIANT_RETRY_STATUSES,
+            transient_exceptions=_MYVARIANT_TRANSIENT_EXCEPTIONS,
+            backoff_schedule=MYVARIANT_BACKOFF_SCHEDULE,
+            max_attempts=self.max_attempts,
+            budget_seconds=self.retry_budget_seconds,
+            sleep_fn=lambda seconds: time.sleep(seconds),
+            monotonic_fn=lambda: _myvariant_monotonic(),
+            utcnow_fn=lambda: _myvariant_utcnow(),
+        )
+
+    def _run_query_self_test(self, assembly: str) -> Dict[str, Any]:
+        """Run or reuse the 5-minute TTL positive-control self-test for /query."""
+        control = MYVARIANT_POSITIVE_CONTROLS.get(assembly)
+        if not control:
+            return {
+                "passed": False,
+                "cached": False,
+                "error_code": "self_test_unconfigured",
+                "error": f"No verified positive control configured for MyVariant assembly '{assembly}'.",
+                "assembly": assembly,
+            }
+
+        cache_key = (self.MYVARIANT_BASE_URL, "query", assembly)
+        control_query = control["query"]
+        expected_id = control["expected_id"]
+
+        def _probe() -> Dict[str, Any]:
+            params: Dict[str, Any] = {
+                "q": control_query,
+                "fields": "_id,dbsnp.rsid",
+                "size": 10,
+                "from": 0,
+            }
+            params.update(self._assembly_params(assembly))
+            response, retry = self._get_with_retry(
+                f"{self.MYVARIANT_BASE_URL}/query", params=params
+            )
+            retried = retry["attempts"] > 1
+            base: Dict[str, Any] = {
+                "assembly": assembly,
+                "control_query": control_query,
+                "expected_id": expected_id,
+            }
+            if retried:
+                base["retry"] = retry
+
+            if isinstance(response, BaseException):
+                code, reason = classify_myvariant_failure(response)
+                base.update(
+                    passed=False,
+                    error_code=code,
+                    error=f"MyVariant positive-control self-test failed: {response}",
+                )
+                if reason is not None:
+                    base["reason"] = reason
+                return base
+
+            status_code = getattr(response, "status_code", None)
+            try:
+                response.raise_for_status()
+                payload = response.json()
+            except requests.RequestException as exc:
+                code, reason = classify_myvariant_failure(exc)
+                base.update(
+                    passed=False,
+                    error_code=code,
+                    status_code=status_code,
+                    error=f"MyVariant positive-control self-test failed: {exc}",
+                )
+                if reason is not None:
+                    base["reason"] = reason
+                return base
+            except ValueError as exc:
+                base.update(
+                    passed=False,
+                    error_code="invalid_response",
+                    status_code=status_code,
+                    error=f"MyVariant positive-control self-test returned invalid JSON: {exc}",
+                )
+                return base
+
+            hits = payload.get("hits") if isinstance(payload, dict) else None
+            if not isinstance(hits, list):
+                base.update(
+                    passed=False,
+                    error_code="invalid_response",
+                    status_code=status_code,
+                    error="MyVariant positive-control self-test returned no hits list",
+                )
+                return base
+
+            hit_ids = [
+                h.get("_id") for h in hits if isinstance(h, dict) and h.get("_id")
+            ]
+            if expected_id not in hit_ids:
+                base.update(
+                    passed=False,
+                    error_code="self_test_mismatch",
+                    status_code=status_code,
+                    error=(
+                        f"MyVariant positive-control self-test for {assembly} expected "
+                        f"'{expected_id}' among hits for '{control_query}', got {hit_ids!r}."
+                    ),
+                    returned_ids=hit_ids[:10],
+                )
+                return base
+
+            base.update(
+                passed=True,
+                matched_id=expected_id,
+                hit_count=len(hits),
+            )
+            return base
+
+        return MYVARIANT_SELF_TEST_CACHE.ensure(cache_key, _probe)
 
     def run(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Execute the MyVariant.info API call."""
@@ -496,39 +689,208 @@ class MyVariantTool(BaseTool):
 
         Endpoint: GET /query
         """
-        query = arguments.get("query", "")
+        submitted_query = arguments.get("query", "")
         fields = arguments.get("fields", "dbsnp,clinvar,cadd,gnomad_genome")
         sort = arguments.get("sort")
         limit, offset, page_error = _validate_query_page(arguments)
 
-        if not query:
-            return {"status": "error", "error": "Query parameter is required"}
+        if not submitted_query or not str(submitted_query).strip():
+            return {
+                "status": "error",
+                "lookup_status": LOOKUP_STATUS_INVALID_QUERY,
+                "error_code": "invalid_query",
+                "error": "Query parameter is required",
+                "query": {
+                    "submitted_query": submitted_query,
+                    "effective_query": None,
+                    "assembly": arguments.get("assembly") or "hg19",
+                },
+            }
         if page_error:
-            return {"status": "error", "error": page_error}
+            return {
+                "status": "error",
+                "lookup_status": LOOKUP_STATUS_INVALID_QUERY,
+                "error_code": "invalid_query",
+                "error": page_error,
+                "query": {
+                    "submitted_query": submitted_query,
+                    "effective_query": str(submitted_query).strip(),
+                    "assembly": arguments.get("assembly") or "hg19",
+                },
+            }
 
         assembly, error = self._resolve_assembly(arguments)
         if error:
-            return error
+            return {
+                **error,
+                "lookup_status": LOOKUP_STATUS_INVALID_QUERY,
+                "error_code": "invalid_assembly",
+                "query": {
+                    "submitted_query": submitted_query,
+                    "effective_query": str(submitted_query).strip(),
+                    "assembly": arguments.get("assembly"),
+                },
+            }
 
-        params = {"q": query, "fields": fields, "size": limit, "from": offset}
+        label = self.ASSEMBLY_LABELS[assembly]
+        effective_query = str(submitted_query).strip()
+        # BioThings treats a bare accession as text. Translate only standalone
+        # ClinVar aliases and leave the rest of its query syntax intact.
+        clinvar_id = re.fullmatch(
+            r"(?:clinvar\.|VCV)0*([1-9][0-9]*)", effective_query, re.IGNORECASE
+        )
+        if clinvar_id:
+            effective_query = f"clinvar.variant_id:{clinvar_id[1]}"
+
+        is_structured = _is_structured_myvariant_query(effective_query)
+        query_identity = {
+            "submitted_query": submitted_query,
+            "effective_query": effective_query,
+            "assembly": assembly,
+            "coordinate_assembly": label,
+            "query_type": "structured" if is_structured else "free_text",
+            "fields": fields,
+            "size": limit,
+            "offset": offset,
+        }
+
+        self_test = self._run_query_self_test(assembly)
+        if not self_test.get("passed"):
+            st_code = self_test.get("error_code") or "self_test_failed"
+            is_rate_limited = st_code == "rate_limited"
+            failure = {
+                "status": "error",
+                "coordinate_assembly": label,
+                "lookup_status": (
+                    LOOKUP_STATUS_RATE_LIMITED
+                    if is_rate_limited
+                    else LOOKUP_STATUS_SERVICE_ERROR
+                ),
+                "error_code": st_code,
+                "error": self_test.get("error")
+                or "MyVariant positive-control self-test failed; refusing to report not_found",
+                "request_host": _request_host(self.MYVARIANT_BASE_URL),
+                "query": query_identity,
+                "self_test": self_test,
+            }
+            if "retry" in self_test:
+                failure["retry"] = self_test["retry"]
+            return failure
+
+        params = {
+            "q": effective_query,
+            "fields": fields,
+            "size": limit,
+            "from": offset,
+        }
         if sort:
             params["sort"] = sort
         params.update(self._assembly_params(assembly))
-        label = self.ASSEMBLY_LABELS[assembly]
+
+        response, retry = self._get_with_retry(
+            f"{self.MYVARIANT_BASE_URL}/query", params=params
+        )
+        retried = retry["attempts"] > 1 or bool(retry.get("budget_exceeded"))
+
+        if isinstance(response, BaseException):
+            failure = self._failure(response, label)
+            failure["query"] = query_identity
+            failure["lookup_status"] = (
+                LOOKUP_STATUS_RATE_LIMITED
+                if failure.get("error_code") == "rate_limited"
+                else LOOKUP_STATUS_SERVICE_ERROR
+            )
+            if retried:
+                failure["retry"] = retry
+            return failure
+
+        status_code = getattr(response, "status_code", None)
         try:
-            response = requests.get(
-                f"{self.MYVARIANT_BASE_URL}/query", params=params, timeout=self.timeout
-            )
             response.raise_for_status()
-            result = _paged_query_result(
-                response.json(),
-                offset=offset,
-                limit=limit,
-                source="MyVariant.info",
-            )
-            return {"coordinate_assembly": label, **result}
+            payload = response.json()
         except requests.RequestException as e:
-            return self._failure(e, label)
+            failure = self._failure(e, label)
+            failure["query"] = query_identity
+            if status_code == 400:
+                failure["error_code"] = "invalid_query"
+                failure["lookup_status"] = LOOKUP_STATUS_INVALID_QUERY
+            elif status_code == 429 or failure.get("error_code") == "rate_limited":
+                failure["error_code"] = "rate_limited"
+                failure["lookup_status"] = LOOKUP_STATUS_RATE_LIMITED
+            else:
+                failure["lookup_status"] = LOOKUP_STATUS_SERVICE_ERROR
+            if retried:
+                failure["retry"] = retry
+            return failure
+        except ValueError as e:
+            failure = {
+                "status": "error",
+                "coordinate_assembly": label,
+                "lookup_status": LOOKUP_STATUS_SERVICE_ERROR,
+                "error_code": "invalid_response",
+                "error": f"MyVariant.info API returned invalid JSON: {e}",
+                "request_host": _request_host(self.MYVARIANT_BASE_URL),
+                "query": query_identity,
+            }
+            if retried:
+                failure["retry"] = retry
+            return failure
+
+        if (
+            not isinstance(payload, dict)
+            or payload.get("error")
+            or payload.get("errors")
+            or not isinstance(payload.get("hits"), list)
+            or type(payload.get("total")) is not int
+            or payload["total"] < len(payload["hits"])
+            or any(not isinstance(hit, dict) or not hit for hit in payload["hits"])
+        ):
+            failure = {
+                "status": "error",
+                "coordinate_assembly": label,
+                "lookup_status": LOOKUP_STATUS_SERVICE_ERROR,
+                "error_code": "invalid_response",
+                "error": "MyVariant.info API returned an invalid hits or total",
+                "request_host": _request_host(self.MYVARIANT_BASE_URL),
+                "query": query_identity,
+            }
+            if retried:
+                failure["retry"] = retry
+            return failure
+
+        result = _paged_query_result(
+            payload,
+            offset=offset,
+            limit=limit,
+            source="MyVariant.info",
+        )
+        hits = payload.get("hits", [])
+        total = payload.get("total")
+        has_hits = len(hits) > 0 or (isinstance(total, int) and total > 0)
+
+        if has_hits:
+            lookup_status = LOOKUP_STATUS_FOUND
+        elif is_structured and status_code == 200:
+            # Never report a negative (`not_found`) without a valid positive check.
+            lookup_status = LOOKUP_STATUS_NOT_FOUND
+        else:
+            # Free-text zero-hit search is distinct from variant absence.
+            lookup_status = LOOKUP_STATUS_INVALID_QUERY
+
+        envelope: Dict[str, Any] = {
+            "coordinate_assembly": label,
+            "lookup_status": lookup_status,
+            "query": query_identity,
+            **result,
+        }
+        if self_test is not None:
+            envelope["self_test"] = self_test
+        if not has_hits and not is_structured:
+            envelope["zero_hits_distinct_from_absence"] = True
+            envelope["error_code"] = "free_text_no_hits"
+        if retried:
+            envelope["retry"] = retry
+        return envelope
 
     def _declared_fields_default(self) -> str:
         """The `fields` default this tool instance declares in its schema.

@@ -1082,7 +1082,9 @@ def _review_request(blocking_issues):
     }
 
 
-def test_only_an_explicit_conflict_reaches_the_calculator_blockers():
+def test_only_an_explicit_conflict_reaches_the_calculator_blockers(
+    tmp_path, monkeypatch
+):
     """The skill's whole translation rule, run against the real calculator.
 
     A `conflict` receipt has its `message` carried into `blocking_issues`;
@@ -1122,7 +1124,13 @@ def test_only_an_explicit_conflict_reaches_the_calculator_blockers():
 
     for label, receipt in scenes.items():
         carried = [receipt["message"]] if receipt["status"] == "conflict" else []
-        outcome = _acmg_classification(_review_request(carried))["data"]
+        from helpers.acmg_sources import bind_test_request
+
+        monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+        monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+        outcome = _acmg_classification(bind_test_request(_review_request(carried)))[
+            "data"
+        ]
 
         if receipt["status"] == "conflict":
             assert receipt["message"].startswith(f"{TOOL_NAME} [{receipt['rule']}]: ")

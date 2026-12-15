@@ -62,6 +62,19 @@ OPT_IN = "always_report_executed_query"
 
 _BASE_KEYS = {"count", "total", "query", "source"}
 
+# Published on every article search, hit or miss. The last six arrived with
+# `query_mode`: what was submitted, what was sent, what PubMed ran, and
+# whether the query may be over-constrained. `executed_query` is among them,
+# so it is now present -- as null -- even when NCBI wrote no translation.
+_ALWAYS_PRESENT = _BASE_KEYS | {
+    "submitted_query",
+    "effective_query",
+    "executed_query",
+    "warnings",
+    "suggested_queries",
+    "possible_overconstraint",
+}
+
 # As `PubMedRESTTool._fetch_summaries` builds one from an esummary record.
 ARTICLE = {
     "pmid": "43069355",
@@ -212,17 +225,32 @@ def test_the_regression_zeros_show_what_emptied_them(fixture, submitted, mapping
 
 
 @pytest.mark.parametrize(
-    ("fixture", "submitted"),
+    ("fixture", "submitted", "overconstrained"),
     [
-        ("esearch_kmt2d_and_kabuki_hit", "KMT2D AND Kabuki"),
-        ("esearch_valid_zero_nonkmt2d", "aspirin[Title] AND ..."),
+        ("esearch_kmt2d_and_kabuki_hit", "KMT2D AND Kabuki", False),
+        ("esearch_valid_zero_nonkmt2d", "aspirin[Title] AND ...", True),
     ],
     ids=["hit", "valid-zero"],
 )
-def test_exactly_one_key_is_added_to_an_unaffected_response(fixture, submitted):
+def test_an_unaffected_response_carries_only_the_always_present_keys(
+    fixture, submitted, overconstrained
+):
+    """NCBI altered neither query, so no disclosure key is added: an
+    unaffected response carries exactly the keys every search carries."""
     metadata = _run(_recorded(fixture), query=submitted)["metadata"]
 
-    assert set(metadata) == _BASE_KEYS | {"executed_query"}
+    assert set(metadata) == _ALWAYS_PRESENT
+    assert "query_not_executed_as_submitted" not in metadata
+    assert "warning" not in metadata
+    assert metadata["possible_overconstraint"] is overconstrained
+    if overconstrained:
+        # A valid zero is flagged as possibly over-constrained, without
+        # being called an alteration, and comes with broader queries to try.
+        assert any("no articles" in note for note in metadata["warnings"])
+        assert metadata["suggested_queries"]
+    else:
+        assert metadata["warnings"] == []
+        assert metadata["suggested_queries"] == []
 
 
 @pytest.mark.parametrize(
@@ -239,9 +267,10 @@ def test_no_executed_query_without_a_nonblank_translation(translation):
 
     metadata = _run(esearch_result, query="KMT2D AND Kabuki")["metadata"]
 
-    # A blank cannot be reported as the query that ran, and an empty key would
-    # be noise; the response keeps the shape it had.
-    assert set(metadata) == _BASE_KEYS
+    # A blank cannot be reported as the query that ran. The key is on every
+    # search now, so it says so with null rather than by being absent.
+    assert metadata["executed_query"] is None
+    assert set(metadata) == _ALWAYS_PRESENT
 
 
 # --- what NCBI reports only through the executed query -----------------------
@@ -276,12 +305,15 @@ def test_a_dropped_term_keeps_its_warning_beside_the_executed_query():
         == _recorded("esearch_dropped_term_hits_remain")["querytranslation"]
     )
     assert "zzqxv" not in metadata["executed_query"]
-    assert set(metadata) == _BASE_KEYS | {
-        "executed_query",
+    assert set(metadata) == _ALWAYS_PRESENT | {
         "terms_not_found",
         "query_not_executed_as_submitted",
         "warning",
     }
+    # Hits remain, so the caller is told what was dropped (above) rather than
+    # sent looking for a broader query: a dropped bare term is "no such term",
+    # not a query that was too tight.
+    assert metadata["possible_overconstraint"] is False
 
 
 # --- an upstream error is not a valid empty search ---------------------------

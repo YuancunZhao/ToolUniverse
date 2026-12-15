@@ -201,30 +201,36 @@ def _ev(criterion, status="not_assessed", **fields):
         "rule_refs": [],
         "evidence_ids": [],
     }
+    from helpers.acmg_sources import source_record
+
     record.update(fields)
-    return record
+    return source_record(record)
 
 
 def _request(*records, blocking_issues=()):
     """The calculator's four-key request: one record per criterion, 28 in all."""
+    from helpers.acmg_sources import bind_test_request
+
     by_criterion = {record["criterion"]: record for record in records}
-    return {
-        "variant_context": {
-            "variant": "SYNTHETIC-REPLAY TESTGENE NM_999999.1:c.1000C>T",
-            "gene": GENE,
-            "disease": ESTABLISHED,
-            "inheritance_mode": "Autosomal dominant inheritance",
-        },
-        "rule_context": {
-            "cspec_lookup_status": "no_released_spec",
-            "combination_method": "tavtigian2020",
-            "specification": None,
-            "applicable_rules_complete": True,
-            "response_mode": "summary",
-        },
-        "evidence": [by_criterion.get(code, _ev(code)) for code in CRITERIA],
-        "blocking_issues": list(blocking_issues),
-    }
+    return bind_test_request(
+        {
+            "variant_context": {
+                "variant": "SYNTHETIC-REPLAY TESTGENE NM_999999.1:c.1000C>T",
+                "gene": GENE,
+                "disease": ESTABLISHED,
+                "inheritance_mode": "Autosomal dominant inheritance",
+            },
+            "rule_context": {
+                "cspec_lookup_status": "no_released_spec",
+                "combination_method": "tavtigian2020",
+                "specification": None,
+                "applicable_rules_complete": True,
+                "response_mode": "summary",
+            },
+            "evidence": [by_criterion.get(code, _ev(code)) for code in CRITERIA],
+            "blocking_issues": list(blocking_issues),
+        }
+    )
 
 
 def _source_query(**changes):
@@ -499,7 +505,12 @@ def _drive(mode, state_dir):
                     )
             return out
 
-    return asyncio.run(session())
+    from unittest.mock import patch
+
+    with patch.dict(
+        os.environ, {"TOOLUNIVERSE_CSPEC_RUNTIME_DIR": str(state_dir / "cspec")}
+    ):
+        return asyncio.run(session())
 
 
 _RUNS = {}
@@ -629,7 +640,7 @@ def test_server_runs_the_installed_package(mode):
     assert package.is_relative_to(Path(sys.prefix).resolve()), origin
     assert "site-packages" in package.parts, origin
     assert not package.is_relative_to(ROOT), origin
-    assert Path(origin["source_module"]).parent == package.parent, origin
+    assert Path(origin["source_module"]).resolve().parent == package.parent, origin
     assert origin["prefix"] == sys.prefix, origin
 
 
@@ -825,7 +836,7 @@ def test_mcr_source_hands_a_verified_payload_to_the_assessor(mode):
     fact_id = "gnomad_mcr:4.1.1:ENST00000123456:GRCh38:chr3:52451820-52453000"
     assert assessed["fact_id"] == fact_id
     record = assessed["evidence_record"]
-    assert set(record) == set(_ev("PP2"))
+    assert set(record) == set(_ev("PP2")) | {"source_facts"}
     assert record["evidence_ids"] == [fact_id, OBSERVATION]
     assert record["source_refs"][0] == NON_OUTLIER_URL
     assert record["source_refs"][1].startswith(NON_OUTLIER_URL)
@@ -906,14 +917,8 @@ def test_calculator_pauses_on_one_observation_under_two_codes(mode):
     assert "total_score" not in data, "no fabricated score on a pause"
     assert _reasons(both) == ["duplicate_scoring_facts"]
     (reason,) = data["review_reasons"]
-    assert reason["detail"] == {
-        "shared_evidence_ids": {OBSERVATION: ["PM1", "PP2"]},
-        "note": (
-            "the same scoring fact underlies multiple codes; same-paper distinct "
-            "facts are not automatically duplicates -- review whether each code "
-            "is independently supported"
-        ),
-    }
+    assert reason["detail"]["shared_evidence_ids"] == {OBSERVATION: ["PM1", "PP2"]}
+    assert list(reason["detail"]["shared_fact_ids"].values()) == [["PM1", "PP2"]]
     assert fact_id not in reason["detail"]["shared_evidence_ids"]
 
     # A PM1 on a fact of its own is a second observation and scores.

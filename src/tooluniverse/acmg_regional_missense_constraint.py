@@ -470,7 +470,24 @@ def assess_regional_missense_constraint(arguments: dict[str, Any]) -> dict[str, 
         "source_refs": list(dict.fromkeys(source_refs)),
         "rule_refs": list(result["rule_refs"]),
         "evidence_ids": evidence_ids,
+        "source_facts": [
+            {
+                "source_id": "gnomAD",
+                "subject_id": match[1],
+                "observation_type": "regional_missense_constraint",
+                "observation_id": observation_id,
+            }
+        ],
     }
+    if len(evidence_ids) > 2:
+        evidence_record["source_facts"].append(
+            {
+                "source_id": hotspot["source"],
+                "subject_id": match[1],
+                "observation_type": "hotspot",
+                "observation_id": evidence_ids[-1],
+            }
+        )
     result.update(
         strength=strength,
         points=points if criterion == calibration.pathogenic else -points,

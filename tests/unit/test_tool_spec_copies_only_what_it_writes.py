@@ -25,7 +25,10 @@ def _engine():
             "description": "first tool",
             "type": "RESTTool",
             "test_examples": [{"query": "x"}],
-            "return_schema": {"type": "object", "properties": {"out": {"type": "string"}}},
+            "return_schema": {
+                "type": "object",
+                "properties": {"out": {"type": "string"}},
+            },
             "parameter": {
                 "type": "object",
                 "required": ["gene"],
@@ -71,7 +74,9 @@ def test_openai_format_does_not_write_into_the_loaded_catalogue():
 
     assert set(spec) == {"name", "description", "parameters"}
     spec["parameters"]["properties"]["gene"]["type"] = "tampered"
-    assert tu.all_tool_dict["alpha"]["parameter"]["properties"]["gene"]["type"] == "string"
+    assert (
+        tu.all_tool_dict["alpha"]["parameter"]["properties"]["gene"]["type"] == "string"
+    )
 
 
 def test_prepare_tool_prompts_keeps_four_keys_and_isolates_them():
@@ -82,9 +87,7 @@ def test_prepare_tool_prompts_keeps_four_keys_and_isolates_them():
 
     assert set(prepared[0]) == {"name", "description", "parameter"}
     prepared[0]["parameter"]["properties"]["gene"]["description"] = "tampered"
-    assert (
-        tools[0]["parameter"]["properties"]["gene"]["description"] == "gene symbol"
-    )
+    assert tools[0]["parameter"]["properties"]["gene"]["description"] == "gene symbol"
 
 
 def test_prepare_one_tool_prompt_matches_prepare_tool_prompts():
@@ -92,3 +95,15 @@ def test_prepare_one_tool_prompt_matches_prepare_tool_prompts():
     tool = tu.all_tool_dict["alpha"]
 
     assert tu.prepare_one_tool_prompt(tool) == tu.prepare_tool_prompts([tool])[0]
+
+
+def test_nested_required_fields_survive_single_tool_discovery():
+    engine = _engine()
+    nested = {
+        "type": "object",
+        "properties": {"status": {"type": "string"}},
+        "required": ["status"],
+    }
+    engine.all_tool_dict["alpha"]["parameter"]["properties"]["rule_context"] = nested
+    result = engine.tool_specification("alpha")
+    assert result["parameter"]["properties"]["rule_context"]["required"] == ["status"]

@@ -214,7 +214,7 @@
   },
   {
     "name": "ClinGen_search_dosage_sensitivity",
-    "description": "Search ClinGen dosage sensitivity curations by gene symbol. Returns haploinsufficiency (HI) and triplosensitivity (TS) scores (0-3 scale). Score 3 = Sufficient evidence for dosage pathogenicity. Critical for CNV interpretation. Example: MECP2 has HI score of 3. The `gene` parameter takes an HGNC GENE SYMBOL only: this file carries no coordinate, transcript or ontology index, so a region, an Ensembl id, a RefSeq accession or an HGVS expression is refused with an error rather than answered with an empty result. Resolve a region to symbols first (Ensembl_get_region_features with feature_types='gene').",
+    "description": "Search ClinGen dosage sensitivity curations by gene symbol. Returns haploinsufficiency (HI) and triplosensitivity (TS) scores (0-3 scale) along with explicit `curation_status`: `has_entry` (curated in ClinGen), `no_entry` (HGNC-approved gene symbol with no ClinGen dosage curation), `gene_not_found` (retired/previous symbol, alias, or unrecognized in HGNC), or `unknown` (HGNC identity verification failed). Absence of a dosage entry (`no_entry`) never implies absence of a loss-of-function (LoF) disease mechanism. Score 3 = Sufficient evidence for dosage pathogenicity. Critical for CNV interpretation. Example: MECP2 has HI score of 3. The `gene` parameter takes an HGNC GENE SYMBOL only: this file carries no coordinate, transcript or ontology index, so a region, an Ensembl id, a RefSeq accession or an HGVS expression is refused with an error rather than answered with an empty result. Resolve a region to symbols first (Ensembl_get_region_features with feature_types='gene').",
     "type": "ClinGenTool",
     "parameter": {
       "type": "object",
@@ -1140,7 +1140,7 @@
   },
   {
     "name": "ClinGen_resolve_cspec",
-    "description": "Resolve a gene, MONDO disease and inheritance scene against the current Released ClinGen CSpec index. Returns resolved, no_applicable_spec, unresolved or lookup_failed with a content-addressed resolution_id and public-rule snapshot. Every new interpretation reconfirms the current index; only an explicit snapshot_id replays a historical offline snapshot. Replay returns a distinct content-addressed historical resolution_id with replayed_from bound to the original material, leaves the current snapshot unchanged, and never claims current reconfirmation; pass the returned historical ID to ACMG_calculate_classification. The short response returns combination_method to copy directly into the calculator: cspec_combination_v1 when the version-bound page carries the official Rules for Combining Criteria table, gn019_point_v1 for the verified GN019 2.1 rule set 635003681, or tavtigian2020 for no_applicable_spec. A rule set with no index gene binding is judged by the title of its own panel on the page bound to its version: scope_exclusions lists each known-inapplicable rule set with that evidence (a mitochondrial-only rule set is never applicable to a nuclear gene), while any candidate whose scope cannot be verified leaves the resolution unresolved. Every document the selected rule set references under Files & Images is fetched from the official provider, hashed and reported under attachments with page_version and document_version kept apart; a required document that is unavailable leaves the resolution unresolved. Includes verifiable API, same-version official-page and assertion-method provenance. Optional criterion expansion is off by default.",
+    "description": "Resolve a gene, MONDO disease and inheritance scene against the current Released ClinGen CSpec index. Returns resolved, no_applicable_spec, unresolved or lookup_failed with a content-addressed resolution_id and public-rule snapshot. Every new interpretation reconfirms the current index; only an explicit snapshot_id replays a historical offline snapshot. Replay returns a distinct content-addressed historical resolution_id with replayed_from bound to the original material, leaves the current snapshot unchanged, and never claims current reconfirmation; pass the returned historical ID to ACMG_calculate_classification. The short response returns combination_method to copy directly into the calculator: cspec_combination_v1 when the version-bound page carries the official Rules for Combining Criteria table, gn019_point_v1 for the verified GN019 2.1 rule set 635003681, or tavtigian2020 for no_applicable_spec. A rule set with no index gene binding is judged by the title of its own panel on the page bound to its version: scope_exclusions lists each known-inapplicable rule set with that evidence (a mitochondrial-only rule set is never applicable to a nuclear gene), while any candidate whose scope cannot be verified leaves the resolution unresolved. Every document the selected rule set references under Files & Images is fetched from the official provider, hashed and reported under attachments with page_version and document_version kept apart; a required document that is unavailable leaves the resolution unresolved. Includes verifiable API, same-version official-page and assertion-method provenance. Optional criterion expansion is off by default. Snapshot storage follows TOOLUNIVERSE_CSPEC_RUNTIME_DIR > TOOLUNIVERSE_CACHE_DIR/cspec_runtime > XDG_CACHE_HOME/tooluniverse/cspec_runtime > ~/.tooluniverse/cspec_runtime; an unwritable directory returns a structured cspec_cache_unwritable error with degraded=true, path and guidance. Transient TLS EOF, timeout and connection-reset failures on the index lookup are retried briefly without disabling TLS verification; persistent failures return lookup_failed with degraded=true, error_code, retryable, retry backoff accounting and guidance. Set include_receipt=true to also export data.resolution_receipt as portable versioned JSON for cross-process verification via import_cspec_receipt.",
     "type": "ClinGenTool",
     "parameter": {
       "type": "object",
@@ -1164,6 +1164,10 @@
         "snapshot_id": {
           "type": ["string", "null"],
           "description": "Optional prior resolution_id for an explicitly historical, offline replay. The response carries a distinct historical resolution_id; use that returned ID for downstream calculator calls."
+        },
+        "include_receipt": {
+          "type": ["boolean", "null"],
+          "description": "Optional boolean (default false). When true on a current resolved or no_applicable_spec result, attaches the verified snapshot as portable JSON under data.resolution_receipt for cross-process import; historical replays return null."
         }
       },
       "required": ["gene"]
@@ -1203,6 +1207,65 @@
           "description": "Original current resolution_id; present only on an independently verifiable historical replay receipt."
         },
         "snapshot_reused": {"type": "boolean"},
+        "resolution_receipt": {
+          "type": ["object", "null"],
+          "description": "Portable versioned JSON receipt (receipt_format='tooluniverse.cspec.resolution_receipt', receipt_version=1) present when include_receipt=true on a current resolved or no_applicable_spec result; null on historical replays."
+        },
+        "degraded": {
+          "type": "boolean",
+          "description": "Present and true on lookup_failed responses: no classification may be derived from a degraded resolution."
+        },
+        "error_code": {
+          "type": "string",
+          "enum": [
+            "tls_eof",
+            "timeout",
+            "connection_error",
+            "tls_error",
+            "name_resolution",
+            "rate_limited",
+            "server_error",
+            "http_error",
+            "invalid_response",
+            "index_structure",
+            "request_failed",
+            "snapshot_unavailable",
+            "snapshot_invalid",
+            "snapshot_scene_mismatch"
+          ],
+          "description": "Machine-readable failure category on lookup_failed responses."
+        },
+        "retryable": {
+          "type": "boolean",
+          "description": "Whether repeating the lookup later may succeed (present on lookup_failed)."
+        },
+        "retry": {
+          "type": "object",
+          "description": "Bounded retry accounting and backoff advice on lookup_failed responses.",
+          "properties": {
+            "attempted": {"type": "integer"},
+            "max_attempts": {"type": "integer"},
+            "exhausted": {"type": "boolean"},
+            "waited_seconds": {"type": "number"},
+            "backoff_seconds": {
+              "type": "array",
+              "items": {"type": "number"}
+            },
+            "retry_after_seconds": {"type": ["number", "null"]}
+          },
+          "required": [
+            "attempted",
+            "max_attempts",
+            "exhausted",
+            "waited_seconds",
+            "backoff_seconds",
+            "retry_after_seconds"
+          ]
+        },
+        "guidance": {
+          "type": "string",
+          "description": "Actionable next-step guidance on lookup_failed responses."
+        },
         "scope_exclusions": {
           "type": "array",
           "description": "Rule sets judged inapplicable for the gene from a registered scope statement on their version-bound page. Each entry carries specification_id, version, rule_set_id, scope, scope_statement and a verification block (basis, status verified or page_unavailable, page_url, displayed_version, page_sha256). Absent when none was considered."

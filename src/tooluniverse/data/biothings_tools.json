@@ -385,7 +385,7 @@
       "properties": {
         "query": {
           "type": "string",
-          "description": "Search query. Examples: 'rs58991260' (rsID), 'chr2:128318254' (a position: every ALT filed there, in the requested assembly), 'clinvar.gene.symbol:BRCA1' (gene in ClinVar), 'cadd.phred:>30' (high CADD score). An HGVS id as the whole query does not reliably select a record (0 hits for every id checked on 2026-12-07); fetch an id with MyVariant_get_variant_annotation instead."
+          "description": "Search query. For a ClinVar Variation ID, use 'clinvar.variant_id:846620'; standalone 'clinvar.846620' and unversioned 'VCV000846620' are accepted aliases. Examples: 'rs58991260' (rsID), 'chr2:128318254' (a position: every ALT filed there, in the requested assembly), 'clinvar.gene.symbol:BRCA1' (gene in ClinVar), 'cadd.phred:>30' (high CADD score). An HGVS id as the whole query does not reliably select a record (0 hits for every id checked on 2026-12-07); fetch an id with MyVariant_get_variant_annotation instead. Every response carries `lookup_status` (`found`, `not_found`, `invalid_query`, `service_error`, `rate_limited`), `query` identity, and `self_test` status; free-text zero-hit queries are kept distinct from variant absence."
         },
         "fields": {
           "type": "string",
@@ -788,9 +788,16 @@
                 "connection_error",
                 "http_error",
                 "invalid_response",
-                "request_failed"
+                "request_failed",
+                "rate_limited",
+                "invalid_query",
+                "invalid_assembly",
+                "self_test_failed",
+                "self_test_mismatch",
+                "self_test_unconfigured",
+                "free_text_no_hits"
               ],
-              "description": "Present when the request itself failed. Absent when an argument was rejected before any request was made."
+              "description": "Present when the request itself failed or was rejected by MyVariant_query_variants."
             },
             "request_host": {
               "type": "string",
@@ -1180,9 +1187,16 @@
                 "connection_error",
                 "http_error",
                 "invalid_response",
-                "request_failed"
+                "request_failed",
+                "rate_limited",
+                "invalid_query",
+                "invalid_assembly",
+                "self_test_failed",
+                "self_test_mismatch",
+                "self_test_unconfigured",
+                "free_text_no_hits"
               ],
-              "description": "Present when the request itself failed. Absent when an argument was rejected before any request was made."
+              "description": "Present when the request itself failed or was rejected by MyVariant_query_variants."
             },
             "request_host": {
               "type": "string",
@@ -2706,9 +2720,16 @@
                 "connection_error",
                 "http_error",
                 "invalid_response",
-                "request_failed"
+                "request_failed",
+                "rate_limited",
+                "invalid_query",
+                "invalid_assembly",
+                "self_test_failed",
+                "self_test_mismatch",
+                "self_test_unconfigured",
+                "free_text_no_hits"
               ],
-              "description": "Present when the request itself failed. Absent when an argument was rejected before any request was made."
+              "description": "Present when the request itself failed or was rejected by MyVariant_query_variants."
             },
             "request_host": {
               "type": "string",

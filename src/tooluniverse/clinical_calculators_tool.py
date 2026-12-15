@@ -19,6 +19,16 @@ from .acmg_ps4_lrcalc import assess_ps4_lrcalc
 from .acmg_recalculate import recalculate_classification
 from .acmg_regional_missense_constraint import assess_regional_missense_constraint
 from .acmg_scene_preflight import check_gene_disease_scene
+from .acmg_semantic_validation import (
+    assay_review,
+    generic_frequency_reasons,
+    missing_source_facts_criteria,
+    shared_source_facts,
+    split_blocking_issues,
+    strength_violations,
+    validate_assay_type,
+    validate_source_facts_structure,
+)
 from .base_tool import BaseTool
 from .cspec_calculator_runtime import (
     _resolution_block,
@@ -873,9 +883,16 @@ _ACMG_EVIDENCE_KEYS = (
     "rule_refs",
     "evidence_ids",
 )
-# 2026-11-03: the one sanctioned optional evidence field -- the raw SVI
-# point-table value for a met PP1/PP4 record (see the scoring loop).
-_ACMG_EVIDENCE_OPTIONAL_KEYS = ("svi_points", "frequency_observation_ids")
+# Optional fields on an evidence record: raw Biesecker 2024 svi_points on met
+# PP1/PP4, gnomAD frequency_observation_ids on met frequency criteria,
+# structured source_facts (mandatory on every met record), and assay_type
+# (mandatory on every met PS3/BS3 record).
+_ACMG_EVIDENCE_OPTIONAL_KEYS = (
+    "svi_points",
+    "frequency_observation_ids",
+    "source_facts",
+    "assay_type",
+)
 _ACMG_CSPEC_STATUSES = frozenset(
     {"released_spec_found", "no_released_spec", "unresolved", "failed"}
 )
@@ -914,8 +931,32 @@ def _acmg_misfiled(names) -> str:
     return " Field names in this workflow: " + "; ".join(hints) + "." if hints else ""
 
 
-def _acmg_error(message: str) -> ValueError:
-    return ValueError(f"ACMG_calculate_classification: {message}")
+class _AcmgValidationError(ValueError):
+    """Structurally illegal ACMG input, optionally carrying structured details."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: Optional[str] = None,
+        error_details: Optional[Dict[str, Any]] = None,
+    ):
+        super().__init__(message)
+        self.error_code = error_code
+        self.error_details = error_details
+
+
+def _acmg_error(
+    message: str,
+    *,
+    error_code: Optional[str] = None,
+    error_details: Optional[Dict[str, Any]] = None,
+) -> _AcmgValidationError:
+    return _AcmgValidationError(
+        f"ACMG_calculate_classification: {message}",
+        error_code=error_code,
+        error_details=error_details,
+    )
 
 
 def _acmg_num(value: float):
@@ -978,8 +1019,78 @@ def _acmg_envelope(data: Dict[str, Any]) -> Dict[str, Any]:
 
 def _acmg_finish(data: Dict[str, Any], response_mode: str) -> Dict[str, Any]:
     if response_mode == "summary":
-        data = summarize_result(data)
+        summary = summarize_result(data)
+        for key in ("warnings", "historical", "degraded"):
+            if key in data:
+                summary[key] = data[key]
+        data = summary
     return _acmg_envelope(data)
+
+
+def _load_acmg_resolution_snapshot(
+    resolution_id: Optional[str], resolution_receipt: Any
+):
+    """Load or import a verified CSpec snapshot, or return a review reason."""
+    if resolution_receipt is not None:
+        try:
+            from .cspec_runtime import import_cspec_receipt
+        except ImportError as exc:
+            return None, {
+                "reason": "cspec_receipt_import_unavailable",
+                "detail": f"cspec_runtime.import_cspec_receipt is unavailable: {exc}",
+            }
+        try:
+            snapshot = import_cspec_receipt(resolution_receipt)
+        except (ValueError, OSError) as exc:
+            return None, {
+                "reason": "cspec_receipt_invalid",
+                "detail": str(exc),
+                "error_code": getattr(exc, "code", "receipt_invalid"),
+                "retryable": getattr(exc, "retryable", False),
+            }
+        if not isinstance(snapshot, dict) or not isinstance(
+            snapshot.get("response"), dict
+        ):
+            return None, {
+                "reason": "cspec_receipt_invalid",
+                "detail": "imported CSpec receipt did not return a valid snapshot",
+            }
+        snapshot_id = snapshot.get("resolution_id") or snapshot["response"].get(
+            "resolution_id"
+        )
+        if not isinstance(snapshot_id, str) or not snapshot_id.strip():
+            return None, {
+                "reason": "cspec_receipt_invalid",
+                "detail": "imported CSpec receipt snapshot is missing resolution_id",
+            }
+        if resolution_id is not None and resolution_id != snapshot_id:
+            return None, {
+                "reason": "cspec_receipt_resolution_mismatch",
+                "detail": (
+                    f"rule_context.resolution_id ({resolution_id!r}) does not "
+                    f"match imported resolution_receipt ({snapshot_id!r})"
+                ),
+                "expected": snapshot_id,
+                "received": resolution_id,
+            }
+        return snapshot, None
+
+    if not isinstance(resolution_id, str) or not resolution_id.strip():
+        return None, {
+            "reason": "cspec_resolution_missing",
+            "detail": (
+                "All ACMG classifications require a verified "
+                "ClinGen_resolve_cspec resolution_id or resolution_receipt"
+            ),
+        }
+    try:
+        snapshot = load_cspec_snapshot(resolution_id)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        return None, {
+            "reason": "cspec_resolution_unavailable",
+            "detail": str(exc),
+        }
+    return snapshot, None
 
 
 def _acmg_common_review_reasons(
@@ -988,14 +1099,18 @@ def _acmg_common_review_reasons(
     specification,
     rules_complete,
     combination_method,
-    resolution_id,
-    blocking_issues,
+    has_receipt,
+    material_blocking_issues,
     met_records,
+    assay_reasons,
 ):
     reasons = []
-    if blocking_issues:
+    if material_blocking_issues:
         reasons.append(
-            {"reason": "blocking_issues_present", "detail": list(blocking_issues)}
+            {
+                "reason": "blocking_issues_present",
+                "detail": list(material_blocking_issues),
+            }
         )
     if incomplete_context:
         reasons.append(
@@ -1025,14 +1140,20 @@ def _acmg_common_review_reasons(
                 "detail": "applicable_rules_complete is false",
             }
         )
-    if cspec_status == "released_spec_found" and not resolution_id:
+    if not has_receipt:
         reasons.append(
             {
                 "reason": "cspec_resolution_missing",
-                "detail": "Released CSpec classification requires a verified resolution_id",
+                "detail": (
+                    "All ACMG classifications require a verified "
+                    "ClinGen_resolve_cspec resolution_id or resolution_receipt"
+                ),
             }
         )
-        if combination_method not in {_ACMG_METHOD, "cspec_combination_v1"}:
+        if cspec_status == "released_spec_found" and combination_method not in {
+            _ACMG_METHOD,
+            "cspec_combination_v1",
+        }:
             reasons.append(
                 {
                     "reason": "unsupported_combination_method",
@@ -1052,18 +1173,42 @@ def _acmg_common_review_reasons(
                 "detail": f"BA1 conflicts with pathogenic evidence: {', '.join(pathogenic)}",
             }
         )
-    fact_owners = {}
+    missing_facts = missing_source_facts_criteria(met_records)
+    if missing_facts:
+        reasons.append(
+            {
+                "reason": "missing_source_facts",
+                "affected_criteria": missing_facts,
+                "detail": (
+                    "every met criterion requires non-empty structured "
+                    "source_facts ({source_id, subject_id, observation_type, "
+                    "observation_id}); "
+                    f"missing on: {', '.join(missing_facts)}"
+                ),
+            }
+        )
+    shared_facts = shared_source_facts(met_records)
+    fact_owners: Dict[str, List[str]] = {}
     for record in met_records:
         for fact in dict.fromkeys(record["evidence_ids"]):
             fact_owners.setdefault(str(fact), []).append(record["criterion"])
     duplicates = {fact: codes for fact, codes in fact_owners.items() if len(codes) > 1}
-    if duplicates:
+    if shared_facts or duplicates:
+        detail: Dict[str, Any] = {}
+        if shared_facts:
+            detail["shared_fact_ids"] = {
+                fact_id: entry["criteria"] for fact_id, entry in shared_facts.items()
+            }
+            detail["shared_source_facts"] = shared_facts
+        if duplicates:
+            detail["shared_evidence_ids"] = duplicates
         reasons.append(
             {
                 "reason": "duplicate_scoring_facts",
-                "detail": {"shared_evidence_ids": duplicates},
+                "detail": detail,
             }
         )
+    reasons.extend(assay_reasons)
     return reasons
 
 
@@ -1155,6 +1300,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
         "applicable_rules_complete",
         "combination_method",
         "resolution_id",
+        "resolution_receipt",
         "response_mode",
     )
     missing_rc = [k for k in _ACMG_RC_KEYS[:4] if k not in rule_context]
@@ -1166,6 +1312,8 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
             f"unexpected rule_context field(s): {', '.join(sorted(extra_rc))}"
             f"{_acmg_misfiled(extra_rc)}"
         )
+    resolution_id = rule_context.get("resolution_id")
+    resolution_receipt = rule_context.get("resolution_receipt")
     cspec_status = rule_context["cspec_lookup_status"]
     if not isinstance(cspec_status, str) or cspec_status not in (_ACMG_CSPEC_STATUSES):
         raise _acmg_error(
@@ -1220,14 +1368,12 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
             "'no_released_spec' requires specification=null"
         )
 
-    blocking_issues = a["blocking_issues"]
-    if not isinstance(blocking_issues, list):
-        raise _acmg_error("blocking_issues must be a list of strings")
-    for issue in blocking_issues:
-        if not isinstance(issue, str) or not issue.strip():
-            raise _acmg_error(
-                f"blocking_issues entries must be non-blank strings, got {issue!r}"
-            )
+    try:
+        material_blocking, info_warnings = split_blocking_issues(
+            a["blocking_issues"], _ACMG_CRITERIA
+        )
+    except ValueError as exc:
+        raise _acmg_error(str(exc)) from exc
 
     evidence = a["evidence"]
     if not isinstance(evidence, list):
@@ -1282,42 +1428,6 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                         f"{criterion}: every {ref_key} entry must be a "
                         f"non-blank string, got {ref!r}"
                     )
-        if status != "met":
-            if item["strength"] is not None:
-                raise _acmg_error(
-                    f"{criterion}: strength must be null unless status is 'met'"
-                )
-        else:
-            if criterion in _ACMG_RETIRED:
-                raise _acmg_error(
-                    f"{criterion} is retired (ClinGen SVI PP5/BP6 retirement) "
-                    "and cannot be met or scored; record it as 'deprecated' "
-                    "or 'not_applicable'"
-                )
-            strength = item["strength"]
-            if criterion == "BA1":
-                if strength is not None and not (
-                    isinstance(strength, str) and strength == "StandAlone"
-                ):
-                    raise _acmg_error(
-                        "BA1 applies only at stand-alone strength; it does "
-                        "not convert to points"
-                    )
-            elif not isinstance(strength, str) or strength not in (
-                _ACMG_STRENGTH_POINTS
-            ):
-                raise _acmg_error(
-                    f"{criterion}: 'met' requires one of "
-                    f"{sorted(_ACMG_STRENGTH_POINTS)} (or 'StandAlone' for "
-                    f"BA1 only), got {strength!r}"
-                )
-            if not rationale.strip():
-                raise _acmg_error(f"{criterion}: 'met' requires a non-empty rationale")
-            for ref_key in ("source_refs", "rule_refs", "evidence_ids"):
-                if not item[ref_key]:
-                    raise _acmg_error(
-                        f"{criterion}: 'met' requires non-empty {ref_key}"
-                    )
         if "frequency_observation_ids" in item:
             observation_ids = item["frequency_observation_ids"]
             if not isinstance(observation_ids, list) or any(
@@ -1327,6 +1437,53 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                 raise _acmg_error(
                     f"{criterion}: frequency_observation_ids must be a list of non-blank strings"
                 )
+        seen[criterion] = item
+    absent_codes = sorted(_ACMG_CRITERIA - set(seen))
+    if absent_codes:
+        raise _acmg_error(f"missing evidence record(s): {', '.join(absent_codes)}")
+
+    for item in evidence:
+        criterion = item["criterion"]
+        if item["status"] == "met" and criterion in _ACMG_RETIRED:
+            raise _acmg_error(
+                f"{criterion} is retired (ClinGen SVI PP5/BP6 retirement) "
+                "and cannot be met or scored; record it as 'deprecated' "
+                "or 'not_applicable'"
+            )
+
+    # Aggregate every invalid strength across all 28 records in one error so a
+    # caller does not have to fix non-met strengths one round-trip at a time.
+    bad_strengths = strength_violations(
+        evidence,
+        frozenset(_ACMG_STRENGTH_POINTS),
+        _ACMG_RETIRED,
+        _ACMG_CRITERIA,
+        _ACMG_STATUSES,
+    )
+    if bad_strengths:
+        summary = "; ".join(f"{v['field']} ({v['message']})" for v in bad_strengths)
+        raise _acmg_error(
+            f"invalid strength on {len(bad_strengths)} record(s): {summary}",
+            error_code="invalid_evidence_strength",
+            error_details={"violations": bad_strengths},
+        )
+
+    for item in evidence:
+        criterion = item["criterion"]
+        status = item["status"]
+        if status == "met":
+            if not item["rationale"].strip():
+                raise _acmg_error(f"{criterion}: 'met' requires a non-empty rationale")
+            for ref_key in ("source_refs", "rule_refs", "evidence_ids"):
+                if not item[ref_key]:
+                    raise _acmg_error(
+                        f"{criterion}: 'met' requires non-empty {ref_key}"
+                    )
+        try:
+            validate_source_facts_structure(criterion, item)
+            validate_assay_type(criterion, status, item)
+        except ValueError as exc:
+            raise _acmg_error(str(exc)) from exc
         # 2026-11-03: met PP1/PP4 records may carry their raw SVI
         # point-table value (Biesecker et al., AJHG 2024;111:24-38,
         # Tables 2/3) in svi_points -- fractional values the strength
@@ -1356,68 +1513,90 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                     f"{criterion}: svi_points must be a positive finite "
                     f"number (raw SVI table value), got {svi_value!r}"
                 )
-        seen[criterion] = item
-    absent_codes = sorted(_ACMG_CRITERIA - set(seen))
-    if absent_codes:
-        raise _acmg_error(f"missing evidence record(s): {', '.join(absent_codes)}")
 
     # ---- Everything below sees structurally valid input ------------------ #
-    resolution_id = rule_context.get("resolution_id")
-    generic_resolution = None
+    met_records = [
+        seen[c] for c in sorted(_ACMG_CRITERIA) if seen[c]["status"] == "met"
+    ]
+    assay_reasons, assay_warnings = assay_review(met_records)
+    warnings = info_warnings + assay_warnings
+
+    def _with_warnings(payload: Dict[str, Any]) -> Dict[str, Any]:
+        if warnings:
+            payload["warnings"] = list(warnings)
+        return payload
+
+    has_receipt = resolution_receipt is not None or (
+        resolution_id is not None
+        and (not isinstance(resolution_id, str) or bool(resolution_id.strip()))
+    )
     common_reasons = _acmg_common_review_reasons(
         incomplete_context,
         cspec_status,
         specification,
         rules_complete,
         combination_method,
-        resolution_id,
-        blocking_issues,
-        [seen[c] for c in sorted(_ACMG_CRITERIA) if seen[c]["status"] == "met"],
+        has_receipt,
+        material_blocking,
+        met_records,
+        assay_reasons,
     )
-    if common_reasons and (resolution_id or cspec_status == "released_spec_found"):
+    if common_reasons:
+        paused: Dict[str, Any] = {
+            "variant_context": variant_context,
+            "rule_context": rule_context,
+            "evidence": evidence,
+            "classification_status": "needs_review",
+            "classification": None,
+            "review_reasons": common_reasons,
+        }
+        if cspec_status == "failed":
+            paused["degraded"] = True
+        return _acmg_finish(_with_warnings(paused), response_mode)
+
+    snapshot, receipt_reason = _load_acmg_resolution_snapshot(
+        resolution_id, resolution_receipt
+    )
+    if receipt_reason is not None:
         return _acmg_finish(
-            {
-                "variant_context": variant_context,
-                "rule_context": rule_context,
-                "evidence": evidence,
-                "classification_status": "needs_review",
-                "classification": None,
-                "review_reasons": common_reasons,
-            },
-            response_mode,
-        )
-    if resolution_id:
-        try:
-            snapshot = load_cspec_snapshot(resolution_id)
-        except (FileNotFoundError, ValueError) as exc:
-            return _acmg_finish(
+            _with_warnings(
                 {
                     "classification_status": "needs_review",
                     "classification": None,
-                    "review_reasons": [
-                        {
-                            "reason": "cspec_resolution_unavailable",
-                            "detail": str(exc),
-                        }
-                    ],
+                    "review_reasons": [receipt_reason],
+                    "degraded": True,
                     "variant_context": variant_context,
                     "rule_context": rule_context,
                     "evidence": evidence,
-                },
-                response_mode,
-            )
-        resolution_response = snapshot["response"]
-        # A field that is not an exact identifier cannot be compared with the
-        # receipt at all: that is a malformed request, not a classification
-        # pause, and it is reported as an error naming the fields to copy. An
-        # exact identifier that differs is a genuine mismatch and stays a
-        # review reason (2026-12-07: both used to collapse into the same
-        # "does not match the verified resolution scene" pause).
-        binding = scene_binding_diagnostic(snapshot, variant_context)
-        if binding and binding["kind"] == "format":
-            raise _acmg_error(binding["message"])
-        if binding:
-            return _acmg_finish(
+                }
+            ),
+            response_mode,
+        )
+
+    resolution_response = snapshot["response"]
+    # A field that is not an exact identifier cannot be compared with the
+    # receipt at all: that is a malformed request, not a classification
+    # pause, and it is reported as an error naming the fields to copy,
+    # carrying the structured scene binding details alongside the text. An
+    # exact identifier that differs is a genuine mismatch and stays a
+    # review reason.
+    binding = scene_binding_diagnostic(snapshot, variant_context)
+    if binding and binding["kind"] == "format":
+        raise _acmg_error(
+            binding["message"],
+            error_code="cspec_scene_binding_mismatch",
+            error_details={
+                "reason": "cspec_scene_binding_mismatch",
+                "kind": "format",
+                "field": binding["field"],
+                "expected": binding["expected"],
+                "received": binding["received"],
+                "resolution_scene": binding["scene"],
+            },
+        )
+    if binding:
+        return _acmg_finish(
+            _with_warnings(
                 {
                     "classification_status": "needs_review",
                     "classification": None,
@@ -1434,12 +1613,46 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                     "variant_context": variant_context,
                     "rule_context": rule_context,
                     "evidence": evidence,
-                },
-                response_mode,
-            )
-        if resolution_response["resolution_status"] == "no_applicable_spec":
-            if cspec_status != "no_released_spec":
-                return _acmg_finish(
+                }
+            ),
+            response_mode,
+        )
+
+    if resolution_response.get("historical") is True:
+        return _acmg_finish(
+            _with_warnings(
+                {
+                    "classification_status": "needs_review",
+                    "classification": None,
+                    "historical": True,
+                    "degraded": True,
+                    "resolution": _resolution_block(snapshot),
+                    "review_reasons": [
+                        {
+                            "reason": "historical_snapshot",
+                            "detail": (
+                                "historical CSpec replay snapshots cannot be "
+                                "used for formal classification because current "
+                                "index applicability is not reconfirmed; re-run "
+                                "ClinGen_resolve_cspec without snapshot_id"
+                            ),
+                            "resolution_id": resolution_response.get("resolution_id"),
+                            "replayed_from": resolution_response.get("replayed_from"),
+                        }
+                    ],
+                    "variant_context": variant_context,
+                    "rule_context": rule_context,
+                    "evidence": evidence,
+                }
+            ),
+            response_mode,
+        )
+
+    resolution_status = resolution_response.get("resolution_status")
+    if resolution_status == "no_applicable_spec":
+        if cspec_status != "no_released_spec":
+            return _acmg_finish(
+                _with_warnings(
                     {
                         "classification_status": "needs_review",
                         "classification": None,
@@ -1452,16 +1665,18 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                         "variant_context": variant_context,
                         "rule_context": rule_context,
                         "evidence": evidence,
-                    },
-                    response_mode,
-                )
-            generic_resolution = _resolution_block(snapshot)
-        else:
-            if specification is not None:
-                if specification["id"] != resolution_response.get(
-                    "spec_id"
-                ) or specification["version"] != resolution_response.get("version"):
-                    return _acmg_finish(
+                    }
+                ),
+                response_mode,
+            )
+        generic_resolution = _resolution_block(snapshot)
+    elif resolution_status == "resolved":
+        if specification is not None:
+            if specification["id"] != resolution_response.get(
+                "spec_id"
+            ) or specification["version"] != resolution_response.get("version"):
+                return _acmg_finish(
+                    _with_warnings(
                         {
                             "classification_status": "needs_review",
                             "classification": None,
@@ -1474,22 +1689,42 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                             "variant_context": variant_context,
                             "rule_context": rule_context,
                             "evidence": evidence,
-                        },
-                        response_mode,
-                    )
-            runtime_result = execute_resolution_snapshot(
-                snapshot, evidence, combination_method, variant_context
-            )
-            runtime_result.update(
+                        }
+                    ),
+                    response_mode,
+                )
+        runtime_result = execute_resolution_snapshot(
+            snapshot, evidence, combination_method, variant_context
+        )
+        runtime_result.update(
+            {
+                "variant_context": variant_context,
+                "rule_context": rule_context,
+                "evidence": evidence,
+            }
+        )
+        return _acmg_finish(_with_warnings(runtime_result), response_mode)
+    else:
+        non_exec: Dict[str, Any] = {
+            "classification_status": "needs_review",
+            "classification": None,
+            "review_reasons": [
                 {
-                    "variant_context": variant_context,
-                    "rule_context": rule_context,
-                    "evidence": evidence,
+                    "reason": "cspec_applicability_unresolved",
+                    "detail": (
+                        "resolution snapshot has non-executable "
+                        f"resolution_status {resolution_status!r}"
+                    ),
                 }
-            )
-            return _acmg_finish(runtime_result, response_mode)
+            ],
+            "variant_context": variant_context,
+            "rule_context": rule_context,
+            "evidence": evidence,
+        }
+        if resolution_status == "lookup_failed":
+            non_exec["degraded"] = True
+        return _acmg_finish(_with_warnings(non_exec), response_mode)
 
-    met_records = [seen[c] for c in sorted(_ACMG_CRITERIA) if seen[c]["status"] == "met"]
     ba1 = next((m for m in met_records if m["criterion"] == "BA1"), None)
     scored = [
         m for m in met_records if m["criterion"] != "BA1"
@@ -1654,65 +1889,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
         base["locus_evidence"] = locus_evidence
 
     review_reasons: List[Dict[str, Any]] = []
-    if blocking_issues:
-        review_reasons.append(
-            {
-                "reason": "blocking_issues_present",
-                "detail": list(blocking_issues),
-            }
-        )
-    if incomplete_context:
-        review_reasons.append(
-            {
-                "reason": "incomplete_variant_context",
-                "detail": {
-                    "blank_or_null_fields": incomplete_context,
-                    "note": (
-                        "disease/inheritance_mode are unrecorded; the review "
-                        "is kept but no formal classification is issued"
-                    ),
-                },
-            }
-        )
-    if cspec_status == "released_spec_found" and specification is None:
-        review_reasons.append(
-            {
-                "reason": "missing_specification_identity",
-                "detail": (
-                    "cspec_lookup_status is 'released_spec_found' but "
-                    "specification is null; re-run ClinGen_search_cspec and "
-                    "carry the chosen specification's id, version, "
-                    "source_url and vcep"
-                ),
-            }
-        )
-    if cspec_status in ("unresolved", "failed"):
-        review_reasons.append(
-            {
-                "reason": "cspec_applicability_unresolved",
-                "detail": (
-                    f"cspec_lookup_status is '{cspec_status}'; whether a "
-                    "Released specification applies must be settled before "
-                    "classification"
-                ),
-            }
-        )
-    if rules_complete is False:
-        review_reasons.append(
-            {
-                "reason": "incomplete_specification_material",
-                "detail": (
-                    "applicable_rules_complete is false: the materials the "
-                    "rules being applied depend on -- for a CSpec, the "
-                    "official page, attachments, and assertion method; "
-                    "under generic ACMG/AMP + SVI rules, the reference "
-                    "material each assessment relies on -- have not been "
-                    "fully verified. Complete the review before "
-                    "classifying; do not proceed on an unfinished material "
-                    "basis"
-                ),
-            }
-        )
+    review_reasons.extend(generic_frequency_reasons(met_records, variant_context))
     if combination_method != _ACMG_METHOD:
         review_reasons.append(
             {
@@ -1724,45 +1901,6 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                     "caps or alternative thresholds); the evidence is kept "
                     "for expert review"
                 ),
-            }
-        )
-    if ba1 is not None and any(
-        c["direction"] == "pathogenic" and c["points"] > 0 for c in contributions
-    ):
-        conflicting = [
-            c["criterion"] for c in contributions if c["direction"] == "pathogenic"
-        ]
-        review_reasons.append(
-            {
-                "reason": "ba1_pathogenic_conflict",
-                "detail": (
-                    "BA1 (stand-alone benign) conflicts with pathogenic "
-                    f"evidence: {', '.join(conflicting)}; resolve the "
-                    "conflict before classifying"
-                ),
-            }
-        )
-    fact_owners: Dict[str, List[str]] = {}
-    for record in scored:
-        # dict.fromkeys deduplicates WITHIN one record, preserving order: a
-        # repeated reference inside a single criterion is not double
-        # counting, and the owner list must name each criterion once.
-        for fact in dict.fromkeys(record["evidence_ids"]):
-            fact_owners.setdefault(str(fact), []).append(record["criterion"])
-    duplicates = {fact: codes for fact, codes in fact_owners.items() if len(codes) > 1}
-    if duplicates:
-        review_reasons.append(
-            {
-                "reason": "duplicate_scoring_facts",
-                "detail": {
-                    "shared_evidence_ids": duplicates,
-                    "note": (
-                        "the same scoring fact underlies multiple codes; "
-                        "same-paper distinct facts are not automatically "
-                        "duplicates -- review whether each code is "
-                        "independently supported"
-                    ),
-                },
             }
         )
     # SVI combination caps the fixed integrator can enforce by code identity.
@@ -1840,7 +1978,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
             "Provisional point breakdown is retained for the reviewer but "
             "is not a classification."
         )
-        return _acmg_finish(base, response_mode)
+        return _acmg_finish(_with_warnings(base), response_mode)
 
     if ba1 is not None:
         base.update(
@@ -1849,7 +1987,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
             total_score=None,
             ba1_standalone=True,
         )
-        return _acmg_finish(base, response_mode)
+        return _acmg_finish(_with_warnings(base), response_mode)
 
     base.update(
         classification_status="computed",
@@ -1857,7 +1995,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
         total_score=_acmg_num(total),
         ba1_standalone=False,
     )
-    return _acmg_finish(base, response_mode)
+    return _acmg_finish(_with_warnings(base), response_mode)
 
 
 _DISPATCH: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
@@ -1898,6 +2036,13 @@ class ClinicalCalculatorTool(BaseTool):
             }
         try:
             return handler(arguments or {})
+        except _AcmgValidationError as e:
+            response: Dict[str, Any] = {"status": "error", "error": str(e)}
+            if e.error_code is not None:
+                response["error_code"] = e.error_code
+            if e.error_details is not None:
+                response["error_details"] = e.error_details
+            return response
         except ValueError as e:
             return {"status": "error", "error": str(e)}
         except Exception as e:  # noqa: BLE001 - tools must never raise

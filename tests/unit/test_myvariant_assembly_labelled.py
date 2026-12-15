@@ -29,6 +29,7 @@ sometimes a list, which has nowhere to put a key.
 All assertions run against synthetic MyVariant payloads -- no network.
 """
 
+from helpers.lookup_health import healthy_catalog as healthy_catalog
 import json
 import sys
 from pathlib import Path

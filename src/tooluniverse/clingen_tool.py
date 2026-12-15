@@ -16,13 +16,15 @@ import csv
 import io
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
+from urllib.parse import quote
 from .base_tool import BaseTool
 from .tool_registry import register_tool
 from .http_utils import upstream_reason_suffix
 
 # Base URLs for ClinGen APIs
 CLINGEN_BASE_URL = "https://search.clinicalgenome.org"
+HGNC_REST_BASE_URL = "https://rest.genenames.org"
 ACTIONABILITY_ADULT_URL = "https://actionability.clinicalgenome.org/ac/Adult/api"
 ACTIONABILITY_PEDIATRIC_URL = (
     "https://actionability.clinicalgenome.org/ac/Pediatric/api"
@@ -487,6 +489,222 @@ class ClinGenTool(BaseTool):
         except Exception as e:
             return {"status": "error", "error": str(e)}
 
+    @staticmethod
+    def _parse_dosage_csv(
+        csv_text: str,
+    ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        """Parse and validate ClinGen dosage sensitivity CSV text.
+
+        Returns (rows, error_message). Unlike `_parse_csv`, this refuses
+        missing or malformed dosage headers (e.g. HTML error pages or schema
+        drift) instead of silently returning an empty list.
+        """
+        if not isinstance(csv_text, str) or not csv_text.strip():
+            return [], "ClinGen dosage CSV response was empty."
+
+        lines = csv_text.strip().splitlines()
+        header_idx: Optional[int] = None
+        for i, line in enumerate(lines):
+            upper = line.upper()
+            if "GENE SYMBOL" in upper or "GENE/REGION" in upper:
+                header_idx = i
+                break
+
+        if header_idx is None:
+            return (
+                [],
+                "ClinGen dosage CSV missing expected header row "
+                "(GENE SYMBOL or GENE/REGION).",
+            )
+
+        try:
+            header_cols = next(csv.reader([lines[header_idx]]), [])
+        except Exception as exc:
+            return [], f"ClinGen dosage CSV header could not be parsed: {exc}"
+
+        normalized_cols = {col.strip().upper() for col in header_cols if col}
+        has_gene_col = bool(normalized_cols & {"GENE SYMBOL", "GENE/REGION"})
+        required_score_cols = {"HAPLOINSUFFICIENCY", "TRIPLOSENSITIVITY"}
+        missing_score_cols = sorted(required_score_cols - normalized_cols)
+        if not has_gene_col or missing_score_cols:
+            missing_parts = []
+            if not has_gene_col:
+                missing_parts.append("GENE SYMBOL/GENE/REGION")
+            missing_parts.extend(missing_score_cols)
+            return (
+                [],
+                "ClinGen dosage CSV missing required header column(s): "
+                + ", ".join(missing_parts),
+            )
+
+        data_start = header_idx + 1
+        if data_start < len(lines) and "+++++" in lines[data_start]:
+            data_start += 1
+
+        header_line = lines[header_idx]
+        data_lines = [line for line in lines[data_start:] if "+++++" not in line]
+        csv_content = header_line + "\n" + "\n".join(data_lines)
+
+        rows: List[Dict[str, Any]] = []
+        try:
+            reader = csv.DictReader(io.StringIO(csv_content))
+            for row in reader:
+                cleaned = {}
+                for k, v in row.items():
+                    if v and k:
+                        k_clean = k.strip()
+                        v_clean = v.strip()
+                        if v_clean:
+                            cleaned[k_clean] = v_clean
+                if cleaned and len(cleaned) > 2:
+                    rows.append(cleaned)
+        except Exception as exc:
+            return [], f"ClinGen dosage CSV rows could not be parsed: {exc}"
+
+        if not rows:
+            return [], "ClinGen dosage CSV has no usable rows."
+        return rows, None
+
+    def _verify_hgnc_gene_identity(self, gene: str) -> Tuple[str, Dict[str, Any], str]:
+        """Verify an uncurated dosage symbol against HGNC REST API.
+
+        Returns (curation_status, hgnc_verification, note) where
+        `curation_status` is one of `no_entry`, `gene_not_found`, or `unknown`.
+        Never infers loss-of-function (LoF) mechanism from absence of a dosage
+        curation.
+        """
+        gene_clean = str(gene).strip()
+        gene_upper = gene_clean.upper()
+        headers = {"Accept": "application/json"}
+        hgnc_timeout = min(self.timeout, 15)
+        no_lof_clause = (
+            "Absence of a ClinGen dosage sensitivity curation does not rule "
+            "out a loss-of-function (LoF) or haploinsufficiency disease "
+            "mechanism; never infer LoF status from this result."
+        )
+
+        def _fetch_hgnc(field: str) -> List[Dict[str, Any]]:
+            url = f"{HGNC_REST_BASE_URL}/fetch/{field}/{quote(gene_upper, safe='')}"
+            resp = requests.get(url, headers=headers, timeout=hgnc_timeout)
+            resp.raise_for_status()
+            payload = resp.json()
+            if not isinstance(payload, dict) or not isinstance(
+                payload.get("response"), dict
+            ):
+                raise ValueError("HGNC response lacked a valid response object")
+            docs = payload["response"].get("docs")
+            if not isinstance(docs, list):
+                raise ValueError("HGNC response lacked a docs list")
+            return [d for d in docs if isinstance(d, dict)]
+
+        try:
+            symbol_docs = _fetch_hgnc("symbol")
+            exact_docs = [
+                d
+                for d in symbol_docs
+                if str(d.get("symbol") or "").strip().upper() == gene_upper
+            ]
+            if exact_docs:
+                doc = exact_docs[0]
+                hgnc_status = str(doc.get("status") or "Approved").strip()
+                hgnc_id = doc.get("hgnc_id")
+                approved_symbol = doc.get("symbol") or gene_upper
+                if hgnc_status.lower() == "approved":
+                    verification = {
+                        "status": "approved",
+                        "approved_symbol": approved_symbol,
+                        "hgnc_id": hgnc_id,
+                        "hgnc_status": hgnc_status,
+                    }
+                    id_suffix = f" ({hgnc_id})" if hgnc_id else ""
+                    note = (
+                        f"{approved_symbol}{id_suffix} is an HGNC-approved gene "
+                        "symbol, but it has no ClinGen dosage sensitivity "
+                        f"curation entry. {no_lof_clause}"
+                    )
+                    return "no_entry", verification, note
+
+                verification = {
+                    "status": "retired",
+                    "submitted_symbol": gene_clean,
+                    "hgnc_id": hgnc_id,
+                    "hgnc_status": hgnc_status,
+                }
+                note = (
+                    f"{gene_clean} has HGNC status '{hgnc_status}' (retired/"
+                    "withdrawn, not a currently approved HGNC symbol) and was "
+                    f"not found in ClinGen dosage sensitivity curations. {no_lof_clause}"
+                )
+                return "gene_not_found", verification, note
+
+            for field, rel_status, rel_label in (
+                ("prev_symbol", "previous_symbol", "retired/previous HGNC symbol"),
+                ("alias_symbol", "alias_symbol", "HGNC alias symbol"),
+            ):
+                docs = _fetch_hgnc(field)
+                if docs:
+                    approved_docs = [
+                        d
+                        for d in docs
+                        if str(d.get("status") or "Approved").strip().lower()
+                        == "approved"
+                    ] or docs
+                    approved_symbols = sorted(
+                        {
+                            str(d.get("symbol")).strip()
+                            for d in approved_docs
+                            if d.get("symbol")
+                        }
+                    )
+                    hgnc_ids = sorted(
+                        {
+                            str(d.get("hgnc_id")).strip()
+                            for d in approved_docs
+                            if d.get("hgnc_id")
+                        }
+                    )
+                    verification = {
+                        "status": rel_status,
+                        "submitted_symbol": gene_clean,
+                        "approved_symbols": approved_symbols,
+                        "hgnc_ids": hgnc_ids,
+                    }
+                    suggestion = (
+                        f" Re-query using the current HGNC-approved symbol(s): "
+                        f"{', '.join(approved_symbols)}."
+                        if approved_symbols
+                        else ""
+                    )
+                    note = (
+                        f"{gene_clean} is a {rel_label}, not a current "
+                        "HGNC-approved symbol, so ClinGen's symbol-keyed dosage "
+                        f"file did not match it.{suggestion} {no_lof_clause}"
+                    )
+                    return "gene_not_found", verification, note
+
+            verification = {
+                "status": "not_found",
+                "submitted_symbol": gene_clean,
+            }
+            note = (
+                f"{gene_clean} was not found as an approved, previous, or alias "
+                "symbol in HGNC and has no ClinGen dosage sensitivity curation. "
+                f"{no_lof_clause}"
+            )
+            return "gene_not_found", verification, note
+        except Exception as exc:
+            verification = {
+                "status": "service_error",
+                "submitted_symbol": gene_clean,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+            note = (
+                f"{gene_clean} was not found in ClinGen's dosage sensitivity "
+                f"file, and HGNC identity verification failed ({type(exc).__name__}: "
+                f"{exc}); curation status is therefore unknown. {no_lof_clause}"
+            )
+            return "unknown", verification, note
+
     def _get_dosage_sensitivity(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Get all dosage sensitivity curations from ClinGen."""
         include_regions = arguments.get("include_regions", False)
@@ -539,14 +757,23 @@ class ClinGenTool(BaseTool):
                 "source": "ClinGen Dosage Sensitivity",
             }
         except requests.exceptions.Timeout:
-            return {"status": "error", "error": f"Timeout after {self.timeout}s"}
+            return {
+                "status": "error",
+                "error": f"Timeout after {self.timeout}s",
+                "curation_status": "unknown",
+            }
         except requests.exceptions.HTTPError as e:
             return {
                 "status": "error",
                 "error": f"HTTP {e.response.status_code}{upstream_reason_suffix(e.response)}",
+                "curation_status": "unknown",
             }
         except Exception as e:
-            return {"status": "error", "error": str(e)}
+            return {
+                "status": "error",
+                "error": str(e),
+                "curation_status": "unknown",
+            }
 
     def _search_dosage_sensitivity(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Search dosage sensitivity curations by gene symbol."""
@@ -561,8 +788,14 @@ class ClinGenTool(BaseTool):
             response = requests.get(url, timeout=self.timeout)
             response.raise_for_status()
 
-            # Parse CSV response
-            curations = self._parse_csv(response.text)
+            # Parse and validate CSV response headers
+            curations, parse_error = self._parse_dosage_csv(response.text)
+            if parse_error:
+                return {
+                    "status": "error",
+                    "error": parse_error,
+                    "curation_status": "unknown",
+                }
 
             # Filter by gene symbol (case-insensitive, EXACT match -- this
             # column holds a single precise HGNC symbol, not free text, and
@@ -580,22 +813,41 @@ class ClinGenTool(BaseTool):
                 == gene_upper
             ]
 
-            return {
+            result: Dict[str, Any] = {
                 "status": "success",
                 "data": matches,
                 "total": len(matches),
                 "gene_searched": gene,
                 "source": "ClinGen Dosage Sensitivity",
             }
+            if matches:
+                result["curation_status"] = "has_entry"
+            else:
+                curation_status, hgnc_verification, note = (
+                    self._verify_hgnc_gene_identity(gene)
+                )
+                result["curation_status"] = curation_status
+                result["hgnc_verification"] = hgnc_verification
+                result["note"] = note
+            return result
         except requests.exceptions.Timeout:
-            return {"status": "error", "error": f"Timeout after {self.timeout}s"}
+            return {
+                "status": "error",
+                "error": f"Timeout after {self.timeout}s",
+                "curation_status": "unknown",
+            }
         except requests.exceptions.HTTPError as e:
             return {
                 "status": "error",
                 "error": f"HTTP {e.response.status_code}{upstream_reason_suffix(e.response)}",
+                "curation_status": "unknown",
             }
         except Exception as e:
-            return {"status": "error", "error": str(e)}
+            return {
+                "status": "error",
+                "error": str(e),
+                "curation_status": "unknown",
+            }
 
     def _get_actionability_adult(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Get clinical actionability curations for adult context."""

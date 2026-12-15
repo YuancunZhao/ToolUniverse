@@ -29,6 +29,7 @@ may carry ClinVar significance or gnomAD frequencies rather than a score.
 All assertions run against synthetic MyVariant payloads -- no network.
 """
 
+from helpers.lookup_health import healthy_catalog as healthy_catalog
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -222,7 +223,7 @@ def test_annotation_tool_gets_the_same_cross_check():
         "tooluniverse.mygene_tool.requests.get",
         side_effect=[
             _response(STUB_RECORD),
-            _response({"hits": [dict(STUB_RECORD), clinvar_sibling]}),
+            _response({"total": 2, "hits": [dict(STUB_RECORD), clinvar_sibling]}),
         ],
     ):
         result = tool.run({"variant_id": "rs267606617"})

@@ -23,7 +23,7 @@ def gnomad_get_variant_populations(
     Parameters
     ----------
     variant_id : str
-        Variant ID (format 'chrom-pos-ref-alt', e.g., '1-55051215-G-GA').
+        A single alternate allele in the dataset's assembly. Use chrom-pos-ref-alt, C...
     dataset : str
         gnomAD dataset ID. Allowed values: gnomad_r4, gnomad_r4_non_ukb, gnomad_r3, g...
     include_frequency_evidence : bool

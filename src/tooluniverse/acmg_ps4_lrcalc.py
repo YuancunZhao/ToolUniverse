@@ -1299,5 +1299,15 @@ def assess_ps4_lrcalc(arguments: dict[str, Any]) -> dict[str, Any]:
         "source_refs": list(result["source_refs"]),
         "rule_refs": list(result["rule_refs"]),
         "evidence_ids": list(result["fact_ids"]),
+        "source_facts": [
+            {
+                "source_id": cohort["case_source_id"],
+                "subject_id": cohort["cohort_id"],
+                "observation_type": "case_control",
+                "observation_id": fact,
+            }
+            for cohort in cohorts
+            for fact in cohort["provenance"]["fact_ids"]
+        ],
     }
     return _finish(result, "met", reason, rationale, reasons=[])

@@ -11,6 +11,7 @@ unavailable, mismatch or a transport failure -- without ever turning one into
 another or into PM2 evidence.
 """
 
+from helpers.lookup_health import healthy_catalog as healthy_catalog
 import gzip
 import json
 import os

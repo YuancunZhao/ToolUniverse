@@ -189,6 +189,7 @@ def build_routes(
                 "variant": dict(
                     json.loads(synthetic.decode("utf-8"))["data"]["variant"],
                     variant_id=SYNTHETIC_VARIANT_429_THEN_OK,
+                    pos=int(SYNTHETIC_VARIANT_429_THEN_OK.split("-")[1]),
                 )
             }
         }
@@ -312,6 +313,36 @@ def build_routes(
             _read(fixtures / "clinvar" / "pubmed_esummary_mixed.json"),
             query={"db": "pubmed", "id": "10000001*"},
         ),
+        # A real positive-control identity with synthetic counts. The two
+        # assemblies must not share a self-test receipt.
+        *[
+            Route(
+                "gnomad.control." + assembly,
+                "POST",
+                GNOMAD,
+                _json_bytes(
+                    {
+                        "data": {
+                            "variant": dict(
+                                json.loads(synthetic)["data"]["variant"],
+                                variant_id=f"1-{position}-{ref}-{alt}",
+                                chrom="1",
+                                pos=position,
+                                ref=ref,
+                                alt=alt,
+                                reference_genome=assembly,
+                                rsid="rs6025",
+                            )
+                        }
+                    }
+                ),
+                json_match={"variantId": f"1-{position}-{ref}-{alt}"},
+            )
+            for assembly, position, ref, alt in (
+                ("GRCh38", 169549811, "C", "T"),
+                ("GRCh37", 169519049, "T", "C"),
+            )
+        ],
         # ---- gnomAD: GraphQL answers keyed on variables.variantId ----
         Route(
             "gnomad.variant.synthetic-an",

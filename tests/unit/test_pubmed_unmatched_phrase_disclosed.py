@@ -69,6 +69,21 @@ ARTICLE = {
     "url": "https://pubmed.ncbi.nlm.nih.gov/42567343/",
 }
 
+# Published on every article search alongside the disclosure keys; see
+# tests/unit/test_pubmed_executed_query_disclosed.py for what each one holds.
+_ALWAYS_PRESENT = {
+    "count",
+    "total",
+    "query",
+    "source",
+    "submitted_query",
+    "effective_query",
+    "executed_query",
+    "warnings",
+    "suggested_queries",
+    "possible_overconstraint",
+}
+
 
 def test_unmatched_quoted_phrase_disclosed_in_metadata():
     result = _run(
@@ -146,20 +161,27 @@ def test_no_warning_keys_when_ncbi_reports_none(warninglist):
         "metadata"
     ]
 
-    # Unaffected queries gain no warning key. The one key they do gain is
-    # `executed_query`, which reports the query that ran whether or not
-    # anything was dropped; its own tests are in
+    # Unaffected queries gain no warning key: no singular `warning` below,
+    # and an empty `warnings` list. What they carry is the set every search
+    # carries; its own tests are in
     # tests/unit/test_pubmed_executed_query_disclosed.py.
-    assert set(metadata) == {"count", "total", "query", "source", "executed_query"}
+    assert set(metadata) == _ALWAYS_PRESENT
+    assert metadata["warnings"] == []
     assert "query_not_executed_as_submitted" not in metadata
     assert "warning" not in metadata
 
 
 def test_no_warning_keys_on_empty_result_without_warnings():
-    # No `querytranslation` here, so there is no executed query to add either.
+    # No `querytranslation` here, so there is no executed query to report.
     metadata = _run(
         {"idlist": [], "count": "0"},
         {"status": "success", "data": []},
     )["metadata"]
 
-    assert set(metadata) == {"count", "total", "query", "source"}
+    assert set(metadata) == _ALWAYS_PRESENT
+    assert metadata["executed_query"] is None
+    # NCBI reported no alteration, but a zero is still flagged as possibly
+    # over-constrained, with no disclosure key claiming the query was changed.
+    assert metadata["possible_overconstraint"] is True
+    assert "query_not_executed_as_submitted" not in metadata
+    assert "warning" not in metadata

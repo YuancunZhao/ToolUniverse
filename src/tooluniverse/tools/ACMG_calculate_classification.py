@@ -12,7 +12,7 @@ def ACMG_calculate_classification(
     variant_context: dict[str, Any],
     rule_context: dict[str, Any],
     evidence: list[Any],
-    blocking_issues: list[str],
+    blocking_issues: list[Any],
     *,
     stream_callback: Optional[Callable[[str], None]] = None,
     use_cache: bool = False,
@@ -29,8 +29,8 @@ def ACMG_calculate_classification(
         Rule-basis status: cspec_lookup_status, the chosen specification's identity (...
     evidence : list[Any]
         The complete 28-criterion review: exactly one record per ACMG/AMP code, each ...
-    blocking_issues : list[str]
-        Unresolved problems affecting classification; [] when none
+    blocking_issues : list[Any]
+        Unresolved problems or informational notes; [] when none. Non-blank strings a...
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False

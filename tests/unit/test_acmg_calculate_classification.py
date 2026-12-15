@@ -6,8 +6,14 @@ plan; nothing in this file touches the network.
 """
 
 import pytest
+from helpers.acmg_sources import (
+    bind_test_request,
+    isolated_receipts as isolated_receipts,
+)
 
 from tooluniverse.clinical_calculators_tool import ClinicalCalculatorTool
+
+pytestmark = pytest.mark.usefixtures("isolated_receipts")
 
 PATHOGENIC = [
     "PVS1",
@@ -99,7 +105,7 @@ def args(
         or {
             "variant": "NM_999999.1:c.1000C>T",
             "gene": "TESTGENE",
-            "disease": "Synthetic fixture disease",
+            "disease": "MONDO:0000001",
             "inheritance_mode": "Autosomal dominant inheritance",
         },
         "rule_context": rule_context
@@ -112,6 +118,7 @@ def args(
         "evidence": evidence,
         "blocking_issues": [] if blocking_issues is None else blocking_issues,
     }
+    bind_test_request(payload)
     payload.update(extra)
     return payload
 
@@ -988,7 +995,9 @@ def test_envelope_marks_variant_classification_metadata():
 
 def test_error_envelope_for_illegal_input():
     result = run(args(build_evidence(met("PM2", None))))
-    assert result == {"status": "error", "error": result["error"]}
+    assert result["status"] == "error"
+    assert result["error_code"] == "invalid_evidence_strength"
+    assert result["error_details"]["violations"][0]["criterion"] == "PM2"
 
 
 def test_uncounted_records_cover_all_non_met():

@@ -1,5 +1,6 @@
 """CSpec-aware gnomAD frequency observations and rule evaluation."""
 
+from helpers.lookup_health import healthy_catalog as healthy_catalog
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 
@@ -178,24 +179,26 @@ def test_opt_in_observation_binds_official_fields_and_real_zero():
 def test_429_retry_after_seconds_is_honoured(monkeypatch):
     sleeps = []
     tool, calls = _scripted(
-        [_Response({}, 429, "0.01"), _good_response()], monkeypatch, sleeps
+        [_Response({}, 429, "5"), _good_response()], monkeypatch, sleeps
     )
 
     result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
 
     assert result["status"] == "success"
+    assert result["lookup_status"] == "found"
     assert len(calls) == 2
-    assert 0.01 <= sleeps[0] < 0.01 + 0.125  # the header, plus at most the jitter
+    assert 5.0 <= sleeps[0] <= 6.0  # Retry-After (5 s) + bounded non-negative jitter
     assert result["retry"]["attempts"] == 2
     assert result["retry"]["status_codes"] == [429, 200]
-    assert result["retry"]["retry_after_seconds"] == 0.01
+    assert result["retry"]["retry_after_seconds"] == 5.0
     assert result["retry"]["retry_after_format"] == "seconds"
-    assert result["retry"]["retry_after_capped"] is False
     assert result["retry"]["exhausted"] is False
     assert "retry" not in result["data"]  # the payload is unchanged by the retry
 
 
-def test_429_retry_after_http_date_is_parsed_and_capped(monkeypatch):
+def test_429_retry_after_http_date_over_budget_stops_with_next_allowed_time(
+    monkeypatch,
+):
     monkeypatch.setattr("tooluniverse.gnomad_tool._utcnow", lambda: FIXED_NOW)
     sleeps = []
     tool, calls = _scripted(
@@ -204,16 +207,20 @@ def test_429_retry_after_http_date_is_parsed_and_capped(monkeypatch):
 
     result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
 
-    assert result["status"] == "success"
-    assert len(calls) == 2
-    assert 30.0 <= sleeps[0] < 30.0 + 0.125  # 120 s asked, 30 s cap honoured
+    assert result["status"] == "error"
+    assert result["lookup_status"] == "rate_limited"
+    assert result["error_code"] == "rate_limited"
+    assert len(calls) == 1
+    assert sleeps == []  # 120 s exceeds 90 s budget; stops without oversleeping
     retry = result["retry"]
     assert retry["retry_after_seconds"] == 120.0
     assert retry["retry_after_format"] == "http_date"
-    assert retry["retry_after_capped"] is True
+    assert retry["budget_exceeded"] is True
+    assert retry["exhausted"] is True
+    assert retry["next_allowed_time"] is not None
 
 
-def test_429_http_date_within_cap_waits_exactly_the_advertised_time(monkeypatch):
+def test_429_http_date_within_budget_waits_at_least_the_advertised_time(monkeypatch):
     monkeypatch.setattr("tooluniverse.gnomad_tool._utcnow", lambda: FIXED_NOW)
     sleeps = []
     tool, _calls = _scripted(
@@ -223,8 +230,8 @@ def test_429_http_date_within_cap_waits_exactly_the_advertised_time(monkeypatch)
     result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
 
     assert result["status"] == "success"
-    assert 5.0 <= sleeps[0] < 5.0 + 0.125
-    assert result["retry"]["retry_after_capped"] is False
+    assert 5.0 <= sleeps[0] <= 6.0
+    assert result["retry"]["budget_exceeded"] is False
     assert result["retry"]["retry_after_seconds"] == 5.0
 
 
@@ -240,20 +247,26 @@ def test_429_without_retry_after_uses_bounded_backoff(monkeypatch):
 
     assert result["status"] == "success"
     assert len(calls) == 2
-    assert 0.5 <= sleeps[0] < 0.5 + 0.125
+    assert 2.0 <= sleeps[0] <= 2.5
     assert result["retry"]["retry_after_format"] is None
     assert result["retry"]["retry_after_seconds"] is None
-    assert result["retry"]["retry_after_capped"] is False
+    assert result["retry"]["budget_exceeded"] is False
 
 
 def test_persistent_429_is_a_structured_rate_limit_never_not_found(monkeypatch):
     # The legacy default path (no include_frequency_evidence) retries too.
-    tool, calls = _scripted([_Response({}, 429, text=GNOMAD_429_BODY)], monkeypatch)
+    sleeps = []
+    tool, calls = _scripted(
+        [_Response({}, 429, text=GNOMAD_429_BODY)], monkeypatch, sleeps
+    )
 
     result = tool.run({"variant_id": "1-100-A-G"})
 
     assert result["status"] == "error"
-    assert len(calls) == 3
+    assert result["lookup_status"] == "rate_limited"
+    assert len(calls) == 5
+    assert len(sleeps) == 4
+    assert sum(sleeps) >= 30.0
     # Existing fields are kept verbatim ...
     assert result["error"] == "gnomAD API returned HTTP 429"
     assert result["status_code"] == 429
@@ -263,16 +276,12 @@ def test_persistent_429_is_a_structured_rate_limit_never_not_found(monkeypatch):
     # ... and the structured outcome is added.
     assert result["error_code"] == "rate_limited"
     assert result["retryable"] is True
-    assert result["retry"] == {
-        "attempts": 3,
-        "max_attempts": 3,
-        "exhausted": True,
-        "status_codes": [429, 429, 429],
-        "retry_after_seconds": None,
-        "retry_after_format": None,
-        "retry_after_capped": False,
-        "waited_seconds": result["retry"]["waited_seconds"],
-    }
+    assert result["retry"]["attempts"] == 5
+    assert result["retry"]["max_attempts"] == 5
+    assert result["retry"]["exhausted"] is True
+    assert result["retry"]["status_codes"] == [429, 429, 429, 429, 429]
+    assert result["retry"]["waited_seconds"] >= 30.0
+    assert len(result["retry"]["wait_history"]) == 4
     assert "No variant found" not in result["error"]
     assert "No data returned" not in result["error"]
 
@@ -284,8 +293,9 @@ def test_429_exhaustion_with_retry_after_keeps_the_last_header(monkeypatch):
     result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
 
     assert result["status"] == "error"
-    assert len(calls) == 3
-    assert len(sleeps) == 2
+    assert result["lookup_status"] == "rate_limited"
+    assert len(calls) == 5
+    assert len(sleeps) == 4
     assert result["retry"]["exhausted"] is True
     assert result["retry"]["retry_after_seconds"] == 0.0
     assert result["retry"]["retry_after_format"] == "seconds"
@@ -307,11 +317,10 @@ def test_unparseable_or_past_retry_after_never_blocks(monkeypatch):
         )
 
         assert result["status"] == "success"
-        assert sleeps[0] < 1.0 + 0.125
+        assert 2.0 <= sleeps[0] <= 2.5  # backoff floor (2s) + jitter
         assert result["retry"]["retry_after_format"] is fmt
         if fmt == "http_date":
             assert result["retry"]["retry_after_seconds"] == 0.0  # clamped at now
-            assert sleeps[0] < 0.125
 
 
 @pytest.mark.parametrize(
@@ -328,21 +337,16 @@ def test_network_failure_is_retried_then_reported_as_transport(exc, monkeypatch)
     result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
 
     assert result["status"] == "error"
-    assert len(calls) == 3
+    assert result["lookup_status"] == "service_error"
+    assert len(calls) == 5
     assert result["error_code"] == "transport_error"
     assert result["status_code"] is None
     assert result["data"] is None
     assert result["retryable"] is True
-    assert result["retry"] == {
-        "attempts": 3,
-        "max_attempts": 3,
-        "exhausted": True,
-        "status_codes": [None, None, None],
-        "retry_after_seconds": None,
-        "retry_after_format": None,
-        "retry_after_capped": False,
-        "waited_seconds": result["retry"]["waited_seconds"],
-    }
+    assert result["retry"]["attempts"] == 5
+    assert result["retry"]["max_attempts"] == 5
+    assert result["retry"]["exhausted"] is True
+    assert result["retry"]["status_codes"] == [None, None, None, None, None]
     assert "No variant found" not in result["error"]
     assert "No data returned" not in result["error"]
 
@@ -355,35 +359,55 @@ def test_network_failure_then_success_discloses_the_retry(monkeypatch):
     result = tool.run({"variant_id": "1-100-A-G", "include_frequency_evidence": True})
 
     assert result["status"] == "success"
+    assert result["lookup_status"] == "found"
     assert len(calls) == 2
     assert result["retry"]["attempts"] == 2
     assert result["retry"]["status_codes"] == [None, 200]
     assert result["retry"]["exhausted"] is False
 
 
-def test_unretried_success_keeps_the_legacy_shape():
+def test_unretried_success_carries_lookup_status_and_query():
     result = _tool(_good_response()).run({"variant_id": "1-100-A-G"})
 
-    assert result == {
-        "status": "success",
-        "data": result["data"],
-        "url": "https://gnomad.broadinstitute.org/api",
-    }
+    assert result["status"] == "success"
+    assert result["lookup_status"] == "found"
+    assert result["url"] == "https://gnomad.broadinstitute.org/api"
+    assert result["query"]["variant_id"] == "1-100-A-G"
+    assert result["query"]["dataset"] == "gnomad_r4"
+    assert "retry" not in result
 
 
 def test_graphql_not_found_is_not_a_rate_limit(monkeypatch):
-    payload = {"errors": [{"message": "Variant not found"}], "data": {"variant": None}}
-    tool, calls = _scripted([_Response(payload)], monkeypatch)
+    from tooluniverse.gnomad_tool import GNOMAD_SELF_TEST_CACHE
+
+    GNOMAD_SELF_TEST_CACHE.clear()
+    miss = {"errors": [{"message": "Variant not found"}], "data": {"variant": None}}
+    control = {
+        "data": {
+            "variant": {
+                "variant_id": "1-169549811-C-T",
+                "reference_genome": "GRCh38",
+                "chrom": "1",
+                "pos": 169549811,
+                "ref": "C",
+                "alt": "T",
+                "rsid": "rs6025",
+            }
+        }
+    }
+    tool, calls = _scripted([_Response(control), _Response(miss)], monkeypatch)
 
     result = tool.run({"variant_id": "1-55039910-A-G"})
 
     assert result["status"] == "error"
-    assert len(calls) == 1  # a real not-found is final, not retried
+    assert result["lookup_status"] == "not_found"
+    assert len(calls) == 2  # 1 miss + 1 positive control self-test
     assert result["error"] == "Variant not found"
     assert result["status_code"] == 200
     assert result["data"] is None
     assert result["error_code"] == "not_found"
     assert result["retryable"] is False
+    assert result["self_test"]["passed"] is True
     assert "retry" not in result
 
 
@@ -394,6 +418,7 @@ def test_other_graphql_errors_are_labelled(monkeypatch):
     result = tool.run({"variant_id": "1-100-A-G"})
 
     assert result["error_code"] == "graphql_error"
+    assert result["lookup_status"] == "service_error"
     assert result["retryable"] is False
 
 
@@ -411,7 +436,8 @@ def test_http_statuses_are_classified(status, expected_code, retried, monkeypatc
     result = tool.run({"variant_id": "1-100-A-G"})
 
     assert result["status"] == "error"
-    assert len(calls) == (3 if retried else 1)
+    assert result["lookup_status"] == "service_error"
+    assert len(calls) == (5 if retried else 1)
     assert result["error_code"] == expected_code
     assert result["retryable"] is retried
     assert ("retry" in result) is retried

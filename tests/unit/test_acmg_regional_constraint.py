@@ -30,6 +30,7 @@ EVIDENCE_FIELDS = {
     "source_refs",
     "rule_refs",
     "evidence_ids",
+    "source_facts",
 }
 
 

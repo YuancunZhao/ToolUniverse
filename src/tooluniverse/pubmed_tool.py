@@ -1,5 +1,6 @@
+import re
 import xml.etree.ElementTree as ET
-from typing import Any, Dict
+from typing import Any, Dict, List, Sequence, Tuple
 from .base_rest_tool import BaseRESTTool
 from .http_utils import redact_url_secrets, request_with_retry
 from .ncbi_eutils_tool import esearch_query_disclosure
@@ -69,6 +70,215 @@ def _extract_doi(article_data: dict[str, Any]) -> str:
     ) or _doi_from_elocationid(article_data.get("elocationid"))
 
 
+# --------------------------------------------------------------------------- #
+# What `term` PubMed_search_articles sends for `query`
+# --------------------------------------------------------------------------- #
+
+# Known synonyms of single bare words, for `query_mode: auto`. Deliberately
+# small, and two kinds of word only: inflections of the same word
+# (truncating / truncated / truncation) and a name the literature changed
+# ("variant" was "mutation" before the terminology moved). Nothing here is a
+# broader or narrower concept -- nonsense and frameshift are TYPES of
+# truncating variant, not other words for it, and are left out on purpose.
+# Every key is one word and every synonym is one word; a multi-word or
+# hyphenated concept is never grouped (see `build_effective_query`).
+_SYNONYM_GROUPS: Dict[str, Tuple[str, ...]] = {
+    "truncating": ("truncated", "truncation"),
+    "truncated": ("truncating", "truncation"),
+    "truncation": ("truncating", "truncated"),
+    "variant": ("variants", "mutation", "mutations"),
+    "variants": ("variant", "mutation", "mutations"),
+    "mutation": ("mutations", "variant", "variants"),
+    "mutations": ("mutation", "variant", "variants"),
+    "pathogenic": ("pathogenicity",),
+    "pathogenicity": ("pathogenic",),
+    "phenotype": ("phenotypes", "phenotypic"),
+    "phenotypes": ("phenotype", "phenotypic"),
+    "phenotypic": ("phenotype", "phenotypes"),
+    "allele": ("alleles", "allelic"),
+    "alleles": ("allele", "allelic"),
+    "allelic": ("allele", "alleles"),
+    "haploinsufficiency": ("haploinsufficient",),
+    "haploinsufficient": ("haploinsufficiency",),
+    "disease": ("diseases", "disorder", "disorders"),
+    "diseases": ("disease", "disorder", "disorders"),
+    "disorder": ("disorders", "disease", "diseases"),
+    "disorders": ("disorder", "disease", "diseases"),
+}
+
+_BOOLEAN_WORDS = frozenset({"AND", "OR", "NOT"})
+# A bare word: letters, digits, a hyphen or an apostrophe.
+_BARE_WORD = re.compile(r"[\w'\-]+")
+# A quoted phrase as the caller wrote it, kept whole when text around it is
+# rewritten.
+_QUOTED_PHRASE = re.compile(r'("[^"]*")')
+# A `[field]` tag, with the space before it.
+_FIELD_TAG = re.compile(r"\s*\[[^\[\]]*\]")
+_EXPLICIT_AND = re.compile(r"\s+AND\s+")
+_OR_OR_NOT = re.compile(r"\s+(?:OR|NOT)\s+")
+_MAX_SUGGESTIONS = 4
+
+
+def is_simple_query(query: str) -> bool:
+    """True when `query` is nothing but whitespace-separated bare words.
+
+    Such a query carries no PubMed syntax to preserve: no quoted phrase,
+    Boolean operator, field tag, wildcard, range or proximity operator.
+    PubMed ANDs every word. Anything else is syntax whose meaning a rewrite
+    could change, so it is never eligible for synonym grouping.
+    """
+    words = query.split()
+    return bool(words) and all(
+        _BARE_WORD.fullmatch(word) and word.upper() not in _BOOLEAN_WORDS
+        for word in words
+    )
+
+
+def _group_known_synonyms(query: str) -> str:
+    """Each known bare word becomes `(word OR synonym ...)`, in place.
+
+    The original word stays the first alternative of its group, so every
+    group matches at least what the bare word matched and the grouped query
+    can only widen the result, never empty it.
+    """
+    grouped = []
+    for word in query.split():
+        synonyms = _SYNONYM_GROUPS.get(word.lower())
+        if synonyms:
+            grouped.append("(" + " OR ".join((word, *synonyms)) + ")")
+        else:
+            grouped.append(word.replace("-", " "))
+    return " ".join(grouped)
+
+
+def build_effective_query(query: Any, query_mode: Any = None) -> str:
+    """The `term` PubMed_search_articles sends to esearch for `query`.
+
+    `exact` sends the text untouched, hyphens included.
+
+    `auto` (the default) groups each known bare word of a plain keyword
+    query with its synonyms (`_SYNONYM_GROUPS`). A query carrying any PubMed
+    syntax -- a quoted phrase, a Boolean operator, a `[field]` tag -- is
+    passed through intact, including hyphens. No quote is ever removed and no
+    operator or field is ever added, dropped or moved.
+
+    Whatever is sent is reported beside the submitted text as
+    `metadata.effective_query`, so a rewrite is never silent.
+    """
+    if not isinstance(query, str):
+        raise ValueError(f"query must be a string, got {type(query).__name__}")
+    if query_mode is None or (isinstance(query_mode, str) and not query_mode.strip()):
+        mode = "auto"
+    elif isinstance(query_mode, str) and query_mode.strip().lower() in (
+        "auto",
+        "exact",
+    ):
+        mode = query_mode.strip().lower()
+    else:
+        # Never fall back to a mode the caller did not choose: an unreadable
+        # `query_mode` with a rewritten query is a silent downgrade.
+        raise ValueError(f"query_mode must be 'auto' or 'exact', got {query_mode!r}")
+    if mode == "exact":
+        return query
+    if is_simple_query(query):
+        return _group_known_synonyms(query)
+    return query
+
+
+def _shorter_conjunctions(text: str) -> List[str]:
+    """`text` keeping only its leading concepts, longest first.
+
+    Only an all-AND query is shortened: every dropped concept widens it. A
+    query with OR or NOT is left alone, because dropping a concept from one
+    is not reliably a widening.
+    """
+    stripped = text.strip()
+    if _OR_OR_NOT.search(stripped):
+        return []
+    if _EXPLICIT_AND.search(stripped):
+        concepts, joiner, plain = _EXPLICIT_AND.split(stripped), " AND ", False
+    elif is_simple_query(stripped):
+        concepts, joiner, plain = stripped.split(), " ", True
+    else:
+        return []
+    shorter = []
+    if len(concepts) >= 3:
+        shorter.append(joiner.join(concepts[:2]))
+    if len(concepts) >= 4:
+        shorter.append(joiner.join(concepts[:3]))
+    # A two-word plain query is already the shortest form of its relationship,
+    # so its first word alone is a last resort -- and by its own result says
+    # whether that word matches anything at all.
+    if plain and len(concepts) == 2:
+        shorter.append(concepts[0])
+    return shorter
+
+
+def _without_phrases(query: str, phrases: Sequence[str]) -> str:
+    """`query` minus each phrase in `phrases`, with the conjunction they
+    left dangling removed."""
+    remainder = query
+    for phrase in phrases:
+        remainder = remainder.replace(phrase, " ")
+    remainder = " ".join(remainder.split())
+    remainder = re.sub(r"\b(AND|OR)(?:\s+(?:AND|OR))+\b", r"\1", remainder)
+    return re.sub(r"^(?:AND|OR)\s+|\s+(?:AND|OR)$", "", remainder).strip()
+
+
+def suggest_relaxed_queries(
+    query: str,
+    quoted_phrases_not_found: Sequence[str] = (),
+    hits_remain: bool = False,
+) -> List[str]:
+    """Broader queries to try when a search came back over-constrained.
+
+    Each suggestion drops one kind of constraint from `query`, most specific
+    first: a quoted phrase PubMed could not match becomes bare words, a
+    `[field]` tag is removed so all fields are searched, and an all-AND query
+    keeps only its leading concepts.
+
+    A quoted phrase PubMed rejected is handled first, because it is the
+    constraint the index has already named. It is never suggested on its own
+    or kept while other concepts are dropped. With `hits_remain` PubMed has
+    already answered the query without that phrase, so unquoting it is the
+    only relaxation left to offer; with nothing found, PubMed has already run
+    the rest of the query and got nothing, so the rest is shortened instead
+    of offered again as it stands.
+    """
+    suggestions: List[str] = []
+    seen = set()
+
+    def add(candidate: str) -> None:
+        text = " ".join(candidate.split())
+        if text and text.lower() not in seen and text.lower() != query.lower():
+            seen.add(text.lower())
+            suggestions.append(text)
+
+    def add_structural(text: str) -> None:
+        untagged, n_tags = _FIELD_TAG.subn("", text)
+        if n_tags:
+            add(untagged)
+        for shorter in _shorter_conjunctions(text):
+            add(shorter)
+
+    phrases = [
+        phrase for phrase in quoted_phrases_not_found if phrase and phrase in query
+    ]
+    if phrases:
+        unquoted = query
+        for phrase in phrases:
+            unquoted = unquoted.replace(phrase, phrase.strip('"'))
+        add(unquoted)
+        if not hits_remain:
+            remainder = _without_phrases(query, phrases)
+            if remainder:
+                add_structural(remainder)
+        return suggestions[:_MAX_SUGGESTIONS]
+
+    add_structural(query)
+    return suggestions[:_MAX_SUGGESTIONS]
+
+
 @register_tool("PubMedRESTTool")
 class PubMedRESTTool(BaseRESTTool):
     """Generic REST tool for PubMed E-utilities (efetch, elink).
@@ -121,18 +331,19 @@ class PubMedRESTTool(BaseRESTTool):
                 )
             params["id"] = pmid.strip()
 
-        # Handle query as 'term' parameter (for esearch)
+        # Handle query as 'term' parameter (for esearch). What is sent is
+        # decided by `build_effective_query`: Fix-R9C-1 -- NCBI's automatic
+        # term-mapping treats a hyphenated compound (e.g. "CYP3A5-guided") as
+        # a literal [All Fields] phrase rather than decomposing it into
+        # individual words, confirmed via raw E-utils curl to zero out an
+        # otherwise-matching multi-keyword AND query (0 results for
+        # "CYP3A5-guided tacrolimus dosing kidney transplant" vs. 38 with the
+        # hyphen replaced by a space, and "COVID-19" unaffected) -- plus the
+        # `query_mode` synonym grouping.
         if "query" in args:
-            # Fix-R9C-1: NCBI's automatic term-mapping treats a hyphenated
-            # compound (e.g. "CYP3A5-guided") as a literal [All Fields]
-            # phrase rather than decomposing it into individual words --
-            # confirmed via raw E-utils curl that this silently zeroes out
-            # an otherwise-matching multi-keyword AND query (0 results for
-            # "CYP3A5-guided tacrolimus dosing kidney transplant" vs. 38
-            # for the identical query with the hyphen replaced by a space,
-            # and "COVID-19" is unaffected -- both forms return the same
-            # count there, so this isn't a special-case regression risk).
-            params["term"] = args["query"].replace("-", " ")
+            params["term"] = build_effective_query(
+                args["query"], args.get("query_mode")
+            )
 
         # Add API key from environment variable
         if self.default_api_key:
@@ -536,6 +747,89 @@ class PubMedRESTTool(BaseRESTTool):
             esearch_result, source="PubMed", always_report_executed_query=True
         )
 
+    @staticmethod
+    def _article_search_metadata(
+        arguments: Dict[str, Any],
+        effective_query: Any,
+        esearch_result: Dict[str, Any],
+        search_warnings: Dict[str, Any],
+        *,
+        count: int,
+        total: int,
+    ) -> Dict[str, Any]:
+        """Metadata of an article search, with the same keys on every path.
+
+        Alongside the keys that were already published, a search always
+        carries: `submitted_query` (the text as given), `effective_query` (the
+        `term` actually sent), `executed_query` (what NCBI wrote down as having
+        run, or null when it wrote none), `warnings` (a list; the singular
+        `warning` is kept beside it), `suggested_queries` (broader queries to
+        try) and `possible_overconstraint`.
+
+        `possible_overconstraint` is true when the query found nothing or when
+        NCBI could not match a quoted phrase in it. A zero is a statement about
+        the query, not about the literature: PubMed ANDs every term, so the
+        five-word query that starts a variant assessment matches nothing where
+        its first two words do. The flag and the suggestions say so instead of
+        leaving a bare `total: 0` to be read as "no such literature".
+        """
+        submitted = arguments.get("query")
+        quoted_not_found = search_warnings.get("quoted_phrases_not_found") or []
+        zero = total == 0
+
+        warnings: List[str] = []
+        if search_warnings.get("warning"):
+            warnings.append(search_warnings["warning"])
+        suggestions: List[str] = []
+        if zero:
+            suggestions = suggest_relaxed_queries(str(submitted))
+            note = (
+                "PubMed returned no articles for this query, which may be "
+                "over-constrained: PubMed ANDs every term, so a long or highly "
+                "specific query can match nothing even where relevant "
+                "literature exists. Read this as no match for the QUERY, not "
+                "as absence of literature."
+            )
+            if suggestions:
+                note += " Broader queries to try: " + "; ".join(
+                    repr(query) for query in suggestions
+                )
+            warnings.append(note)
+            if arguments.get("mindate") or arguments.get("maxdate"):
+                warnings.append(
+                    "A date range was applied (mindate="
+                    f"{arguments.get('mindate')!r}, maxdate="
+                    f"{arguments.get('maxdate')!r}), which narrows the search "
+                    "further; try again without it."
+                )
+        elif quoted_not_found:
+            suggestions = suggest_relaxed_queries(
+                str(submitted), quoted_not_found, hits_remain=True
+            )
+            warnings.append(
+                "The quoted phrase(s) "
+                + ", ".join(repr(phrase) for phrase in quoted_not_found)
+                + " were too restrictive for the index: PubMed dropped them, "
+                "so these results answer a broader query than the one "
+                "submitted."
+            )
+
+        return {
+            "count": count,
+            "total": total,
+            "query": submitted,
+            "source": "PubMed",
+            **search_warnings,
+            "submitted_query": submitted,
+            "effective_query": effective_query,
+            # The disclosure helper adds this only when NCBI wrote one; here
+            # the key is always present and null says it wrote none.
+            "executed_query": search_warnings.get("executed_query"),
+            "warnings": warnings,
+            "suggested_queries": suggestions,
+            "possible_overconstraint": zero or bool(quoted_not_found),
+        }
+
     def _fetch_abstracts(self, pmid_list: list[str]) -> Dict[str, str]:
         """Best-effort abstract fetch via efetch XML for a list of PMIDs."""
         pmids = [str(p).strip() for p in (pmid_list or []) if str(p).strip()]
@@ -676,13 +970,14 @@ class PubMedRESTTool(BaseRESTTool):
                             return {
                                 "status": "success",
                                 "data": [],
-                                "metadata": {
-                                    "count": 0,
-                                    "total": int(esearch_result.get("count", 0)),
-                                    "query": arguments.get("query"),
-                                    "source": "PubMed",
-                                    **search_warnings,
-                                },
+                                "metadata": self._article_search_metadata(
+                                    arguments,
+                                    params.get("term"),
+                                    esearch_result,
+                                    search_warnings,
+                                    count=0,
+                                    total=int(esearch_result.get("count", 0)),
+                                ),
                             }
 
                         summary_result = self._fetch_summaries(id_list)
@@ -761,15 +1056,14 @@ class PubMedRESTTool(BaseRESTTool):
                         return {
                             "status": "success",
                             "data": articles,
-                            "metadata": {
-                                "count": len(articles),
-                                "total": int(
-                                    esearch_result.get("count", len(articles))
-                                ),
-                                "query": arguments.get("query"),
-                                "source": "PubMed",
-                                **search_warnings,
-                            },
+                            "metadata": self._article_search_metadata(
+                                arguments,
+                                params.get("term"),
+                                esearch_result,
+                                search_warnings,
+                                count=len(articles),
+                                total=int(esearch_result.get("count", len(articles))),
+                            ),
                         }
 
                     # Return just IDs for non-search requests (as list)

@@ -175,10 +175,16 @@ def test_ps4_dispatch_preserves_model_only_result():
     assert result["aggregation"]["model_strength"] == "Moderate"
 
 
-def test_recalculation_dispatch_injects_the_real_p0_calculator():
+def test_recalculation_dispatch_injects_the_real_p0_calculator(tmp_path, monkeypatch):
     """The public tool returns real before/after P0 totals and changed evidence."""
+    from helpers.acmg_sources import bind_test_request, source_record
+
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    req = recalculation_example()
+    bind_test_request(req["original_request"])
+    source_record(req["replacements"][0])
     result = ClinicalCalculatorTool(configs()["ACMG_recalculate_classification"]).run(
-        recalculation_example()
+        req
     )
     assert result["status"] == "success"
     assert result["data"]["before"]["total_score"] == 1

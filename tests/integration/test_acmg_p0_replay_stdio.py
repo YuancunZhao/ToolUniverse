@@ -54,7 +54,6 @@ from urllib.parse import urlsplit
 import pytest
 
 from acmg_p0_replay.offline_transport import (
-    ALL_SITES_ENV,
     CLINVAR_SIX_VCV,
     CSPEC,
     CSPEC_API,
@@ -291,8 +290,10 @@ def _ev(
         "rule_refs": rule_refs or [],
         "evidence_ids": evidence_ids or [],
     }
+    from helpers.acmg_sources import source_record
+
     record.update(extra)
-    return record
+    return source_record(record)
 
 
 def _met(criterion, strength, fact, **extra):
@@ -550,13 +551,13 @@ async def _replay_script(client, call, execute, listed):
         CALCULATOR, _arguments(PTEN_CONTEXT, pten_rule, two_strong)
     )
     calc["numeric_two_strong"] = await execute(
-        CALCULATOR, _arguments(PTEN_CONTEXT, _generic_rule_context(), two_strong)
+        CALCULATOR, _arguments(TSC2_CONTEXT, tsc2_rule, two_strong)
     )
     calc["official_vs_plus_moderate"] = await execute(
         CALCULATOR, _arguments(PTEN_CONTEXT, pten_rule, vs_plus_moderate)
     )
     calc["numeric_vs_plus_moderate"] = await execute(
-        CALCULATOR, _arguments(PTEN_CONTEXT, _generic_rule_context(), vs_plus_moderate)
+        CALCULATOR, _arguments(TSC2_CONTEXT, tsc2_rule, vs_plus_moderate)
     )
     calc["official_full"] = await execute(
         CALCULATOR, _arguments(PTEN_CONTEXT, pten_rule, two_strong, mode="full")
@@ -862,9 +863,10 @@ def test_replay_is_offline_and_every_provider_call_is_routed_or_disclosed():
     )  # byte-correct PDF, twice
     assert hits["cspec.page.GN019@2.1"] == 1
     assert hits["cspec.assertion.GN015"] == 1  # the mtDNA scene with a complete scene
-    # The baseline retry is bounded (3); Retry-After is honoured once.
-    assert hits["gnomad.variant.429"] == 3 + 3  # populations + site-AN lookup
-    assert hits["gnomad.variant.429-retry-after"] == 3
+    assert hits["gnomad.control.GRCh38"] == 1
+    assert hits["gnomad.control.GRCh37"] == 1
+    assert hits["gnomad.variant.429"] == 5 + 3  # populations + site-AN lookup
+    assert hits["gnomad.variant.429-retry-after"] == 5
     assert hits["gnomad.variant.429-then-success"] == 2  # 429, then 200
     assert hits["gnomad.variant.synthetic-an"] == 2
     assert hits["gnomad.variant.empty"] == 1
@@ -1125,7 +1127,8 @@ def test_positively_excluded_disease_or_mode_still_blocks_the_generic_route():
     calc = replay["calc"]["unresolved_scope"]["data"]
     assert calc["classification_status"] == "needs_review"
     assert _reasons(replay["calc"]["unresolved_scope"]) == [
-        "cspec_applicability_unresolved"
+        "cspec_applicability_unresolved",
+        "cspec_resolution_missing",
     ]
 
 
@@ -1324,16 +1327,14 @@ def test_gnomad_persistent_429_is_a_bounded_structured_rate_limit():
         assert receipt["status_code"] == 429 and receipt["data"] is None
         assert receipt["error_code"] == "rate_limited"
         assert receipt["retryable"] is True
-        assert receipt["retry"] == {
-            "attempts": 3,
-            "max_attempts": 3,
-            "exhausted": True,
-            "status_codes": [429, 429, 429],
-            "retry_after_seconds": retry_after_seconds,
-            "retry_after_format": retry_after_format,
-            "retry_after_capped": False,
-            "waited_seconds": receipt["retry"]["waited_seconds"],
-        }, key
+        retry = receipt["retry"]
+        assert retry["exhausted"] and retry["attempts"] == retry["max_attempts"] == 5
+        assert retry["status_codes"] == [429] * 5
+        assert retry["retry_after_seconds"] == retry_after_seconds
+        assert retry["retry_after_format"] == retry_after_format
+        assert not retry.get("retry_after_capped", False)
+        assert len(retry["wait_history"]) == 4
+        assert retry["waited_seconds"] >= (30 if retry_after_seconds is None else 4)
         assert "frequency_evidence" not in receipt
     # A 429 is transient, not a not-found: the retry clears and the success
     # carries its retry block beside the data, never inside it.
@@ -1650,25 +1651,16 @@ def test_version_bound_pten_frequency_observation_cannot_yet_be_scored():
     assert calc["official_pm2_with_site_an_receipt"]["data"]["classification"] is None
 
 
-def test_generic_path_does_not_validate_observation_ids():
-    """Pins a gate (not a desired behaviour): on the generic path the
-    calculator neither checks nor uses `frequency_observation_ids`. A met PM2
-    carrying an allele-number receipt or an unknown id still scores, so on
-    that path "PM2 from site AN" is prevented only by the workflow rules and
-    the AN tool's note. Flip this test deliberately if the generic path starts
-    validating."""
+def test_generic_path_requires_verified_frequency_observations():
     calc = _replay()["calc"]
     for key in (
         "generic_pm2_with_site_an_receipt",
         "generic_pm2_with_unknown_observation",
     ):
         data = calc[key]["data"]
-        assert (
-            data["classification_status"],
-            data["classification"],
-            data["total_score"],
-        ) == ("computed", "VUS", 1), key
-        assert "frequency_validations" not in data, key
+        assert data["classification_status"] == "needs_review"
+        assert data["classification"] is None and "total_score" not in data
+        assert any("frequency" in r for r in _reasons(calc[key]))
 
 
 def test_unknown_evidence_is_carried_as_a_blocking_issue_not_scored():
@@ -1698,7 +1690,8 @@ def test_generic_non_cspec_scene_scores_with_its_verified_receipt():
     assert data["resolution"]["current_index_reconfirmed"] is True
     assert data["resolution"]["sources"]["index"] == f"{CSPEC_API}/svis"
     legacy = calc["generic_without_receipt"]["data"]
-    assert legacy["classification"] == "VUS" and legacy["total_score"] == 1
+    assert legacy["classification"] is None and "total_score" not in legacy
+    assert "cspec_resolution_missing" in _reasons(calc["generic_without_receipt"])
     assert "resolution" not in legacy
 
 

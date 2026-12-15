@@ -57,7 +57,7 @@ def test_attachments_exist():
             )
 
 
-def test_synthetic_case3_payload_computes_expected_result():
+def test_synthetic_case3_payload_computes_expected_result(tmp_path, monkeypatch):
     payload = json.loads(
         (
             SKILL_DIR / "evals" / "files" / "case3-synthetic-calculator-input.json"
@@ -67,7 +67,12 @@ def test_synthetic_case3_payload_computes_expected_result():
     for record in payload["evidence"]:
         if record["criterion"] in ("PP5", "BP6"):
             assert record["status"] == "deprecated"
-    result = _acmg_classification(payload)
+    from helpers.acmg_sources import bind_test_request
+
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+    payload["variant_context"]["disease"] = "MONDO:0000001"
+    result = _acmg_classification(bind_test_request(payload))
     assert result["status"] == "success"
     data = result["data"]
     assert data["classification_status"] == "computed"
@@ -228,7 +233,7 @@ def test_case_17_expected_outcome_lives_only_in_assertions():
     assert "total_score" in joined and "4" in joined
 
 
-def test_case_17_receipt_matches_real_calculator():
+def test_case_17_receipt_matches_real_calculator(tmp_path, monkeypatch):
     """2026-10-28 follow-up (Batch B): the case-17 expected receipt must
     match what the REAL calculator returns for the case-17 evidence
     pattern -- 28 records, PS1 met at Strong as the only scorer, PM5
@@ -340,7 +345,12 @@ def test_case_17_receipt_matches_real_calculator():
         "evidence": evidence,
         "blocking_issues": [],
     }
-    result = _acmg_classification(payload)
+    from helpers.acmg_sources import bind_test_request
+
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+    payload["variant_context"]["disease"] = "MONDO:0000001"
+    result = _acmg_classification(bind_test_request(payload))
     assert result["status"] == "success"
     data = result["data"]
     assert data["classification_status"] == "computed"

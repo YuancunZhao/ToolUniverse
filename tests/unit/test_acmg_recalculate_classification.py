@@ -3,10 +3,15 @@
 from copy import deepcopy
 
 import pytest
+from helpers.acmg_sources import (
+    bind_test_request,
+    source_record,
+    isolated_receipts as isolated_receipts,
+)
 
 from tooluniverse.clinical_calculators_tool import _acmg_classification
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("isolated_receipts")]
 
 PATHOGENIC = [
     "PVS1",
@@ -55,13 +60,13 @@ def evidence_record(criterion, status="not_assessed", strength=None, **extra):
         "evidence_ids": [f"fact-{criterion}"] if status == "met" else [],
     }
     record.update(extra)
-    return record
+    return source_record(record)
 
 
 def original_request(*met_records, response_mode="full", blocking_issues=None):
     """Build a valid four-key request with one record per criterion."""
     replacements = {record["criterion"]: record for record in met_records}
-    return {
+    request = {
         "variant_context": {
             "variant": "NM_999999.1:c.1000C>T",
             "gene": "TESTGENE",
@@ -80,6 +85,8 @@ def original_request(*met_records, response_mode="full", blocking_issues=None):
         ],
         "blocking_issues": list(blocking_issues or []),
     }
+
+    return bind_test_request(request)
 
 
 def recalculate(request, replacements, calculate=_acmg_classification):
@@ -165,13 +172,15 @@ def test_removing_valid_evidence_removes_its_contribution():
     assert change["after_contribution"] is None
 
 
-def test_dedup_pause_uses_provisional_contributions_and_no_point_delta():
+def test_dedup_pause_withholds_contributions_and_point_delta():
     """Fixing a shared fact exposes real old and new dedup-affected ledgers."""
     request = original_request(
         evidence_record("PS4", "met", "Strong", evidence_ids=["shared-fact"]),
         evidence_record("PP4", "met", "Moderate", evidence_ids=["shared-fact"]),
     )
-    edited = replacement(request, "PP4", evidence_ids=["independent-fact"])
+    edited = evidence_record(
+        "PP4", "met", "Moderate", evidence_ids=["independent-fact"]
+    )
 
     data = recalculate(request, [edited])["data"]
 
@@ -185,7 +194,7 @@ def test_dedup_pause_uses_provisional_contributions_and_no_point_delta():
     }
     assert data["point_delta"] is None
     change = data["changes"][0]
-    assert change["before_contribution"]["points"] == 2
+    assert change["before_contribution"] is None
     assert change["after_contribution"]["points"] == 2
 
 
@@ -210,8 +219,8 @@ def test_needs_review_is_preserved_without_a_fabricated_total_or_delta():
             }
         ]
     assert data["point_delta"] is None
-    assert data["changes"][0]["before_contribution"]["points"] == 1
-    assert data["changes"][0]["after_contribution"]["points"] == 2
+    assert data["changes"][0]["before_contribution"] is None
+    assert data["changes"][0]["after_contribution"] is None
 
 
 def test_empty_replacements_still_validate_both_ledgers():
@@ -257,7 +266,6 @@ def test_summary_input_uses_full_internal_receipts_without_mutating_input():
         ),
         response_mode="summary",
     )
-    request["rule_context"]["resolution_id"] = "receipt-must-stay-bound"
     snapshot = deepcopy(request)
     edited = replacement(request, "PS2", strength="Moderate")
     edited["source_refs"] = ["PMID:2", "supplement:table-3"]
@@ -265,9 +273,7 @@ def test_summary_input_uses_full_internal_receipts_without_mutating_input():
 
     def calculate(arguments):
         calls.append(deepcopy(arguments))
-        generic_replay = deepcopy(arguments)
-        generic_replay["rule_context"].pop("resolution_id")
-        return _acmg_classification(generic_replay)
+        return _acmg_classification(arguments)
 
     data = recalculate(request, [edited], calculate)["data"]
 
@@ -499,6 +505,13 @@ def test_replacing_a_shared_oe_pm1_with_an_independent_finding_is_a_revision():
         request,
         "PM1",
         evidence_ids=list(_INDEPENDENT_PM1_IDS),
+        source_facts=source_record(
+            {
+                "criterion": "PM1",
+                "status": "met",
+                "evidence_ids": list(_INDEPENDENT_PM1_IDS),
+            }
+        )["source_facts"],
         rationale="Synthetic independent hotspot fact supports PM1",
         source_refs=["synthetic-hotspot-source"],
     )
@@ -513,8 +526,10 @@ def test_replacing_a_shared_oe_pm1_with_an_independent_finding_is_a_revision():
     assert change["changed"] is True
     assert change["before_record"]["evidence_ids"] == _REGIONAL_OE_IDS
     assert change["after_record"] == independent
-    # PP2 was not replaced and keeps its point.
-    assert data["affected_contributions"] == []
+    # The original duplicate prevented scoring. PP2 now contributes independently.
+    [affected] = data["affected_contributions"]
+    assert affected["criterion"] == "PP2" and affected["before_contribution"] is None
+    assert affected["after_contribution"]["points"] == 1
 
 
 def test_assigning_the_oe_to_pm1_as_well_pauses_the_revised_receipt():

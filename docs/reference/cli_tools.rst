@@ -26,6 +26,8 @@ The primary command-line interface for discovering, inspecting, running, and tes
      - Description
    * - ``tu list``
      - List available tools (filter with ``--categories``)
+   * - ``tu tools``
+     - Full manifest of the loaded tools: contract digests, availability, runtime paths (``--json``)
    * - ``tu grep PATTERN``
      - Search tools by text or regex (``--field name|description|type|category``)
    * - ``tu find QUERY``
@@ -62,6 +64,7 @@ The primary command-line interface for discovering, inspecting, running, and tes
 
    # Status and maintenance
    tu status
+   tu tools --json > manifest.json   # compare two installations by diffing these
    tu build
 
 MCP Server Commands

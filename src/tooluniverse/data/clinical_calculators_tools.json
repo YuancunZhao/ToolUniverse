@@ -1009,7 +1009,7 @@
   },
   {
     "name": "ACMG_calculate_classification",
-    "description": "Deterministic ACMG/AMP germline variant classification using the Tavtigian 2020 point system (Supporting/Moderate/Strong/VeryStrong = +/-1/2/4/8). Integer receipts classify on the classic table (>=10 Pathogenic, 6-9 Likely Pathogenic, 0-5 VUS, -6 to -1 Likely Benign, <=-7 Benign); with svi_points the same cut points extend continuously (total >= 10 Pathogenic; 6 <= total < 10 Likely Pathogenic; 0 <= total < 6 VUS; -7 < total < 0 Likely Benign; total <= -7 Benign), an interval extension for fractional input rather than a new SVI recommendation. Input is a complete 28-criterion review record plus variant and rule context; the calculator validates the contract and derives the score itself -- caller-supplied totals, classifications, or thresholds are rejected. The one sanctioned numeric input is the optional svi_points field on met PP1/PP4 records (raw Biesecker 2024 Table 2/3 values), which carries the exact arithmetic at full computed precision (no display rounding; integral sums stay integers) -- including fractional values the strength ladder cannot encode -- while the PP1+PP4 locus sum is clamped at +5.0 by positive budget allocation (PP1 first, then PP4) with disclosure; sums that overflow the float range return an explicit error instead of a zeroed score. BA1 runs a stand-alone benign path; PP5/BP6 are retired and cannot score. Returns classification_status computed (classification, total score, per-criterion contributions, uncounted records) or needs_review (classification null with reasons: blocking issues, incomplete variant context (null/blank disease or inheritance mode), missing specification identity, unresolved CSpec applicability, incomplete specification material, unsupported combination method, duplicate scoring facts, SVI combination-cap violations (integer-only PP1+PP4 locus evidence above +5; PP3+PM1 summed strength above Strong), BA1 conflict, or no scoring evidence). Every rationale and reference entry must be a non-blank string. Does not output posterior probabilities; structured validity and arithmetic correctness are guaranteed, not independent verification of the evidence interpretation.",
+    "description": "Deterministic ACMG/AMP germline variant classification using the Tavtigian 2020 point system (Supporting/Moderate/Strong/VeryStrong = +/-1/2/4/8). Integer receipts classify on the classic table (>=10 Pathogenic, 6-9 Likely Pathogenic, 0-5 VUS, -6 to -1 Likely Benign, <=-7 Benign); with svi_points the same cut points extend continuously (total >= 10 Pathogenic; 6 <= total < 10 Likely Pathogenic; 0 <= total < 6 VUS; -7 < total < 0 Likely Benign; total <= -7 Benign), an interval extension for fractional input rather than a new SVI recommendation. Input is a complete 28-criterion review record plus variant and rule context; the calculator validates the contract and derives the score itself -- caller-supplied totals, classifications, or thresholds are rejected. Every classification path (CSpec and generic) requires a verified, current ClinGen_resolve_cspec receipt via rule_context.resolution_id or rule_context.resolution_receipt; missing, invalid, or historical snapshots return needs_review with classification null. Every met criterion requires non-empty structured source_facts ({source_id, subject_id, observation_type, observation_id}) deduplicated by criterion-independent SHA-256 fact identity alongside evidence_ids; every met PS3/BS3 requires assay_type and rejects RNA splicing evidence with invalid_assay_criterion (PVS1/BP7, Walker 2023); RNA-confirmed PVS1/BP7 cannot combine with corresponding splice PP3/BP4; functional-only PVS1 emits an informational warning without changing strength. Met BA1/BS1/PM2 require validated frequency_observation_ids matching variant_context.genomic_id and reference_genome on both CSpec and generic paths. blocking_issues accepts strings (material) or {code, severity, message, affected_criteria?} objects where informational entries warn without blocking. Non-met records require strength null (enforced conditionally in schema and aggregated across all offending fields at runtime). The one sanctioned numeric input is the optional svi_points field on met PP1/PP4 records (raw Biesecker 2024 Table 2/3 values), which carries the exact arithmetic at full computed precision (no display rounding; integral sums stay integers) while the PP1+PP4 locus sum is clamped at +5.0 by positive budget allocation (PP1 first, then PP4) with disclosure; sums that overflow the float range return an explicit error instead of a zeroed score. BA1 runs a stand-alone benign path; PP5/BP6 are retired and cannot score. Every rationale and reference entry must be a non-blank string. Does not output posterior probabilities; structured validity and arithmetic correctness are guaranteed, not independent verification of the evidence interpretation.",
     "type": "ClinicalCalculatorTool",
     "parameter": {
       "type": "object",
@@ -1052,15 +1052,15 @@
             "genomic_id": {
               "type": "string",
               "minLength": 1,
-              "description": "Verified gnomAD-style genomic variant ID (chrom-pos-ref-alt) for the same variant. Required only when a CSpec frequency criterion consumes frequency_observation_ids; must exactly equal each observation.variant_id."
+              "description": "Verified gnomAD-style genomic variant ID (chrom-pos-ref-alt) for the same variant. Required when any met BA1/BS1/PM2 criterion consumes frequency_observation_ids on either CSpec or generic paths; must exactly equal each observation.variant_id."
             },
             "reference_genome": {
               "type": "string",
               "enum": ["GRCh37", "GRCh38"],
-              "description": "Assembly of genomic_id. Required with genomic_id for CSpec frequency evidence and must exactly equal each observation.reference_genome; the same coordinates under another assembly are rejected."
+              "description": "Assembly of genomic_id. Required with genomic_id for met BA1/BS1/PM2 frequency evidence on both CSpec and generic paths and must exactly equal each observation.reference_genome."
             }
           },
-          "description": "Single normalized variant and its context: variant (required), gene (required, HGNC symbol), disease and inheritance_mode (string or null; null/blank keeps the review open -- the calculator then pauses with incomplete_variant_context instead of issuing a formal classification). Optional genomic_id and reference_genome are required together only for CSpec frequency evidence and bind the exact gnomAD observation identity and assembly; legacy generic four-field calls remain valid."
+          "description": "Single normalized variant and its context: variant (required), gene (required, HGNC symbol), disease and inheritance_mode (string or null; null/blank keeps the review open -- the calculator then pauses with incomplete_variant_context instead of issuing a formal classification). Optional genomic_id and reference_genome are required together whenever met BA1/BS1/PM2 frequency evidence is scored."
         },
         "rule_context": {
           "type": "object",
@@ -1129,16 +1129,20 @@
             },
             "resolution_id": {
               "type": ["string", "null"],
-              "description": "Optional ClinGen_resolve_cspec receipt binding this calculation to a frozen public rule snapshot. A released CSpec without a valid receipt pauses. Generic calculations with a no_applicable_spec receipt return its verified resolution block in full and summary; historical replay receipts stay historical with current_index_reconfirmed=false and replayed_from, and never confirm current rule absence. Legacy generic calls without a receipt remain valid."
+              "description": "ClinGen_resolve_cspec receipt id binding this calculation to a current frozen public rule snapshot. Required on both CSpec and generic paths unless rule_context.resolution_receipt is supplied; missing, unknown, invalid, or historical receipts pause with needs_review (classification null). When both resolution_id and resolution_receipt are supplied, they must match."
+            },
+            "resolution_receipt": {
+              "type": ["object", "null"],
+              "description": "Portable ClinGen_resolve_cspec receipt object imported via cspec_runtime.import_cspec_receipt. May be supplied instead of, or alongside a matching, resolution_id."
             },
             "response_mode": {
               "type": "string",
               "enum": ["full", "summary"],
               "default": "full",
-              "description": "full returns the auditable 28-record payload and references; summary returns outcome/method/version/reasons and compact combination evidence only."
+              "description": "full returns the auditable 28-record payload and references; summary returns outcome/method/version/reasons, warnings, and compact combination evidence only."
             }
           },
-          "description": "Rule-basis status: cspec_lookup_status, the chosen specification's identity (null unless released_spec_found), applicable_rules_complete (true only when the materials the applied rules depend on are fully verified -- a CSpec's official page, attachments and assertion method, or the SVI reference material a generic-rules assessment relies on), combination_method, optional resolution_id for verified snapshots, and response_mode full|summary (default full)."
+          "description": "Rule-basis status: cspec_lookup_status, the chosen specification's identity (null unless released_spec_found), applicable_rules_complete, combination_method, verified receipt via resolution_id and/or resolution_receipt (mandatory on all paths; historical snapshots rejected), and response_mode full|summary (default full)."
         },
         "evidence": {
           "type": "array",
@@ -1210,7 +1214,7 @@
                   "StandAlone",
                   null
                 ],
-                "description": "null unless status is 'met'; 'StandAlone' only for BA1"
+                "description": "null unless status is 'met'; 'StandAlone' (or null) only for met BA1; Supporting/Moderate/Strong/VeryStrong for all other met criteria"
               },
               "rationale": {
                 "type": "string"
@@ -1236,6 +1240,52 @@
                   "minLength": 1
                 }
               },
+              "source_facts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "source_id",
+                    "subject_id",
+                    "observation_type",
+                    "observation_id"
+                  ],
+                  "properties": {
+                    "source_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    },
+                    "subject_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    },
+                    "observation_type": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    },
+                    "observation_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    }
+                  }
+                },
+                "description": "Structured underlying scoring facts ({source_id, subject_id, observation_type, observation_id}). Required and non-empty on every 'met' record; cross-met reuse triggers duplicate_scoring_facts independent of criterion, wording, strength, or evidence_ids."
+              },
+              "assay_type": {
+                "enum": [
+                  "rna_splicing",
+                  "protein_function",
+                  "expression",
+                  "functional_assay",
+                  null
+                ],
+                "description": "Assay category for functional or splicing evidence. Required (non-null) on every met PS3/BS3 record. RNA splicing evidence on PS3/BS3 is rejected with invalid_assay_criterion (evaluate under PVS1/BP7 per Walker 2023)."
+              },
               "svi_points": {
                 "type": "number",
                 "exclusiveMinimum": 0,
@@ -1247,19 +1297,201 @@
                   "type": "string",
                   "minLength": 1
                 },
-                "description": "Optional gnomAD observation IDs bound to this criterion. Required for a met BA1/BS1/PM2 item when resolution_id is present; dataset, callset, measure and threshold must match."
+                "description": "Validated gnomAD frequency observation IDs bound to this criterion. Required for every met BA1/BS1/PM2 item on both CSpec and generic paths; variant_id and reference_genome must match variant_context."
               }
-            }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "status": {
+                      "not": {
+                        "const": "met"
+                      }
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "strength": {
+                      "type": "null"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "status": {
+                      "const": "met"
+                    },
+                    "criterion": {
+                      "const": "BA1"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "criterion"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "strength": {
+                      "enum": [
+                        "StandAlone",
+                        null
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "status": {
+                      "const": "met"
+                    },
+                    "criterion": {
+                      "not": {
+                        "const": "BA1"
+                      }
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "criterion"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "strength": {
+                      "enum": [
+                        "Supporting",
+                        "Moderate",
+                        "Strong",
+                        "VeryStrong"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "status": {
+                      "const": "met"
+                    },
+                    "criterion": {
+                      "enum": [
+                        "PS3",
+                        "BS3"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "criterion"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "assay_type"
+                  ],
+                  "properties": {
+                    "assay_type": {
+                      "enum": [
+                        "rna_splicing",
+                        "protein_function",
+                        "expression",
+                        "functional_assay"
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
           },
-          "description": "The complete 28-criterion review: exactly one record per ACMG/AMP code, each with criterion, status, strength, rationale (string), source_refs / rule_refs / evidence_ids lists of non-blank strings, and an optional svi_points number on met PP1/PP4 records (raw Biesecker 2024 Table 2/3 value). Only 'met' records score; 'met' requires a legal strength, non-empty rationale, and non-empty reference lists."
+          "description": "The complete 28-criterion review: exactly one record per ACMG/AMP code, each with criterion, status, strength, rationale (string), source_refs / rule_refs / evidence_ids lists of non-blank strings, structured source_facts (required non-empty on every 'met' record), optional assay_type (required on met PS3/BS3), optional frequency_observation_ids (required on met BA1/BS1/PM2), and optional svi_points on met PP1/PP4. Only 'met' records score; non-met records must have strength null."
         },
         "blocking_issues": {
           "type": "array",
           "items": {
-            "type": "string",
-            "minLength": 1
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "code",
+                  "severity",
+                  "message"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "severity": {
+                    "type": "string",
+                    "enum": [
+                      "material",
+                      "informational"
+                    ]
+                  },
+                  "message": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "affected_criteria": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "PVS1",
+                        "PS1",
+                        "PS2",
+                        "PS3",
+                        "PS4",
+                        "PM1",
+                        "PM2",
+                        "PM3",
+                        "PM4",
+                        "PM5",
+                        "PM6",
+                        "PP1",
+                        "PP2",
+                        "PP3",
+                        "PP4",
+                        "PP5",
+                        "BA1",
+                        "BS1",
+                        "BS2",
+                        "BS3",
+                        "BS4",
+                        "BP1",
+                        "BP2",
+                        "BP3",
+                        "BP4",
+                        "BP5",
+                        "BP6",
+                        "BP7"
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
           },
-          "description": "Unresolved problems affecting classification; [] when none"
+          "description": "Unresolved problems or informational notes; [] when none. Non-blank strings are treated as material (blocking). Objects with severity 'material' block classification; objects with severity 'informational' are surfaced as warnings without blocking."
         }
       },
       "required": [
@@ -1277,6 +1509,15 @@
       "properties": {
         "status": {
           "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "error_code": {
+          "type": "string"
+        },
+        "error_details": {
+          "type": "object"
         },
         "data": {
           "type": "object",
@@ -1317,12 +1558,22 @@
             "review_reasons": {
               "type": "array"
             },
+            "warnings": {
+              "type": "array",
+              "description": "Informational blocking_issues and non-blocking semantic warnings (such as functional-only PVS1)"
+            },
+            "historical": {
+              "type": "boolean"
+            },
+            "degraded": {
+              "type": "boolean"
+            },
             "method": {
               "type": "object"
             },
             "resolution": {
               "type": "object",
-              "description": "Verified current or historical CSpec receipt. Historical receipts include replayed_from and current_index_reconfirmed=false; generic no_applicable_spec receipts are included in full and summary."
+              "description": "Verified current CSpec or generic no_applicable_spec receipt; historical receipts pause with needs_review and classification null."
             },
             "evidence": {
               "type": "array"
@@ -1734,6 +1985,7 @@
                     "type": "string"
                   }
                 },
+                "source_facts": {"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"properties":{"source_id":{"type":"string"},"subject_id":{"type":"string"},"observation_type":{"type":"string"},"observation_id":{"type":"string"}},"required":["source_id","subject_id","observation_type","observation_id"]}},
                 "evidence_ids": {
                   "type": "array",
                   "items": {
@@ -2013,7 +2265,8 @@
                 },
                 "applicable_rules_complete": {"type": "boolean"},
                 "combination_method": {"type": "string", "minLength": 1},
-                "resolution_id": {"type": "string", "minLength": 1},
+                "resolution_id": {"type": ["string", "null"]},
+                "resolution_receipt": {"type": ["object", "null"]},
                 "response_mode": {"type": "string", "enum": ["full", "summary"], "default": "full"}
               },
               "required": ["cspec_lookup_status", "specification", "applicable_rules_complete", "combination_method"]
@@ -2033,13 +2286,67 @@
                   "source_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
                   "rule_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
                   "evidence_ids": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                  "source_facts": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["source_id", "subject_id", "observation_type", "observation_id"],
+                      "properties": {
+                        "source_id": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                        "subject_id": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                        "observation_type": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                        "observation_id": {"type": "string", "minLength": 1, "pattern": "\\S"}
+                      }
+                    }
+                  },
+                  "assay_type": {"enum": ["rna_splicing", "protein_function", "expression", "functional_assay", null]},
                   "svi_points": {"type": "number", "exclusiveMinimum": 0},
                   "frequency_observation_ids": {"type": "array", "items": {"type": "string", "minLength": 1}}
                 },
-                "required": ["criterion", "status", "strength", "rationale", "source_refs", "rule_refs", "evidence_ids"]
+                "required": ["criterion", "status", "strength", "rationale", "source_refs", "rule_refs", "evidence_ids"],
+                "allOf": [
+                  {
+                    "if": {"properties": {"status": {"not": {"const": "met"}}}, "required": ["status"]},
+                    "then": {"properties": {"strength": {"type": "null"}}}
+                  },
+                  {
+                    "if": {"properties": {"status": {"const": "met"}, "criterion": {"const": "BA1"}}, "required": ["status", "criterion"]},
+                    "then": {"properties": {"strength": {"enum": ["StandAlone", null]}}}
+                  },
+                  {
+                    "if": {"properties": {"status": {"const": "met"}, "criterion": {"not": {"const": "BA1"}}}, "required": ["status", "criterion"]},
+                    "then": {"properties": {"strength": {"enum": ["Supporting", "Moderate", "Strong", "VeryStrong"]}}}
+                  },
+                  {
+                    "if": {"properties": {"status": {"const": "met"}, "criterion": {"enum": ["PS3", "BS3"]}}, "required": ["status", "criterion"]},
+                    "then": {"required": ["assay_type"], "properties": {"assay_type": {"enum": ["rna_splicing", "protein_function", "expression", "functional_assay"]}}}
+                  }
+                ]
               }
             },
-            "blocking_issues": {"type": "array", "items": {"type": "string", "minLength": 1}}
+            "blocking_issues": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {"type": "string", "minLength": 1, "pattern": "\\S"},
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["code", "severity", "message"],
+                    "properties": {
+                      "code": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                      "severity": {"type": "string", "enum": ["material", "informational"]},
+                      "message": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                      "affected_criteria": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["PVS1", "PS1", "PS2", "PS3", "PS4", "PM1", "PM2", "PM3", "PM4", "PM5", "PM6", "PP1", "PP2", "PP3", "PP4", "PP5", "BA1", "BS1", "BS2", "BS3", "BS4", "BP1", "BP2", "BP3", "BP4", "BP5", "BP6", "BP7"]}
+                      }
+                    }
+                  }
+                ]
+              }
+            }
           },
           "required": ["variant_context", "rule_context", "evidence", "blocking_issues"]
         },
@@ -2057,10 +2364,43 @@
               "source_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
               "rule_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
               "evidence_ids": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "source_facts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["source_id", "subject_id", "observation_type", "observation_id"],
+                  "properties": {
+                    "source_id": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                    "subject_id": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                    "observation_type": {"type": "string", "minLength": 1, "pattern": "\\S"},
+                    "observation_id": {"type": "string", "minLength": 1, "pattern": "\\S"}
+                  }
+                }
+              },
+              "assay_type": {"enum": ["rna_splicing", "protein_function", "expression", "functional_assay", null]},
               "svi_points": {"type": "number", "exclusiveMinimum": 0},
               "frequency_observation_ids": {"type": "array", "items": {"type": "string", "minLength": 1}}
             },
-            "required": ["criterion", "status", "strength", "rationale", "source_refs", "rule_refs", "evidence_ids"]
+            "required": ["criterion", "status", "strength", "rationale", "source_refs", "rule_refs", "evidence_ids"],
+            "allOf": [
+              {
+                "if": {"properties": {"status": {"not": {"const": "met"}}}, "required": ["status"]},
+                "then": {"properties": {"strength": {"type": "null"}}}
+              },
+              {
+                "if": {"properties": {"status": {"const": "met"}, "criterion": {"const": "BA1"}}, "required": ["status", "criterion"]},
+                "then": {"properties": {"strength": {"enum": ["StandAlone", null]}}}
+              },
+              {
+                "if": {"properties": {"status": {"const": "met"}, "criterion": {"not": {"const": "BA1"}}}, "required": ["status", "criterion"]},
+                "then": {"properties": {"strength": {"enum": ["Supporting", "Moderate", "Strong", "VeryStrong"]}}}
+              },
+              {
+                "if": {"properties": {"status": {"const": "met"}, "criterion": {"enum": ["PS3", "BS3"]}}, "required": ["status", "criterion"]},
+                "then": {"required": ["assay_type"], "properties": {"assay_type": {"enum": ["rna_splicing", "protein_function", "expression", "functional_assay"]}}}
+              }
+            ]
           }
         }
       },

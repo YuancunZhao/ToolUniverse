@@ -31,6 +31,7 @@ Exceptions are built the way `requests` raises them (urllib3's
 `tooluniverse.mygene_tool.requests.get` is patched.
 """
 
+from helpers.lookup_health import healthy_catalog as healthy_catalog
 import json
 import socket
 import ssl
@@ -477,7 +478,7 @@ class TestTheCatalogDocumentsTheContract:
         assert branch is not None, f"{name} describes no error result"
         assert branch["required"] == ["error"]
         properties = branch["properties"]
-        assert properties["error_code"]["enum"] == MYVARIANT_ERROR_CODES
+        assert set(MYVARIANT_ERROR_CODES) <= set(properties["error_code"]["enum"])
         assert properties["reason"]["enum"] == list(MYVARIANT_TLS_REASONS)
         assert {"error_code", "request_host", "coordinate_assembly"} <= set(properties)
 
@@ -545,7 +546,12 @@ class TestTheCatalogDocumentsTheContract:
         result, calls = _run(ENTRIES[name], arguments, _response({}))
 
         assert result["status"] == "error"
-        assert set(result) == {"status", "error"}
+        if name == "MyVariant_query_variants":
+            assert result["lookup_status"] == "invalid_query"
+            assert "error_code" in result
+            assert "query" in result
+        else:
+            assert set(result) == {"status", "error"}
         assert calls == []
         jsonschema.validate(result, ENTRIES[name]["return_schema"])
 

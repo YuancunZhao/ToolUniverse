@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 from .utils import read_json_list, evaluate_function_call, extract_function_call_json
 from .remote_connections import global_env_file
+
 # Shared with mcp_client_tool, which needs the same unwrapping at call time.
 from .utils import concise_exception_message as _concise_exception_message
 from .exceptions import (
@@ -89,8 +90,6 @@ _TRUTHY_VALUES = {"true", "1", "yes"}
 LAZY_LOADING_ENABLED = (
     os.getenv("TOOLUNIVERSE_LAZY_LOADING", "true").lower() in _TRUTHY_VALUES
 )
-
-
 
 
 if LAZY_LOADING_ENABLED:
@@ -319,7 +318,6 @@ def _load_global_dotenv(workspace_dotenv, logger=None):
             logger.debug(f"Could not load global .env: {exc}")
 
 
-
 def explain_remote_load_failure(
     config: dict[str, Any], detail: str, environ: dict[str, str] | None = None
 ) -> tuple[str, bool]:
@@ -344,8 +342,11 @@ def explain_remote_load_failure(
     import re as _re
 
     status = _re.search(r"\b([45]\d\d)\b", detail)
-    short = f"the platform answered {status.group(1)}" if status else (
-        detail.splitlines()[0][:160] if detail else "no answer")
+    short = (
+        f"the platform answered {status.group(1)}"
+        if status
+        else (detail.splitlines()[0][:160] if detail else "no answer")
+    )
     auth_env = str(config.get("auth_env") or "")
     url = str(config.get("server_url") or "")
     lowered = detail.lower()
@@ -2333,7 +2334,10 @@ class ToolUniverse:
             return unloaded["message"], list(unloaded["next_steps"])
         return (
             f"Tool '{function_name}' not found even after loading tools",
-            ["Check tool name spelling", "Verify tool is available in loaded categories"],
+            [
+                "Check tool name spelling",
+                "Verify tool is available in loaded categories",
+            ],
         )
 
     # How often one failed connection may be tried again on demand.
@@ -2528,7 +2532,9 @@ class ToolUniverse:
             except Exception as e:
                 self.logger.debug("MCP auto-loader processing failed", exc_info=True)
                 detail = _concise_exception_message(e)
-                message, missing_key = explain_remote_load_failure(loader_config, detail)
+                message, missing_key = explain_remote_load_failure(
+                    loader_config, detail
+                )
                 # Remembered per tool prefix, so a call to one of this connection's tools
                 # can say why it is missing instead of "not found -- check the spelling".
                 prefix = loader_config.get("tool_prefix")
@@ -3272,8 +3278,11 @@ class ToolUniverse:
                 # For default format: add required fields to properties
                 processed_properties = {
                     prop_name: (
+                        # Nested object schemas have their own required list.
+                        # A display flag must never replace that contract.
                         {**prop_config, "required": prop_name in required_properties}
                         if isinstance(prop_config, dict)
+                        and not isinstance(prop_config.get("required"), list)
                         else prop_config
                     )
                     for prop_name, prop_config in properties.items()
@@ -3971,7 +3980,9 @@ class ToolUniverse:
 
         alternative_credentials = self._missing_alternative_credentials(function_name)
         if alternative_credentials:
-            how, steps = describe_alternative_keys(alternative_credentials, "run_one_function")
+            how, steps = describe_alternative_keys(
+                alternative_credentials, "run_one_function"
+            )
             return self._create_dual_format_error(
                 ToolUnavailableError(
                     f"Tool '{function_name}' requires at least one API key: "
@@ -4019,9 +4030,7 @@ class ToolUniverse:
                     version=cache_version,
                     cache_key=cache_key,
                 )
-                if cached_value is not None and not self._is_error_result(
-                    cached_value
-                ):
+                if cached_value is not None and not self._is_error_result(cached_value):
                     self.logger.debug(f"Cache hit for {function_name}")
                     return cached_value
                 cache_guard = self.cache_manager.singleflight_guard(composed_cache_key)
@@ -4035,9 +4044,7 @@ class ToolUniverse:
                     version=cache_version,
                     cache_key=cache_key,
                 )
-                if cached_value is not None and not self._is_error_result(
-                    cached_value
-                ):
+                if cached_value is not None and not self._is_error_result(cached_value):
                     self.logger.debug(
                         f"Cache hit for {function_name} (after singleflight wait)"
                     )
@@ -4230,7 +4237,9 @@ class ToolUniverse:
 
         missing_credentials = self._missing_required_credentials(function_name)
         if missing_credentials:
-            how, steps = describe_missing_keys(missing_credentials, "run_one_function_async")
+            how, steps = describe_missing_keys(
+                missing_credentials, "run_one_function_async"
+            )
             return self._create_dual_format_error(
                 ToolUnavailableError(
                     f"Tool '{function_name}' requires API key(s): "
@@ -4241,7 +4250,9 @@ class ToolUniverse:
             )
         alternative_credentials = self._missing_alternative_credentials(function_name)
         if alternative_credentials:
-            how, steps = describe_alternative_keys(alternative_credentials, "run_one_function")
+            how, steps = describe_alternative_keys(
+                alternative_credentials, "run_one_function"
+            )
             return self._create_dual_format_error(
                 ToolUnavailableError(
                     f"Tool '{function_name}' requires at least one API key: "
@@ -4282,9 +4293,7 @@ class ToolUniverse:
                     version=cache_version,
                     cache_key=cache_key,
                 )
-                if cached_value is not None and not self._is_error_result(
-                    cached_value
-                ):
+                if cached_value is not None and not self._is_error_result(cached_value):
                     self.logger.debug(f"Cache hit for {function_name}")
                     return cached_value
             else:
@@ -5134,7 +5143,9 @@ class ToolUniverse:
         # retriable server error with "Retry the request" and "Check service status", which a
         # caller cannot act on and an assistant would loop on.
         if isinstance(exception, ValueError):
-            return ToolValidationError(f"{function_name} rejected the input: {exception}")
+            return ToolValidationError(
+                f"{function_name} rejected the input: {exception}"
+            )
         return ToolServerError(f"Unexpected error calling {function_name}: {exception}")
 
     def _create_dual_format_error(self, error: ToolError) -> dict:

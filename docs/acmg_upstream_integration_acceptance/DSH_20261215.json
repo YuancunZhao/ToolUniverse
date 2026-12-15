@@ -1,0 +1,153 @@
+{
+  "offline": {
+    "synthetic": true,
+    "A": [
+      {
+        "gene": "FLNA",
+        "score": 9,
+        "classification": "Likely Pathogenic"
+      },
+      {
+        "gene": "ARID1B",
+        "score": 2,
+        "classification": "VUS"
+      },
+      {
+        "gene": "ATP1A3",
+        "score": 9,
+        "classification": "Likely Pathogenic"
+      }
+    ],
+    "shared": "passed",
+    "portable": "passed",
+    "B": "invalid_assay_criterion",
+    "C": "duplicate_scoring_facts",
+    "D": "cspec_resolution_missing",
+    "E": "passed",
+    "F": "passed",
+    "G": "passed"
+  },
+  "live": {
+    "live": true,
+    "CSpec": {
+      "FLNA": "no_applicable_spec",
+      "ARID1B": "no_applicable_spec",
+      "ATP1A3": "no_applicable_spec"
+    },
+    "E": {
+      "gnomAD": "rs6025",
+      "MyVariant": "chr1:g.11796321G>A"
+    },
+    "F": {
+      "count": 1,
+      "total": 1,
+      "query": "ATP1A3 truncating variant loss-of-function phenotype",
+      "source": "PubMed",
+      "phrases_ignored": [
+        "of"
+      ],
+      "executed_query": "((((\"atp1a3 protein human\"[Supplementary Concept] OR \"atp1a3 protein human\"[All Fields] OR \"atp1a3\"[All Fields]) AND (\"truncate\"[All Fields] OR \"truncated\"[All Fields] OR \"truncates\"[All Fields] OR \"truncating\"[All Fields] OR \"truncation\"[All Fields] OR \"truncations\"[All Fields] OR (\"truncate\"[All Fields] OR \"truncated\"[All Fields] OR \"truncates\"[All Fields] OR \"truncating\"[All Fields] OR \"truncation\"[All Fields] OR \"truncations\"[All Fields]) OR (\"truncate\"[All Fields] OR \"truncated\"[All Fields] OR \"truncates\"[All Fields] OR \"truncating\"[All Fields] OR \"truncation\"[All Fields] OR \"truncations\"[All Fields]))) AND (\"variant\"[All Fields] OR \"variant s\"[All Fields] OR \"variants\"[All Fields] OR (\"variant\"[All Fields] OR \"variant s\"[All Fields] OR \"variants\"[All Fields]) OR (\"mutate\"[All Fields] OR \"mutated\"[All Fields] OR \"mutates\"[All Fields] OR \"mutating\"[All Fields] OR \"mutation\"[MeSH Terms] OR \"mutation\"[All Fields] OR \"mutations\"[All Fields] OR \"mutation s\"[All Fields] OR \"mutational\"[All Fields] OR \"mutator\"[All Fields] OR \"mutators\"[All Fields]) OR (\"mutate\"[All Fields] OR \"mutated\"[All Fields] OR \"mutates\"[All Fields] OR \"mutating\"[All Fields] OR \"mutation\"[MeSH Terms] OR \"mutation\"[All Fields] OR \"mutations\"[All Fields] OR \"mutation s\"[All Fields] OR \"mutational\"[All Fields] OR \"mutator\"[All Fields] OR \"mutators\"[All Fields]))) AND (\"loss\"[All Fields] AND (\"functional\"[All Fields] OR \"functional s\"[All Fields] OR \"functionalities\"[All Fields] OR \"functionality\"[All Fields] OR \"functionalization\"[All Fields] OR \"functionalizations\"[All Fields] OR \"functionalize\"[All Fields] OR \"functionalized\"[All Fields] OR \"functionalizes\"[All Fields] OR \"functionalizing\"[All Fields] OR \"functionally\"[All Fields] OR \"functionals\"[All Fields] OR \"functioned\"[All Fields] OR \"functioning\"[All Fields] OR \"functionings\"[All Fields] OR \"functions\"[All Fields] OR \"physiology\"[MeSH Subheading] OR \"physiology\"[All Fields] OR \"function\"[All Fields] OR \"physiology\"[MeSH Terms]))) AND (\"phenotype\"[MeSH Terms] OR \"phenotype\"[All Fields] OR \"phenotypes\"[All Fields] OR \"phenotyped\"[All Fields] OR \"phenotypic\"[All Fields] OR \"phenotypical\"[All Fields] OR \"phenotypically\"[All Fields] OR \"phenotyping\"[All Fields] OR \"phenotypings\"[All Fields] OR (\"phenotype\"[MeSH Terms] OR \"phenotype\"[All Fields] OR \"phenotypes\"[All Fields] OR \"phenotyped\"[All Fields] OR \"phenotypic\"[All Fields] OR \"phenotypical\"[All Fields] OR \"phenotypically\"[All Fields] OR \"phenotyping\"[All Fields] OR \"phenotypings\"[All Fields]) OR (\"phenotype\"[MeSH Terms] OR \"phenotype\"[All Fields] OR \"phenotypes\"[All Fields] OR \"phenotyped\"[All Fields] OR \"phenotypic\"[All Fields] OR \"phenotypical\"[All Fields] OR \"phenotypically\"[All Fields] OR \"phenotyping\"[All Fields] OR \"phenotypings\"[All Fields]))",
+      "query_not_executed_as_submitted": true,
+      "warning": "PubMed ignored the phrase(s) ['of'].",
+      "submitted_query": "ATP1A3 truncating variant loss-of-function phenotype",
+      "effective_query": "ATP1A3 (truncating OR truncated OR truncation) (variant OR variants OR mutation OR mutations) loss of function (phenotype OR phenotypes OR phenotypic)",
+      "warnings": [
+        "PubMed ignored the phrase(s) ['of']."
+      ],
+      "suggested_queries": [],
+      "possible_overconstraint": false
+    },
+    "dosage": "no_entry"
+  },
+  "timed_429": {
+    "elapsed": 31.43554762500571,
+    "status": "rate_limited",
+    "retry": {
+      "attempts": 5,
+      "max_attempts": 5,
+      "exhausted": true,
+      "budget_seconds": 90.0,
+      "budget_exceeded": false,
+      "status_codes": [
+        429,
+        429,
+        429,
+        429,
+        429
+      ],
+      "retry_after_seconds": null,
+      "retry_after_format": null,
+      "waited_seconds": 31.406296,
+      "elapsed_seconds": 31.428814,
+      "wait_history": [
+        {
+          "attempt": 1,
+          "status_code": 429,
+          "wait_seconds": 2.4390579999721655,
+          "basis": "exponential_backoff",
+          "retry_after_seconds": null
+        },
+        {
+          "attempt": 2,
+          "status_code": 429,
+          "wait_seconds": 4.8242380593720835,
+          "basis": "exponential_backoff",
+          "retry_after_seconds": null
+        },
+        {
+          "attempt": 3,
+          "status_code": 429,
+          "wait_seconds": 8.083747217602014,
+          "basis": "exponential_backoff",
+          "retry_after_seconds": null
+        },
+        {
+          "attempt": 4,
+          "status_code": 429,
+          "wait_seconds": 16.05925307026041,
+          "basis": "exponential_backoff",
+          "retry_after_seconds": null
+        }
+      ],
+      "next_allowed_time": "2026-12-15T03:04:02.372038+00:00"
+    }
+  },
+  "entrypoints": {
+    "runtime": "1.5.12+acmg.dsh2",
+    "tools": 2755,
+    "manifest_sha256": "49574c28d9ad335a2fdf7c69451cf567b4f6056682e35cfdf8288b84e2c91f82",
+    "mcp_verified": [
+      "ACMG_calculate_classification",
+      "ACMG_recalculate_classification",
+      "ClinGen_resolve_cspec",
+      "ClinGen_search_dosage_sensitivity",
+      "ClinVar_search_variants",
+      "MyVariant_query_variants",
+      "PubMed_search_articles",
+      "gnomad_get_site_allele_number",
+      "gnomad_get_variant_populations"
+    ]
+  },
+  "test_summaries": [
+    "2006 passed, 1615 warnings in 116.62s (0:01:56)",
+    "65 passed, 57 warnings in 96.32s (0:01:36)"
+  ],
+  "wheel_sha256": "994ed20a7abce5499fb8938094a14ed405a3f228db5bdfe473cb0206e47bc616",
+  "read_only_home": {
+    "status": "error",
+    "error_code": "cspec_cache_unwritable",
+    "degraded": true,
+    "classification": null
+  },
+  "rechecks": {
+    "isolated_wheel": "65 passed, 57 warnings in 98.41s (0:01:38)",
+    "macos_path_alias": "65 passed, 57 warnings in 95.95s (0:01:35)",
+    "independent_offline": true,
+    "independent_wheel": "65 passed, 57 warnings in 97.63s (0:01:37)"
+  },
+  "stdio_test_environment": {
+    "version": "1.5.12+acmg.dsh2",
+    "python": "Python 3.12 with the installed wheel and pytest, PYTHONPATH unset",
+    "selection": "tests/integration/test_acmg*.py"
+  }
+}
