@@ -1,12 +1,16 @@
 """Structured CSpec frequency rules and their gnomAD observation binding."""
 
+import contextlib
 import hashlib
-import math
 import json
+import math
+import operator
 import os
 import re
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 
 def _observation_dir() -> Path:
@@ -45,8 +49,26 @@ def store_frequency_observation(observation: Dict[str, Any]) -> str:
     if path.is_symlink():
         raise ValueError("frequency observation symlinks are not allowed")
     if not path.is_file():
-        path.write_text(json.dumps(observation, sort_keys=True), encoding="utf-8")
+        # The bytes and the content id are unchanged, so observations stored
+        # before this landed keep validating and are never rewritten.
+        _write_atomically(path, json.dumps(observation, sort_keys=True))
     return observation_id
+
+
+def _write_atomically(path: Path, text: str) -> None:
+    """Land a whole file under its final name; a reader never sees a partial one."""
+    temporary = path.parent / f".{path.name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
+    try:
+        # Exclusive creation, 0o666 through the umask: the mode write_text gave.
+        with open(temporary, "x", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
 
 
 def load_frequency_observation(observation_id: str) -> Dict[str, Any]:
@@ -110,10 +132,94 @@ def generic_observation_problem(observation: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+_COUNT = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)"
+_FRACTION = rf"{_COUNT}(?:\s*/\s*|\s+(?:out\s+of|in)\s+){_COUNT}"
+_DECIMAL = r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:e[+-]?[0-9]+)?"
+_FREQUENCY_LITERAL = rf"(?:{_FRACTION}|{_DECIMAL}(?:\s*%)?)(?![\w%/+-]|\.[\w.]|,[0-9])"
+_COMPARISON = re.compile(
+    rf"(?P<op><=|>=|<|>)\s*(?P<value>{_FREQUENCY_LITERAL})"
+    rf"(?:\s*\(\s*(?P<alias>{_FREQUENCY_LITERAL})\s*\))?"
+)
+_MEASURE = re.compile(
+    r"\b(?:filtering allele frequency(?:\s*\(faf(?:95|99)?\))?|"
+    r"minor allele frequency(?:\s*\(maf\))?|"
+    r"allele frequency(?:\s*\(af\))?|faf95|faf99|faf|af)(?!\w)"
+)
+_DATASET = re.compile(r"\b(?:gnomad\s+v(?P<release>[0-9]+(?:\.[0-9]+)*)|exac)\b")
+_CALLSET = re.compile(r"\b(?:joint|exomes?|genomes?)\b")
+# "joint exomes and genomes" and "exomes/genomes (joint)" each name one
+# callset, the joint one; "exomes and genomes" alone stays ambiguous.
+_JOINT_CALLSET = re.compile(
+    r"\b(?:joint\s*\(?\s*exomes?\s*(?:/|and|&)\s*genomes?"
+    r"|exomes?\s*(?:/|and|&)\s*genomes?\s*\(?\s*joint)\s*\)?"
+)
+_SCOPE = re.compile(r"\b(?:overall|global|grpmax|popmax)\b")
+_ANCESTRY = re.compile(r"\bancestry\s+([a-z0-9_-]+)\b")
+_FOUNDER_EXCLUSION = re.compile(
+    r"[,;\s]+except\s+(?:for\s+)?((?:documented\s+)?founder variants?)\Z"
+)
+# Punctuation standing alone separates the modelled terms; it qualifies nothing.
+_SEPARATORS = frozenset({"(", ")", "[", "]", ",", ";", ":", "/"})
+_NORMALIZE = str.maketrans(
+    {"≤": "<=", "≥": ">=", "＜": "<", "＞": ">", "−": "-", "％": "%"}
+)
+_COMPARATORS = {
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+}
+
+
+def _ratio_literal(text: str) -> Fraction:
+    """Read a full, bounded frequency literal as an exact ratio."""
+    # Limit both exponent magnitude and the mantissa before constructing integers.
+    if len(text) > 64:
+        raise ValueError("frequency literal too large")
+    pieces = re.split(r"\s*/\s*|\s+out\s+of\s+|\s+in\s+", text.replace(",", ""))
+    if len(pieces) == 2:
+        value = Fraction(int(pieces[0]), int(pieces[1]))
+    else:
+        decimal = Decimal(text.removesuffix("%").strip())
+        if not decimal.is_finite() or abs(decimal.adjusted()) > 324:
+            raise ValueError("unsupported frequency magnitude")
+        value = Fraction(decimal)
+        if text.endswith("%"):
+            value /= 100
+    if not 0 <= value <= 1 or (value != 0 and float(value) == 0.0):
+        raise ValueError("frequency must be representable between zero and one")
+    return value
+
+
+def _comparison_value(match: re.Match) -> Fraction:
+    value = _ratio_literal(match["value"])
+    if match["alias"] is not None and _ratio_literal(match["alias"]) != value:
+        raise ValueError("frequency displays disagree")
+    return value
+
+
+def _frequency_terms(text: str):
+    """Extract each supported binding once and reject unconsumed text.
+
+    A binding named twice by the same word is only repetition; two different
+    words for one binding leave the rule ambiguous.
+    """
+    terms = []
+    for pattern in (_MEASURE, _DATASET, _CALLSET, _SCOPE, _ANCESTRY):
+        matches = list(pattern.finditer(text))
+        if len({match[0].removesuffix("s") for match in matches}) > 1:
+            raise ValueError("ambiguous frequency rule")
+        terms.append(matches[0] if matches else None)
+        text = pattern.sub(" ", text)
+    if any(word != "in" and word not in _SEPARATORS for word in text.split()):
+        raise ValueError("unsupported frequency qualifier")
+    return terms
+
+
 def parse_frequency_rule(
     criterion: str, strength: str, text: str, source_location: str
 ) -> Dict[str, Any]:
-    """Parse the machine-checkable part of a public frequency rule."""
+    """Compile a bounded grammar for simple, fully specified public rules."""
     rule: Dict[str, Any] = {
         "criterion": criterion,
         "strength": strength,
@@ -124,52 +230,89 @@ def parse_frequency_rule(
         rule["resolution_status"] = "not_applicable"
         return rule
 
-    lowered = text.casefold()
-    threshold_match = re.search(r"(<=|>=|<|>)\s*(\d+(?:\.\d+)?)\s*(%?)", text)
-    threshold = None
-    comparator = None
-    if threshold_match:
-        comparator = threshold_match.group(1)
-        threshold = float(threshold_match.group(2))
-        if threshold_match.group(3):
-            threshold /= 100.0
-
-    explicit_faf = "filtering allele frequency" in lowered or bool(
-        re.search(r"\bfaf\b", lowered)
+    expression = " ".join(text.casefold().translate(_NORMALIZE).split())
+    expression = _JOINT_CALLSET.sub(" joint ", expression.removesuffix("."))
+    expression = " ".join(expression.split())
+    exclusion = _FOUNDER_EXCLUSION.search(expression)
+    if exclusion:
+        expression = expression[: exclusion.start()]
+    # A rule that stays unresolved carries the same fields as a parsed one.
+    rule.update(
+        resolution_status="unresolved",
+        threshold=None,
+        threshold_exact=None,
+        comparator=None,
+        upper_threshold=None,
+        upper_threshold_exact=None,
+        upper_comparator=None,
+        measure=None,
+        metric_scope="overall",
+        callset=None,
+        ancestry=None,
+        allowed_datasets=[],
+        allowed_releases=[],
+        reference_genome=None,
+        exception=exclusion[1] if exclusion else None,
     )
-    if "faf95" in lowered:
+
+    # The length bound is applied before the scan, not after it.
+    comparisons = (
+        list(_COMPARISON.finditer(expression)) if len(expression) <= 1024 else []
+    )
+    if not 1 <= len(comparisons) <= 2:
+        return rule
+    lower, *upper = comparisons
+    upper = upper[0] if upper else None
+    bounds = [None, None]
+    try:
+        bounds[0] = _comparison_value(lower)
+        if upper is not None:
+            if (
+                expression[lower.end() : upper.start()].strip() != "and"
+                or lower["op"] not in (">", ">=")
+                or upper["op"] not in ("<", "<=")
+            ):
+                raise ValueError("unsupported frequency interval")
+            bounds[1] = _comparison_value(upper)
+            if bounds[0] > bounds[1] or (
+                bounds[0] == bounds[1] and (lower["op"], upper["op"]) != (">=", "<=")
+            ):
+                raise ValueError("empty frequency interval")
+        bound_text = (
+            expression[: lower.start()] + " " + expression[comparisons[-1].end() :]
+        )
+        metric, dataset, callset, scope, ancestry = _frequency_terms(bound_text)
+    except (ArithmeticError, ValueError):
+        return rule
+    threshold, upper_threshold = bounds
+
+    metric = metric[0] if metric else ""
+    if "faf95" in metric:
         measure = "faf95"
-    elif "faf99" in lowered:
+    elif "faf99" in metric:
         measure = "faf99"
-    elif explicit_faf:
-        measure = None
-    elif "allele frequency" in lowered or re.search(r"\baf\b", lowered):
+    elif metric.startswith(("af", "allele frequency", "minor allele frequency")):
         measure = "af"
     else:
         measure = None
-    if "joint" in lowered:
-        callset = "joint"
-    elif "exome" in lowered:
-        callset = "exome"
-    elif "genome" in lowered:
-        callset = "genome"
-    else:
-        callset = None
-    metric_scope = "grpmax" if "grpmax" in lowered or "popmax" in lowered else "overall"
-    ancestry_match = re.search(r"\bancestry\s+([a-z0-9_-]+)", lowered)
-    ancestry = ancestry_match.group(1) if ancestry_match else None
-
-    allowed_datasets: List[str] = []
-    allowed_releases: List[str] = []
-    release_match = re.search(r"\bgnomad\s+v(\d+(?:\.\d+)*)", lowered)
-    if release_match:
-        release = release_match.group(1)
+    callset = callset[0].removesuffix("s") if callset else None
+    ancestry = ancestry[1] if ancestry else None
+    metric_scope = (
+        "grpmax"
+        if (scope and scope[0] not in ("overall", "global"))
+        or (scope is None and measure in {"faf95", "faf99"})
+        else "overall"
+    )
+    allowed_datasets = []
+    allowed_releases = []
+    release = dataset["release"] if dataset else None
+    if release:
         major = release.split(".", 1)[0]
-        dataset_by_major = {"2": "gnomad_r2_1", "3": "gnomad_r3", "4": "gnomad_r4"}
-        if major in dataset_by_major:
-            allowed_datasets = [dataset_by_major[major]]
+        dataset_id = {"2": "gnomad_r2_1", "3": "gnomad_r3", "4": "gnomad_r4"}.get(major)
+        if dataset_id is not None:
+            allowed_datasets = [dataset_id]
             allowed_releases = [release]
-    elif "exac" in lowered:
+    elif dataset:
         allowed_datasets = ["exac"]
         allowed_releases = ["1.0"]
     reference_genome = None
@@ -178,29 +321,15 @@ def parse_frequency_rule(
             "GRCh37" if allowed_datasets[0] in {"gnomad_r2_1", "exac"} else "GRCh38"
         )
 
-    upper_threshold = None
-    upper_comparator = None
-    if threshold_match:
-        upper_match = re.search(
-            r"(<=|<)\s*(\d+(?:\.\d+)?)\s*(%?)",
-            text[threshold_match.end() :],
-        )
-        if upper_match:
-            upper_comparator = upper_match.group(1)
-            upper_threshold = float(upper_match.group(2))
-            if upper_match.group(3):
-                upper_threshold /= 100.0
-
-    exception = None
-    exception_match = re.search(r"\bexcept\s+(.+)$", text, re.IGNORECASE)
-    if exception_match:
-        exception = exception_match.group(1).strip()
-
     rule.update(
-        threshold=threshold,
-        comparator=comparator,
-        upper_threshold=upper_threshold,
-        upper_comparator=upper_comparator,
+        threshold=float(threshold),
+        threshold_exact=str(threshold),
+        comparator=lower["op"],
+        upper_threshold=float(upper_threshold) if upper_threshold is not None else None,
+        upper_threshold_exact=str(upper_threshold)
+        if upper_threshold is not None
+        else None,
+        upper_comparator=upper["op"] if upper is not None else None,
         measure=measure,
         metric_scope=metric_scope,
         callset=callset,
@@ -208,20 +337,50 @@ def parse_frequency_rule(
         allowed_datasets=allowed_datasets,
         allowed_releases=allowed_releases,
         reference_genome=reference_genome,
-        exception=exception,
+        exception=exclusion[1] if exclusion else None,
     )
-    complete = all(
-        (
-            threshold is not None,
-            comparator is not None,
-            measure is not None,
-            bool(allowed_datasets),
-            bool(allowed_releases),
-            callset is not None,
-        )
-    )
-    rule["resolution_status"] = "resolved" if complete else "unresolved"
+    # A pooled AF cannot substitute for an ancestry or max-population AF.
+    # The stored gnomAD FAF fields carry population maxima only.
+    supported_metric = (
+        measure == "af" and metric_scope == "overall" and ancestry is None
+    ) or (measure in {"faf95", "faf99"} and metric_scope == "grpmax")
+    if supported_metric and allowed_releases and callset:
+        rule["resolution_status"] = "resolved"
     return rule
+
+
+def _observed_frequency(
+    rule: Dict[str, Any], observation: Dict[str, Any]
+) -> tuple[Optional[Fraction], str]:
+    measure = rule["measure"]
+    if measure in {"faf95", "faf99"}:
+        faf = observation.get(measure)
+        if not isinstance(faf, dict):
+            return None, "measure_missing"
+        if rule.get("ancestry") and faf.get("popmax_population") != rule["ancestry"]:
+            return None, "required_ancestry_missing"
+        reported = faf.get("popmax")
+    else:
+        reported = observation.get("af")
+
+    if reported is not None and (
+        type(reported) not in {int, float} or not 0 <= reported <= 1
+    ):
+        return None, "invalid_frequency_measure"
+    if measure == "af" and any(
+        observation.get(key) is not None for key in ("ac", "an")
+    ):
+        ac, an = observation.get("ac"), observation.get("an")
+        if type(ac) is not int or type(an) is not int or not 0 <= ac <= an or an == 0:
+            return None, "invalid_allele_counts"
+        if reported is not None and not math.isclose(reported, ac / an, rel_tol=1e-6):
+            return None, "frequency_counts_mismatch"
+        return Fraction(ac, an), ""
+    return (
+        (Fraction(str(reported)), "")
+        if reported is not None
+        else (None, "measure_missing")
+    )
 
 
 def evaluate_frequency_rule(
@@ -275,38 +434,22 @@ def evaluate_frequency_rule(
                 "rule": rule,
             }
 
-    if rule["measure"] in {"faf95", "faf99"}:
-        faf = observation.get(rule["measure"]) or {}
-        value = faf.get("popmax")
-        if rule.get("ancestry") and faf.get("popmax_population") != rule["ancestry"]:
-            return {
-                "status": "evidence_missing",
-                "reason": "required_ancestry_missing",
-                "rule": rule,
-            }
-    else:
-        value = observation.get("af")
+    value, reason = _observed_frequency(rule, observation)
     if value is None:
-        return {"status": "evidence_missing", "reason": "measure_missing", "rule": rule}
+        return {"status": "evidence_missing", "reason": reason, "rule": rule}
 
     threshold = rule["threshold"]
     comparator = rule["comparator"]
-    if comparator == "<=":
-        passed = value <= threshold
-    elif comparator == "<":
-        passed = value < threshold
-    elif comparator == ">=":
-        passed = value >= threshold
-    else:
-        passed = value > threshold
+    exact = Fraction(rule.get("threshold_exact") or str(threshold))
+    passed = _COMPARATORS[comparator](value, exact)
     if rule.get("upper_threshold") is not None:
-        if rule["upper_comparator"] == "<=":
-            passed = passed and value <= rule["upper_threshold"]
-        else:
-            passed = passed and value < rule["upper_threshold"]
+        upper = Fraction(
+            rule.get("upper_threshold_exact") or str(rule["upper_threshold"])
+        )
+        passed = passed and _COMPARATORS[rule["upper_comparator"]](value, upper)
     return {
         "status": "met" if passed else "not_met",
-        "observed_value": value,
+        "observed_value": float(value),
         "threshold": threshold,
         "comparator": comparator,
         "measure": rule["measure"],

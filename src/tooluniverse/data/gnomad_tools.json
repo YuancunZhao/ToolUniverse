@@ -775,7 +775,7 @@
   {
     "type": "gnomADGetVariantPopulations",
     "name": "gnomad_get_variant_populations",
-    "description": "Get per-ancestry (population-stratified) allele frequencies for a variant from gnomAD by `variant_id` (format like '1-55051215-G-GA'). Unlike `gnomad_get_variant` (aggregate AF only), this returns per-ancestry rows (`amr`, `nfe`, `fin`, `afr`, `eas`, `sas`, `asj`, `ami`, `mid`, `remaining`, plus `_XX`/`_XY` sex splits) with computed `af = ac / an` (af is null when an = 0), separated into `genome` and `exome` callsets. `dataset` defaults to `gnomad_r4`. Use `gnomad_search_variants` to find a `variant_id` from an rsID. `gnomad_r4` carries both genomes and exomes; `gnomad_r3` is genomes-only, so selecting it makes `exome` null for every variant (a property of the callset, not of the variant) and the response says so in `dataset_note`. Defaults deliberately differ across this gnomAD family: gnomad_get_variant, gnomad_search_variants and gnomad_get_region default to `gnomad_r3` while gnomad_get_variant_populations and gnomad_get_constraint default to `gnomad_r4`, so gnomad_get_variant and gnomad_get_variant_populations report different numbers for the same variant unless you pass the same `dataset` to both. Every response echoes `dataset` and `reference_genome` (gnomad_r2_1* and exac = GRCh37; gnomad_r3* and gnomad_r4* = GRCh38) so the callset that answered is never a guess, plus a standardized `lookup_status` (`found`, `not_found`, `invalid_query`, `service_error`, `rate_limited`), `query` identity, and `self_test` status. First use per (endpoint, dataset, assembly) verifies a known positive control (cached 5 minutes on success); `not_found` is never reported without a valid positive check, HTTP 200 success, and an explicit business miss, and never implies AC=0 or site coverage. HTTP 429 and transient errors use 2/4/8/16s exponential backoff + jitter honoring Retry-After within a 90s retry budget.",
+    "description": "Get per-ancestry (population-stratified) allele frequencies for a variant from gnomAD by `variant_id` (format like '1-55051215-G-GA'). Unlike `gnomad_get_variant` (aggregate AF only), this returns per-ancestry rows (`amr`, `nfe`, `fin`, `afr`, `eas`, `sas`, `asj`, `ami`, `mid`, `remaining`, plus `_XX`/`_XY` sex splits) with computed `af = ac / an` (af is null when an = 0), separated into `genome` and `exome` callsets. `dataset` defaults to `gnomad_r4`. Use `gnomad_search_variants` to find a `variant_id` from an rsID. `gnomad_r4` carries both genomes and exomes; `gnomad_r3` is genomes-only, so selecting it makes `exome` null for every variant (a property of the callset, not of the variant) and the response says so in `dataset_note`. Defaults deliberately differ across this gnomAD family: gnomad_get_variant, gnomad_search_variants and gnomad_get_region default to `gnomad_r3` while gnomad_get_variant_populations and gnomad_get_constraint default to `gnomad_r4`, so gnomad_get_variant and gnomad_get_variant_populations report different numbers for the same variant unless you pass the same `dataset` to both. Every response echoes `dataset` and `reference_genome` (gnomad_r2_1* and exac = GRCh37; gnomad_r3* and gnomad_r4* = GRCh38) so the callset that answered is never a guess, plus a standardized `lookup_status` (`found`, `not_found`, `invalid_query`, `service_error`, `rate_limited`), a `query` block (`variant_id` as normalised and sent), `variant_id_as_requested` (the ID exactly as you wrote it, whitespace stripped), `self_test` status (whether the positive control passed), and a `diagnostics` block holding the positive control's own details (which allele and rsID it used and what gnomAD returned for it; they describe the control, never your variant). First use per (endpoint, dataset, assembly) verifies a known positive control (cached 5 minutes on success); `not_found` is never reported without a valid positive check, HTTP 200 success, and an explicit business miss, and never implies AC=0 or site coverage: a verified miss carries an `absence` block (`not_verified` for a single-nucleotide allele, `uncertain` for an indel or multi-base allele) and a verified absence comes only from `gnomad_get_site_allele_number`. HTTP 429 and transient errors use 2/4/8/16s exponential backoff + jitter honoring Retry-After within a 90s retry budget. A stored observation can be used again: pass `observation_id` to be served that observation for exactly the same variant, dataset, release, assembly and callset without calling gnomAD (disclosed in `observation_reuse`, with the time it was stored when the store can say); pass `callset` to ask for one callset's observation; pass `refresh=true` to call gnomAD regardless of any stored observation or cached result. A refresh that fails on 429 or a service error reports the fresh lookup as `unassessed`; a refresh that misses reports `not_found`; either way the prior observation is returned unchanged as `retained_observation`, because neither a rate limit nor a miss says anything about the allele.",
     "parameter": {
       "type": "object",
       "properties": {
@@ -791,7 +791,21 @@
         "include_frequency_evidence": {
           "type": "boolean",
           "default": false,
-          "description": "Opt in to content-addressed frequency_evidence observations with official joint/exome/genome FAF, ancestry AC/AN, homozygote_count, filters and dataset provenance. False preserves the legacy response shape."
+          "description": "Opt in to content-addressed frequency_evidence observations with official joint/exome/genome FAF, ancestry AC/AN, homozygote_count, filters and dataset provenance. False preserves the legacy response shape. Implied by `callset` or `observation_id`."
+        },
+        "callset": {
+          "type": "string",
+          "enum": ["joint", "genome", "exome"],
+          "description": "Ask for one callset's observation in `frequency_evidence` (`joint`, `genome` or `exome`); omit for every callset the dataset carries. With `observation_id`, the callset the stored observation must belong to. The `genome` and `exome` summaries are not filtered by it."
+        },
+        "observation_id": {
+          "type": "string",
+          "description": "A stored observation's id (`gnomad_` followed by 64 hex characters), to use that observation again instead of calling gnomAD. It is used only if it is exactly this request's variant, dataset, release, assembly and callset: any difference is refused by name in `observation_reuse.reason` and gnomAD is asked instead. Freshness is checked against the pinned release, so only observations of gnomad_r4 (release 4.1) are reusable; other datasets have no pinned release."
+        },
+        "refresh": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt in to an explicit refresh: call gnomAD even when a valid `observation_id` was given or a cached result exists, then report in `observation_reuse.outcome` whether the fresh answer left the observation `unchanged` or `changed` it. A refresh that fails on 429 or a service error is `unassessed`, and one that misses is `not_found`; either returns the prior observation unchanged as `retained_observation`, because neither replaces nor retires existing evidence."
         }
       },
       "required": [
@@ -838,10 +852,14 @@
             },
             "frequency_evidence": {
               "type": "array",
-              "description": "Optional content-addressed observations with observation_id, callset, dataset, reference_genome, AC/AN, FAF, homozygote_count, filters and source locations; present only when include_frequency_evidence=true.",
+              "description": "Optional content-addressed observations with observation_id, callset, dataset, reference_genome, AC/AN, FAF, homozygote_count, filters and source locations; present when include_frequency_evidence=true, or when callset or observation_id was given.",
               "items": {
                 "type": "object"
               }
+            },
+            "reuse_note": {
+              "type": "string",
+              "description": "Present only when the answer was served from a stored observation_id without calling gnomAD: says which callset that observation covers, and that the other summary blocks are null because they were not fetched, which is not a statement about the variant."
             },
             "genome": {
               "type": [

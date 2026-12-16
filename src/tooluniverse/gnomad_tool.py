@@ -10,13 +10,18 @@ import hashlib
 import json
 import re
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
 import requests
 
 from .base_tool import BaseTool
-from .frequency_evidence import store_frequency_observation
+from .frequency_evidence import (
+    generic_observation_problem,
+    load_frequency_observation,
+    store_frequency_observation,
+)
 from .lookup_reliability import (
     DEFAULT_BACKOFF_SCHEDULE,
     DEFAULT_RETRY_BUDGET_SECONDS,
@@ -1001,6 +1006,140 @@ class gnomADGraphQLQueryTool(gnomADGraphQLTool):
         return error
 
 
+# --- Reusing a stored observation, and refreshing it explicitly ----------------
+#
+# `include_frequency_evidence` stores every observation under a content id. A
+# caller that already holds one -- an assessor re-verifying evidence, a
+# classification being recalculated -- can hand it back with `observation_id`
+# and get the same answer without asking gnomAD again, which matters most when
+# gnomAD is rate limiting. Three rules keep that from becoming a way to quote
+# stale or foreign numbers:
+#
+#   exact tuple   The stored observation is used only if its variant, dataset,
+#                 release, assembly and callset are exactly the ones requested.
+#                 Anything else is refused by name and never substituted.
+#   pinned        Only a dataset whose release this module pins can be reused,
+#                 because the release is what makes freshness checkable. Today
+#                 that is gnomad_r4 = "4.1", the same pin the receipts carry.
+#   explicit      A refresh is asked for, never assumed. `refresh=true` calls
+#                 gnomAD whatever the store or the result cache holds.
+#
+# A refresh that fails on 429 says so and returns the prior observation
+# unchanged: a rate limit is a fact about the connection, not about the allele,
+# and it must neither replace existing evidence nor retire it. Such an answer
+# stays an error envelope, because the engine's result cache keeps successes
+# with no expiry and would otherwise replay the rate-limited call forever.
+#
+# A verified miss is not an absence. The variant API having no record says
+# nothing about AC=0 or about whether the site was callable, and for an indel
+# the site allele number cannot show that either. So a miss is reported with
+# the allele-number module's own `detectability`, and `covered` is left to the
+# one tool that can earn it (`gnomad_get_site_allele_number`).
+
+FREQUENCY_CALLSETS = ("joint", "genome", "exome")
+
+# The release each dataset's browser-API numbers are pinned to. A dataset
+# absent here has no pinned release, so an observation from it cannot be
+# checked for freshness and is not reused.
+PINNED_DATASET_RELEASES = {"gnomad_r4": "4.1"}
+
+# A refresh result is stored under a key that is unique to its own call, so
+# nothing will ever read it back. A short TTL lets the cache purge the entry.
+_REFRESH_RESULT_TTL_SECONDS = 60
+
+# The control record's identity belongs under `diagnostics`: at the top level
+# of an answer, `returned_variant_id` and `returned_rsid` read as the allele
+# that was asked for, and they name the control.
+_CONTROL_IDENTITY_KEYS = frozenset(
+    {
+        "dataset",
+        "reference_genome",
+        "control_variant_id",
+        "control_rsid",
+        "returned_variant_id",
+        "returned_rsid",
+    }
+)
+
+_ABSENCE_SNV_NOTE = (
+    "gnomAD has no record of this allele in dataset '{dataset}'. That is a "
+    "lookup miss: it is not AC=0, not a zero frequency, and not a statement "
+    "that the site was callable. A single-nucleotide miss becomes a verified "
+    "absence only through the per-callset site allele number from "
+    "gnomad_get_site_allele_number, and only where that tool reports "
+    "`covered_no_alternate`."
+)
+_ABSENCE_INDEL_NOTE = (
+    "gnomAD has no record of this allele in dataset '{dataset}'. That is a "
+    "lookup miss: it is not AC=0 and not a zero frequency. For an indel or a "
+    "multi-base allele the site allele number cannot show that the allele was "
+    "callable at all, so its absence stays uncertain and is never verified."
+)
+
+_REUSE_NOTE = (
+    "gnomAD was not called: this answer is served from stored observation "
+    "{observation_id}. The observation covers the {callset} callset only, so "
+    "the {missing} summaries were not fetched and are null here. That is a "
+    "property of this reuse, not a statement about the variant. Omit "
+    "`observation_id`, or pass `refresh=true`, to fetch them from gnomAD."
+)
+
+
+def _absence_block(dataset: Optional[str], requested_locus: Any) -> Dict[str, Any]:
+    """What a verified lookup miss does and does not say about this allele.
+
+    `detectability` is the allele-number module's own assessment, so this
+    tool and `gnomad_get_site_allele_number` describe the same allele the same
+    way. The status is never `covered` here: coverage is a fact that only the
+    site allele number can establish.
+    """
+    # Imported here because that module imports this one at its top.
+    from .gnomad_allele_number import detectability
+
+    ref, alt = requested_locus[2:] if requested_locus else (None, None)
+    detect = detectability(ref, alt)
+    if detect.get("status") == "snv_site":
+        status, reason, note = (
+            "not_verified",
+            "lookup_miss_is_not_a_verified_absence",
+            _ABSENCE_SNV_NOTE,
+        )
+    else:
+        status, reason, note = (
+            "uncertain",
+            "allele_detectability_uncertain",
+            _ABSENCE_INDEL_NOTE,
+        )
+    return {
+        "status": status,
+        "reason": reason,
+        "detectability": detect,
+        "note": note.format(dataset=dataset),
+    }
+
+
+def _stored_observation_time(observation_id: str) -> Optional[datetime]:
+    """When a stored observation was written, as UTC, or None if unknown.
+
+    The store never rewrites a record, so its file's modification time is when
+    this store first received that content. The observation itself cannot say:
+    its id is the hash of its content, so a timestamp inside it would give the
+    same observation a different id on every lookup. The time is read rather
+    than estimated, and a store that cannot be read answers None.
+    """
+    try:
+        from . import frequency_evidence
+
+        path = frequency_evidence._observation_dir() / f"{observation_id}.json"
+        return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def _iso(moment: Optional[datetime]) -> Optional[str]:
+    return moment.isoformat() if moment is not None else None
+
+
 @register_tool("gnomADGetVariantPopulations")
 class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
     """
@@ -1009,6 +1148,12 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
     The gnomAD API returns per-population `ac` and `an` only; this tool computes
     `af = ac / an` (guarding `an == 0` -> `af = None`) and separates the rows by
     genome vs exome callset.
+
+    With `include_frequency_evidence`, `callset` or `observation_id` the
+    response also carries content-addressed observations. A prior one can be
+    handed back by `observation_id` to be served again without a network call,
+    and `refresh` asks for gnomAD to be asked regardless; see the block above
+    this class.
     """
 
     _SELF_TEST_QUERY = (
@@ -1029,6 +1174,40 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
                 "genome { ac an populations { id ac an } } "
                 "exome { ac an populations { id ac an } } } }"
             )
+
+    # -- the engine's result cache ------------------------------------------
+    #
+    # The cache is keyed by the arguments of a call and keeps a success for as
+    # long as nothing evicts it. Keyed that way, a second `refresh=true` with
+    # the same arguments would be answered from the first one's result, which
+    # is the opposite of a refresh. A refresh therefore gets a key of its own
+    # for each call. Failures never enter the cache (`_is_error_result`), which
+    # is also why an answer that only retains a prior observation after a 429
+    # must stay an error envelope.
+
+    def get_cache_key(self, arguments: Dict[str, Any]) -> str:
+        """The standard key, made unique for a call that asks for a refresh."""
+        arguments = arguments or {}
+        key = super().get_cache_key(arguments)
+        if isinstance(arguments, dict) and arguments.get("refresh") is True:
+            return f"{key}:refresh:{uuid.uuid4().hex}"
+        return key
+
+    def get_cache_ttl(self, result: Any = None) -> Optional[int]:
+        """The tool's TTL, or a short one for a result stored under a refresh key.
+
+        Nothing reads a refresh key twice, so its entry is only ever storage
+        waiting to be reclaimed.
+        """
+        ttl = super().get_cache_ttl(result)
+        diagnostics = result.get("diagnostics") if isinstance(result, dict) else None
+        if (
+            ttl is None
+            and isinstance(diagnostics, dict)
+            and diagnostics.get("refresh") is True
+        ):
+            return _REFRESH_RESULT_TTL_SECONDS
+        return ttl
 
     @staticmethod
     def _classify_lookup_status(
@@ -1161,7 +1340,7 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
         observation = {
             "variant_id": variant.get("variant_id"),
             "dataset": dataset,
-            "dataset_release": {"gnomad_r4": "4.1"}.get(dataset),
+            "dataset_release": PINNED_DATASET_RELEASES.get(dataset),
             "reference_genome": variant.get("reference_genome")
             or resolve_dataset_assembly(dataset),
             "callset": callset,
@@ -1216,25 +1395,278 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
             "populations": populations,
         }
 
+    @staticmethod
+    def _normalise_variant_id(value: Any) -> Tuple[Any, Any]:
+        """Return (the ID as the caller wrote it, the ID to send to gnomAD).
+
+        gnomAD's own ID is chrom-pos-ref-alt. A site written CHROM:POS:REF:ALT,
+        four whitespace-delimited fields or a full tab-delimited VCF row is
+        accepted and converted, and any parsable ID is brought to gnomAD's
+        spelling; gnomAD checks the allele itself. The first value keeps what
+        the caller wrote, stripped of surrounding whitespace, so an answer can
+        always be matched to the request that produced it.
+        """
+        if not isinstance(value, str):
+            return value, value
+        written = value.strip()
+        variant_id = written
+        # A site written as CHROM:POS:REF:ALT, four whitespace-delimited
+        # fields, or a full tab-delimited VCF row. gnomAD checks the allele.
+        columns = variant_id.split("\t")
+        if len(columns) >= 8:
+            chrom, pos, _, ref, alt = columns[:5]
+            variant_id = f"{chrom}-{pos}-{ref}-{alt}"
+        elif len(parts := variant_id.split()) == 4:
+            variant_id = "-".join(parts)
+        elif variant_id.count(":") == 3:
+            variant_id = variant_id.replace(":", "-")
+        if (locus := parse_variant_id_lenient(variant_id)) is not None:
+            variant_id = "-".join(map(str, locus))
+        return written, variant_id
+
+    # -- a prior observation, and what became of it -----------------------------
+
+    @staticmethod
+    def _split_control_record(control: Any) -> Tuple[Any, Any]:
+        """Return (the legacy top-level mirror, the full record) of a control result.
+
+        The mirror keeps what says whether the control passed, and when. Which
+        allele the control is, and what gnomAD returned for it, goes under
+        `diagnostics` only: beside the answer for the requested allele, keys
+        named `returned_variant_id` and `returned_rsid` read as that allele.
+        """
+        if not isinstance(control, dict):
+            return control, control
+        legacy = {k: v for k, v in control.items() if k not in _CONTROL_IDENTITY_KEYS}
+        return legacy, dict(control)
+
+    @staticmethod
+    def _tuple(variant_id, dataset, release, assembly, callset) -> Dict[str, Any]:
+        """The five facts a frequency observation is bound to."""
+        return {
+            "variant_id": variant_id,
+            "dataset": dataset,
+            "dataset_release": release,
+            "reference_genome": assembly,
+            "callset": callset,
+        }
+
+    def _expected_tuple(self, request: Dict[str, Any], callset: Any) -> Dict[str, Any]:
+        """The tuple this request asks for: the request's allele and dataset,
+        the release pinned for that dataset, and the assembly that dataset is
+        built on."""
+        dataset = request["dataset"]
+        return self._tuple(
+            request["variant_id"],
+            dataset,
+            PINNED_DATASET_RELEASES.get(dataset),
+            request_bound_assembly(dataset),
+            callset,
+        )
+
+    def _load_prior_observation(
+        self, observation_id: Any, request: Dict[str, Any], callset: Any
+    ) -> Tuple[
+        Optional[Dict[str, Any]], Optional[Tuple[str, Optional[str]]], Dict[str, Any]
+    ]:
+        """Bind a prior observation to the request, exactly, or refuse it by name.
+
+        Returns ``(observation, refusal, found)``. ``observation`` is None
+        whenever there is a ``refusal``, which is ``(reason, detail)``.
+        ``found`` is the tuple the stored record carries, so a refusal can show
+        both sides of a mismatch. Nothing is inferred and nothing is
+        substituted: an observation that is not exactly this request's tuple is
+        not used, and the caller gets a fresh lookup instead.
+        """
+        expected = self._expected_tuple(request, callset)
+        try:
+            observation = load_frequency_observation(observation_id)
+        except FileNotFoundError:
+            return None, ("observation_unknown", None), expected
+        except (OSError, ValueError) as exc:
+            # Not shaped like an id, unreadable, a symlink, or content that no
+            # longer hashes to its id.
+            return None, ("observation_invalid", str(exc)), expected
+        found = self._tuple(
+            observation.get("variant_id"),
+            observation.get("dataset"),
+            observation.get("dataset_release"),
+            observation.get("reference_genome"),
+            observation.get("callset"),
+        )
+
+        def refused(reason: str, detail: Optional[str] = None):
+            return None, (reason, detail), found
+
+        # An allele-number receipt shares this store and id scheme and carries
+        # no frequency.
+        if observation.get("observation_kind") not in {None, "frequency"}:
+            return refused(
+                "observation_kind_mismatch",
+                "The record is an allele-number receipt, not a frequency observation.",
+            )
+        requested = request.get("requested_locus")
+        if (
+            requested is None
+            or parse_variant_id_lenient(observation.get("variant_id")) != requested
+        ):
+            return refused(
+                "variant_mismatch", "The observation is about another allele."
+            )
+        if observation.get("dataset") != expected["dataset"]:
+            return refused("dataset_mismatch")
+        if expected["reference_genome"] is None:
+            return refused(
+                "assembly_unknown", "The assembly of this dataset is not known."
+            )
+        if observation.get("reference_genome") != expected["reference_genome"]:
+            return refused("assembly_mismatch")
+        if expected["dataset_release"] is None:
+            return refused(
+                "release_not_pinned",
+                f"No release is pinned for dataset '{expected['dataset']}', so the "
+                "observation's freshness cannot be checked.",
+            )
+        if observation.get("dataset_release") != expected["dataset_release"]:
+            return refused("release_mismatch")
+        if callset is not None and observation.get("callset") != callset:
+            return refused("callset_mismatch")
+        # Provenance and counts, without selecting any threshold: a record from
+        # an unsuccessful lookup, or without a verified AC and positive AN,
+        # establishes no frequency.
+        problem = generic_observation_problem(observation)
+        if problem:
+            return refused("observation_unusable", problem)
+        return observation, None, found
+
+    def _reuse_record(
+        self,
+        observation_id: Any,
+        prior: Optional[Dict[str, Any]],
+        refusal: Optional[Tuple[str, Optional[str]]],
+        found: Optional[Dict[str, Any]],
+        expected: Dict[str, Any],
+        refresh: Any,
+    ) -> Dict[str, Any]:
+        """The record of one reuse: what was offered, and on what terms.
+
+        `fresh_lookup` and `outcome` are filled in when the call ends. The
+        observation time is read from the store and is null when the store
+        cannot say: it is reported, never estimated.
+        """
+        record: Dict[str, Any] = {
+            "observation_id": observation_id,
+            "reused": prior is not None,
+            "refresh": refresh is True,
+            "fresh_lookup": None,
+            "outcome": None,
+            "reason": refusal[0] if refusal else None,
+            "observed_at": None,
+            "checked_at": _utcnow().isoformat(),
+        }
+        if prior is not None:
+            record["observed_at"] = _iso(_stored_observation_time(observation_id))
+        if refusal is not None:
+            if refusal[1]:
+                record["detail"] = refusal[1]
+            record["expected"] = expected
+            if found is not None:
+                record["found"] = found
+        return record
+
+    @staticmethod
+    def _close_reuse(
+        result: Dict[str, Any],
+        prior: Optional[Dict[str, Any]],
+        record: Optional[Dict[str, Any]],
+        *,
+        fresh_lookup: str,
+        reason: Optional[str] = None,
+        retain: bool = False,
+    ) -> Dict[str, Any]:
+        """Attach the reuse record to a finished answer.
+
+        When the fresh lookup established nothing -- a 429, a transport or
+        service failure, a verified miss, an answer about another allele -- or
+        did not return the prior's callset, the prior observation is returned
+        unchanged as `retained_observation`. The store entry is never touched,
+        so a failed refresh neither replaces existing evidence nor retires it.
+        """
+        if record is None:
+            return result
+        record["fresh_lookup"] = fresh_lookup
+        # A prior that was refused keeps the reason it was refused; the
+        # outcome of a refresh only explains itself for one that was accepted.
+        if reason is not None and prior is not None:
+            record["reason"] = reason
+        if prior is not None and (
+            retain or fresh_lookup in {"unassessed", "not_found"}
+        ):
+            result["retained_observation"] = dict(prior)
+        result["observation_reuse"] = record
+        return result
+
+    def _serve_reused(
+        self, prior: Dict[str, Any], request: Dict[str, Any], record: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Answer from the stored observation. gnomAD is not called."""
+        dataset = request["dataset"]
+        callset = prior.get("callset")
+        locus = parse_variant_id_lenient(prior.get("variant_id")) or (None,) * 4
+        data = {
+            "variant_id": prior.get("variant_id"),
+            "chrom": locus[0],
+            "pos": locus[1],
+            "ref": locus[2],
+            "alt": locus[3],
+            # The observation carries no rsID, and none is guessed.
+            "rsid": None,
+            "genome": self._build_callset(prior) if callset == "genome" else None,
+            "exome": self._build_callset(prior) if callset == "exome" else None,
+        }
+        data.update(self._describe_answered_dataset(dataset, prior))
+        data["frequency_evidence"] = [dict(prior)]
+        missing = " and ".join(c for c in ("genome", "exome") if c != callset)
+        data["reuse_note"] = _REUSE_NOTE.format(
+            observation_id=record["observation_id"], callset=callset, missing=missing
+        )
+        source = prior.get("source") if isinstance(prior.get("source"), dict) else {}
+        return {
+            "status": "success",
+            "lookup_status": LOOKUP_STATUS_FOUND,
+            "data": data,
+            # Where the evidence came from; this call reached no endpoint.
+            "url": source.get("api_url"),
+            "query": self._query_block(request),
+            "observation_reuse": dict(record, fresh_lookup="not_requested"),
+            # No request was made, so no control ran.
+            "diagnostics": {"positive_control": None, "refresh": False},
+        }
+
     def run(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Fetch a variant's per-ancestry allele frequencies."""
+        """Fetch a variant's per-ancestry allele frequencies.
+
+        Every answer also carries `variant_id_as_requested`: the ID as the
+        caller wrote it. `query.variant_id` is that ID normalised for gnomAD
+        (`chr1:100:A:G` is sent as `1-100-A-G`), and an answer about
+        `1-100-A-G` could not otherwise be matched to the request that made it.
+        """
         arguments = arguments or {}
-        variant_id = arguments.get("variant_id")
-        if isinstance(variant_id, str):
-            # A site written as CHROM:POS:REF:ALT, four whitespace-delimited
-            # fields, or a full tab-delimited VCF row. gnomAD checks the allele.
-            columns = variant_id.strip().split("\t")
-            if len(columns) >= 8:
-                chrom, pos, _, ref, alt = columns[:5]
-                variant_id = f"{chrom}-{pos}-{ref}-{alt}"
-            elif len(parts := variant_id.split()) == 4:
-                variant_id = "-".join(parts)
-            elif variant_id.count(":") == 3:
-                variant_id = variant_id.replace(":", "-")
-            if (locus := parse_variant_id_lenient(variant_id)) is not None:
-                variant_id = "-".join(map(str, locus))
+        requested_variant_id, _ = self._normalise_variant_id(
+            arguments.get("variant_id")
+        )
+        result = self._run_lookup(arguments)
+        if isinstance(result, dict):
+            result["variant_id_as_requested"] = requested_variant_id
+        return result
+
+    def _run_lookup(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        _, variant_id = self._normalise_variant_id(arguments.get("variant_id"))
 
         dataset = arguments.get("dataset")
+        callset = arguments.get("callset")
+        refresh = arguments.get("refresh")
+        observation_id = arguments.get("observation_id")
         graphql_args = {
             "variantId": variant_id,
             "dataset": self.default_variables["dataset"]
@@ -1244,17 +1676,64 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
         request, error = self._normalise_variant_request(
             graphql_args, dataset is not None
         )
+        if error is None and callset is not None and callset not in FREQUENCY_CALLSETS:
+            error = (
+                "invalid_callset",
+                "`callset` must be 'joint', 'genome' or 'exome' -- the one callset "
+                "whose observation is wanted -- or omitted for every callset the "
+                "dataset carries.",
+            )
+        if error is None and refresh is not None and not isinstance(refresh, bool):
+            error = (
+                "invalid_refresh",
+                "`refresh` must be a boolean. Pass true to ask gnomAD again even "
+                "when a prior observation or a cached result is available.",
+            )
         if error:
             invalid = self._invalid_request(error, request)
             invalid["lookup_status"] = LOOKUP_STATUS_INVALID_QUERY
+            if observation_id is not None:
+                invalid["observation_reuse"] = dict(
+                    self._reuse_record(
+                        observation_id,
+                        None,
+                        (error[0], None),
+                        None,
+                        self._expected_tuple(request, callset),
+                        refresh,
+                    ),
+                    fresh_lookup="invalid_query",
+                )
             return invalid
 
         dataset = graphql_args["dataset"]
-        include_frequency_evidence = bool(
-            arguments.get("include_frequency_evidence", False)
+        # Asking about observations, by any of the three routes, is asking for
+        # the response that carries them.
+        evidence = (
+            bool(arguments.get("include_frequency_evidence", False))
+            or callset is not None
+            or observation_id is not None
         )
+        prior = None
+        record = None
+        if observation_id is not None:
+            prior, refusal, found = self._load_prior_observation(
+                observation_id, request, callset
+            )
+            record = self._reuse_record(
+                observation_id,
+                prior,
+                refusal,
+                found,
+                self._expected_tuple(request, callset),
+                refresh,
+            )
+            # A valid prior serves the answer unless a refresh was asked for.
+            if prior is not None and not refresh:
+                return self._serve_reused(prior, request, record)
+
         query_schema = self.query_schema
-        if include_frequency_evidence:
+        if evidence:
             query_schema = (
                 "query($variantId: String!, $dataset: DatasetId!) { "
                 "variant(variantId: $variantId, dataset: $dataset) { "
@@ -1278,7 +1757,7 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
                 self,
                 graphql_args,
                 query_schema=query_schema,
-                use_retry=include_frequency_evidence,
+                use_retry=evidence,
             )
 
         is_control = control_id is not None and variant_id == control_id
@@ -1288,6 +1767,7 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
             self_test = self._run_positive_self_test(
                 dataset, assembly, control_response=result
             )
+            legacy, control = self._split_control_record(self_test)
             if not self_test.get("passed"):
                 code = self_test.get("error_code") or "self_test_failed"
                 limited = code == "rate_limited"
@@ -1301,13 +1781,28 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
                     retry=self_test.get("retry"),
                 )
                 failure.update(
-                    self_test=self_test,
+                    self_test=legacy,
                     query=self._query_block(request),
                     lookup_status=LOOKUP_STATUS_RATE_LIMITED
                     if limited
                     else LOOKUP_STATUS_SERVICE_ERROR,
+                    diagnostics={
+                        "positive_control": control,
+                        "refresh": refresh is True,
+                    },
                 )
-                return failure
+                return self._close_reuse(
+                    failure,
+                    prior,
+                    record,
+                    fresh_lookup="unassessed",
+                    reason=failure["lookup_status"],
+                )
+        legacy, control = self._split_control_record(self_test)
+        diagnostics: Dict[str, Any] = {
+            "positive_control": control,
+            "refresh": refresh is True,
+        }
         result = self._disclose_request(fetch() if result is None else result, request)
         if result.get("status") != "success":
             verified = bool(self_test and self_test.get("passed") and not is_control)
@@ -1316,9 +1811,28 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
             result["lookup_status"] = self._classify_lookup_status(
                 result, self_test_passed=verified
             )
-            if self_test is not None:
-                result["self_test"] = self_test
-            return result
+            if legacy is not None:
+                result["self_test"] = legacy
+            result["diagnostics"] = diagnostics
+            if result["lookup_status"] == LOOKUP_STATUS_NOT_FOUND:
+                # A verified miss: reported with what it does not say.
+                result["absence"] = _absence_block(
+                    dataset, request.get("requested_locus")
+                )
+                return self._close_reuse(
+                    result, prior, record, fresh_lookup="not_found", reason="not_found"
+                )
+            if result["lookup_status"] == LOOKUP_STATUS_INVALID_QUERY:
+                return self._close_reuse(
+                    result, prior, record, fresh_lookup="invalid_query"
+                )
+            return self._close_reuse(
+                result,
+                prior,
+                record,
+                fresh_lookup="unassessed",
+                reason=result["lookup_status"],
+            )
         variant = result["data"].get("variant")
         if (
             isinstance(variant, dict)
@@ -1333,9 +1847,17 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
                 error_code="variant_mismatch",
                 data=None,
                 lookup_status=LOOKUP_STATUS_SERVICE_ERROR,
-                self_test=self_test,
+                # As before this change, this envelope always carries the key.
+                self_test=legacy,
+                diagnostics=diagnostics,
             )
-            return result
+            return self._close_reuse(
+                result,
+                prior,
+                record,
+                fresh_lookup="unassessed",
+                reason="variant_mismatch",
+            )
         if not isinstance(variant, dict) or not variant:
             result.update(
                 status="error",
@@ -1343,10 +1865,17 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
                 error_code="invalid_response",
                 data=None,
                 lookup_status=LOOKUP_STATUS_SERVICE_ERROR,
+                diagnostics=diagnostics,
             )
-            if self_test is not None:
-                result["self_test"] = self_test
-            return result
+            if legacy is not None:
+                result["self_test"] = legacy
+            return self._close_reuse(
+                result,
+                prior,
+                record,
+                fresh_lookup="unassessed",
+                reason="invalid_response",
+            )
 
         data = {
             "variant_id": variant.get("variant_id"),
@@ -1363,17 +1892,6 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
         # dataset id was always reported here; the assembly and the structural
         # null now come with it.
         data.update(self._describe_answered_dataset(dataset, variant))
-        if include_frequency_evidence:
-            observations = [
-                self._frequency_observation(
-                    variant, dataset, callset, result.get("url")
-                )
-                for callset in ("joint", "genome", "exome")
-            ]
-            data["frequency_evidence"] = [
-                observation for observation in observations if observation is not None
-            ]
-
         response: Dict[str, Any] = {
             "status": "success",
             "lookup_status": LOOKUP_STATUS_FOUND,
@@ -1381,11 +1899,57 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
             "url": result.get("url"),
             "query": result["query"],
         }
-        if self_test is not None:
-            response["self_test"] = self_test
+        if legacy is not None:
+            response["self_test"] = legacy
+        response["diagnostics"] = diagnostics
+        if evidence:
+            if prior is not None:
+                # With a prior observation the answer is that observation's
+                # callset: the tuple the caller asked about.
+                callsets = (callset or prior["callset"],)
+            elif callset is not None:
+                callsets = (callset,)
+            else:
+                callsets = FREQUENCY_CALLSETS
+            observations = [
+                self._frequency_observation(variant, dataset, c, result.get("url"))
+                for c in callsets
+            ]
+            data["frequency_evidence"] = [
+                observation for observation in observations if observation is not None
+            ]
+            if prior is not None:
+                fresh = next(
+                    (
+                        observation
+                        for observation in data["frequency_evidence"]
+                        if observation["callset"] == prior["callset"]
+                    ),
+                    None,
+                )
+                if fresh is None:
+                    # gnomAD's answer has no record for this callset. A null
+                    # callset is "not present in this callset", not a
+                    # statement about the allele, so the prior is kept.
+                    record["outcome"] = "not_returned"
+                    return self._close_reuse(
+                        response,
+                        prior,
+                        record,
+                        fresh_lookup="found",
+                        reason="callset_not_returned",
+                        retain=True,
+                    )
+                # Content ids are hashes, so an unchanged observation has the
+                # same id and a changed one cannot.
+                if fresh["observation_id"] == prior["observation_id"]:
+                    record["outcome"] = "unchanged"
+                else:
+                    record["outcome"] = "changed"
+                    record["superseded_by"] = fresh["observation_id"]
         if "retry" in result:
             response["retry"] = result["retry"]
-        return response
+        return self._close_reuse(response, prior, record, fresh_lookup="found")
 
 
 @register_tool("gnomADGetGeneConstraints")

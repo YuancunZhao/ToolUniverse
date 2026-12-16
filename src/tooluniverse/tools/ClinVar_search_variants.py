@@ -20,6 +20,7 @@ def ClinVar_search_variants(
     gene_symbol: Optional[str] = None,
     significance: Optional[str] = None,
     query: Optional[str] = None,
+    response_mode: Optional[str] = None,
     *,
     stream_callback: Optional[Callable[[str], None]] = None,
     use_cache: bool = False,
@@ -52,6 +53,8 @@ def ClinVar_search_variants(
         Alias for clinical_significance (e.g., "pathogenic", "benign", "uncertain_sig...
     query : str
         Alias for condition. Free-text search mapped to condition/disease field.
+    response_mode : str
+        Optional projection of each result row; default 'full' returns complete rows....
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False
@@ -80,6 +83,7 @@ def ClinVar_search_variants(
             "gene_symbol": gene_symbol,
             "significance": significance,
             "query": query,
+            "response_mode": response_mode,
         }.items()
         if v is not None
     }

@@ -1520,6 +1520,21 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
     ]
     assay_reasons, assay_warnings = assay_review(met_records)
     warnings = info_warnings + assay_warnings
+    met_criteria = {item["criterion"] for item in met_records}
+    high_frequency = sorted(met_criteria & {"BA1", "BS1"})
+    if "PM2" in met_criteria and high_frequency:
+        warnings.append(
+            {
+                "code": "frequency_criteria_conflict",
+                "severity": "informational",
+                "message": (
+                    "PM2 was marked met alongside "
+                    + " and ".join(high_frequency)
+                    + ". Review the competing frequency evidence and rule applicability."
+                ),
+                "affected_criteria": ["PM2", *high_frequency],
+            }
+        )
 
     def _with_warnings(payload: Dict[str, Any]) -> Dict[str, Any]:
         if warnings:

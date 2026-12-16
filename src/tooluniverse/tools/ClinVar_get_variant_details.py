@@ -1,7 +1,7 @@
 """
 ClinVar_get_variant_details
 
-Get variant summary information from ClinVar by variant ID. Returns accession, title, genes, clin...
+Get variant summary information from ClinVar by numeric Variation ID or VCV accession. A versione...
 """
 
 from typing import Any, Optional, Callable
@@ -16,12 +16,12 @@ def ClinVar_get_variant_details(
     validate: bool = True,
 ) -> dict[str, Any]:
     """
-    Get variant summary information from ClinVar by variant ID. Returns accession, title, genes, clin...
+    Get variant summary information from ClinVar by numeric Variation ID or VCV accession. A versione...
 
     Parameters
     ----------
     variant_id : str
-        ClinVar variant ID (e.g., '12345', '123456')
+        Positive numeric ClinVar Variation ID or VCV accession, with an optional vers...
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False

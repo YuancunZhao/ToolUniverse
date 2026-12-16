@@ -9,6 +9,7 @@ import json
 import re
 import requests
 import time
+from datetime import date
 from typing import Dict, Any, List, Optional, Tuple
 from .base_tool import BaseTool
 from .clinvar_submitted_tool import ClinVarSubmittedRecordsTool
@@ -568,6 +569,18 @@ class ClinVarRESTTool(BaseTool):
         return self._make_request(self.endpoint, arguments)
 
 
+# The optional compact projection of ClinVar_search_variants: how many
+# condition names a row lists, the field it drops, and what the response says
+# about both. Off by default; the full response is unchanged.
+_COMPACT_CONDITIONS = 3
+_COMPACT_NOTE = (
+    "Each row omits condition cross-references and lists at most "
+    f"{_COMPACT_CONDITIONS} condition names; condition_count gives the total. "
+    "Paging, filters and completeness flags are those of the full response. "
+    "Use response_mode=full for complete rows."
+)
+
+
 @register_tool("ClinVarSearchVariants")
 class ClinVarSearchVariants(ClinVarRESTTool):
     """Search for variants in ClinVar by gene or condition."""
@@ -578,6 +591,15 @@ class ClinVarSearchVariants(ClinVarRESTTool):
 
     def run(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Search variants by gene or condition."""
+        # Checked first: an unknown projection is a caller error, and no
+        # request should be made on its behalf.
+        response_mode = arguments.get("response_mode", "full")
+        if response_mode not in ("full", "compact"):
+            return {
+                "status": "error",
+                "error": f"response_mode must be 'full' or 'compact', got {response_mode!r}",
+            }
+
         # Normalize aliases before dispatch
         if not arguments.get("gene") and arguments.get("gene_symbol"):
             arguments = dict(arguments, gene=arguments["gene_symbol"])
@@ -886,6 +908,7 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             "max_results",
             "limit",
             "offset",
+            "response_mode",
             # 2026-10-23 review (Batch D): `query` values carrying Entrez
             # field tags are rewritten to raw_term above and DO join the
             # query term -- listing them as ignored accused the one input
@@ -1163,6 +1186,29 @@ class ClinVarSearchVariants(ClinVarRESTTool):
             "query_translation": query_translation,
             "search_params": search_params,
         }
+        if response_mode == "compact":
+            # A projection of each row and nothing more: the same ids, page,
+            # filters and completeness flags as the full response. The
+            # condition cross-references are the largest field on an ordinary
+            # result page (measured live 2026-12-16: 14.3 KB of a 44 KB page
+            # of 100 BRCA1 rows), so they are dropped and the condition names
+            # are capped with their total kept beside them. Genes are left
+            # whole -- on a copy-number page they are the clinical content.
+            response_data["response_mode"] = "compact"
+            response_data["omitted_fields"] = ["condition_xrefs"]
+            response_data["projection_note"] = _COMPACT_NOTE
+            response_data["variants"] = [
+                {
+                    **{
+                        key: value
+                        for key, value in row.items()
+                        if key != "condition_xrefs"
+                    },
+                    "conditions": row["conditions"][:_COMPACT_CONDITIONS],
+                    "condition_count": len(row["conditions"]),
+                }
+                for row in variants
+            ]
         if response_warnings:
             response_data["warnings"] = response_warnings
         if query_warnings:
@@ -1554,6 +1600,212 @@ class ClinVarSearchVariants(ClinVarRESTTool):
         )
 
 
+# A ClinVar variation archive is named by its VCV accession, and a version
+# suffix names one dated snapshot of it; the numeric Variation ID -- and an
+# unsuffixed accession -- always resolve to the CURRENT record.
+# https://www.ncbi.nlm.nih.gov/clinvar/docs/identifiers/
+_VCV_IDENTIFIER = re.compile(r"(VCV[0-9]{9})(?:\.([1-9][0-9]{0,9}))?")
+
+# What the details tool accepts as a `variant_id`: a Variation ID or an
+# accession (with or without its zero padding, as the search tool takes it),
+# each with an optional version suffix. Normalized to the canonical
+# zero-padded form before any request.
+_VCV_INPUT = re.compile(r"VCV\.?([0-9]{1,9})(?:\.([1-9][0-9]{0,9}))?")
+_VARIATION_ID_INPUT = re.compile(r"[0-9]{1,9}")
+
+# esummary renders ClinVar's dates as "YYYY/MM/DD HH:MM" and its internal null
+# date as "1/01/01 00:00" (live 2026-12-16: "2026/03/11 00:00" on
+# VCV000013961, "1/01/01 00:00" on every empty classification block); the VCV
+# XML carries an ISO date or omits the attribute.
+_ESUMMARY_DATE = re.compile(
+    r"([0-9]{1,4})/([0-9]{1,2})/([0-9]{1,2})(?: [0-9]{2}:[0-9]{2})?"
+)
+_ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _rejected(message: str) -> Tuple[None, None, str]:
+    """The ``(accession, version, error)`` triple of a refused identifier."""
+    return None, None, message
+
+
+def _parse_details_identifier(
+    raw: Any,
+) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Resolve a details-tool ``variant_id`` to ``(accession, version, error)``.
+
+    Exactly one of ``version``/``error`` is set. A numeric ID or an unsuffixed
+    accession yields no version (the lookup resolves to the current record); a
+    suffix yields the version asked for, and anything else -- an rsID, a
+    zero or over-long number, version 0, a float, a boolean -- is an error
+    raised BEFORE any request, rather than a query that cannot match.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return _rejected(
+            "variant_id must be a positive numeric ClinVar Variation ID or a "
+            f"VCV accession, got {type(raw).__name__}"
+        )
+    text = str(raw).strip().upper()
+    number = None
+    version = None
+    if _VARIATION_ID_INPUT.fullmatch(text):
+        number = int(text)
+    else:
+        vcv = _VCV_INPUT.fullmatch(text)
+        if vcv:
+            number = int(vcv.group(1))
+            version = vcv.group(2)
+    if number is None or number <= 0:
+        return _rejected(_details_identifier_error(raw, text))
+    return f"VCV{number:09d}", version, None
+
+
+def _details_identifier_error(raw: Any, text: str) -> str:
+    """Why ``raw`` cannot be a ClinVar identifier, and what to pass instead."""
+    if re.fullmatch(r"RS[0-9]+", text):
+        return (
+            f"variant_id {str(raw)!r} is a dbSNP rsID, which is not a "
+            "ClinVar identifier. Pass a numeric ClinVar Variation ID "
+            "(e.g. 12345) or a VCV accession (e.g. VCV000014206, "
+            "VCV000014206.3), or search the rsID as free text with "
+            "ClinVar_search_variants."
+        )
+    return (
+        "variant_id must be a positive numeric ClinVar Variation ID or a "
+        "VCV accession with an optional version (e.g. '14206', "
+        f"'VCV000014206', 'VCV000014206.3'), got {raw!r}"
+    )
+
+
+def _stated_accession(record: Any, expected: str) -> Optional[str]:
+    """The versioned VCV accession ``record`` states for itself.
+
+    ``None`` when the record states no version or names another series than
+    ``expected``. This is only what the record SAYS it is; whether that is
+    the current version is ``_clinvar_current_accession``.
+    """
+    if not isinstance(record, dict):
+        return None
+    versioned = record.get("accession_version") or record.get("accession")
+    if not isinstance(versioned, str):
+        return None
+    identity = _VCV_IDENTIFIER.fullmatch(versioned)
+    if identity is None or identity.group(1) != expected or not identity.group(2):
+        return None
+    return versioned
+
+
+def _clinvar_current_accession(record: Any, expected: str) -> Optional[str]:
+    """The versioned accession of ``expected`` that NCBI reports as current.
+
+    Read from the record db=clinvar esummary serves for the numeric Variation
+    ID, which is the authoritative current snapshot. ``None`` unless the
+    record names the expected series, states a version and its record status
+    is current -- NCBI leaves ``record_status`` empty on a current record
+    (live 2026-12-16 on VCV000014206, VCV000013961 and VCV000995609), so an
+    absent status passes and any other value does not.
+    """
+    stated = _stated_accession(record, expected)
+    if stated is None:
+        return None
+    status = record.get("record_status") or ""
+    raw_accession = record.get("accession")
+    if (
+        not isinstance(status, str)
+        or status.strip().casefold() not in {"", "current"}
+        or raw_accession not in (None, "", expected, stated)
+    ):
+        return None
+    return stated
+
+
+def _evaluation_date(value: Any) -> Optional[str]:
+    """An evaluation date as ``YYYY-MM-DD``, or ``None`` when ClinVar gave none.
+
+    A date is reported only when it can be read unambiguously: an ISO date is
+    kept as is, esummary's ``YYYY/MM/DD HH:MM`` is re-formatted, and its null
+    placeholder (year 1) becomes ``None`` instead of a day in 2001. Any other
+    value is passed through untouched -- a date is never invented.
+    """
+    if isinstance(value, bool) or not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if _ISO_DATE.fullmatch(text):
+        return text
+    esummary = _ESUMMARY_DATE.fullmatch(text)
+    if esummary:
+        year, month, day = (int(part) for part in esummary.groups())
+        if year > 1:
+            try:
+                return date(year, month, day).isoformat()
+            except ValueError:
+                pass
+        elif (year, month, day) == (1, 1, 1):
+            return None
+    return text
+
+
+def _clinvar_version_details(
+    requested: str, returned: str, current: Optional[str]
+) -> Dict[str, Any]:
+    """Say whether the returned record is the current one, and on what evidence.
+
+    ``current`` is the version NCBI independently reports as current for the
+    same series, or ``None`` when that check could not be completed. Only a
+    verified current version decides: an equal version is ``current`` and a
+    higher one makes the record ``historical``. With no verified current
+    version the status is ``unknown`` -- nothing is claimed either way.
+    """
+    status = "unknown"
+    if current == returned:
+        status = "current"
+    elif current is not None:
+        returned_identity = _VCV_IDENTIFIER.fullmatch(returned)
+        if returned_identity is not None:
+            if int(current.rsplit(".", 1)[1]) > int(returned_identity.group(2)):
+                status = "historical"
+            else:
+                # Versions only ever increase, so a "current" version below
+                # the returned one contradicts the returned record: neither
+                # reading is trustworthy and no current version is reported.
+                current = None
+    result = {
+        "requested_accession": requested,
+        "returned_accession": returned,
+        "current_accession": current,
+        "record_status": status,
+    }
+    if status == "historical":
+        result["version_warning"] = (
+            f"{returned} is a historical ClinVar snapshot; the current version "
+            f"is {current}. Its classification, review status and conditions "
+            "are those of that snapshot, not of the current record."
+        )
+    elif status == "unknown":
+        result["version_warning"] = (
+            "The current ClinVar version of this record could not be verified, "
+            "so it is unknown whether it is the latest version. Cite "
+            "returned_accession rather than assuming the record is current."
+        )
+    return result
+
+
+# What a version-pinned response does not carry. The pinned snapshot is read
+# through the submitted-records tool's parse of the VCV XML, which returns
+# the archive's name, aggregate classifications and submissions but not its
+# gene list, sequence locations or condition cross-references. Those legacy
+# keys stay in the response, blank, rather than being filled from the current
+# esummary record -- which may describe a later version.
+_PINNED_VIEW_NOTE = (
+    "This is one version-pinned VCV snapshot. genes, obj_type, chromosome, "
+    "location and condition_xrefs are not read from the snapshot and are left "
+    "blank; conditions are the distinct condition names asserted by the "
+    "snapshot's germline submissions. Request the accession without a version "
+    "for the current record's full detail."
+)
+
+
 @register_tool("ClinVarGetVariantDetails")
 class ClinVarGetVariantDetails(ClinVarRESTTool):
     """Get detailed variant information by ClinVar ID."""
@@ -1568,11 +1820,45 @@ class ClinVarGetVariantDetails(ClinVarRESTTool):
         if not variant_id:
             return {"status": "error", "error": "variant_id is required"}
 
-        fetch = self._fetch_variant(variant_id)
+        # A Variation ID or an unsuffixed accession resolves to the current
+        # record; a version suffix pins one exact snapshot (see
+        # _versioned_details). Anything else is rejected before any request.
+        accession, version, identifier_error = _parse_details_identifier(variant_id)
+        if identifier_error is not None:
+            return {"status": "error", "error": identifier_error}
+        uid = accession[3:].lstrip("0")
+        requested = accession if version is None else f"{accession}.{version}"
+        if version is not None:
+            return self._versioned_details(variant_id, requested, accession, uid)
+
+        fetch = self._fetch_variant(uid)
         if "error_result" in fetch:
             return fetch["error_result"]
 
         variant_data = fetch["variant_data"]
+        # What the record says it is, and -- separately -- whether NCBI calls
+        # that version current. The second can be unknown while the first is
+        # known, and the response reports them as two fields for that reason.
+        returned = _stated_accession(variant_data, accession)
+        returned_base = variant_data.get("accession")
+        # The record served for the numeric ID must be the series asked for:
+        # an accession naming another variation is a wrong answer, not a
+        # variant to report under this ID.
+        if any(
+            value
+            and (not isinstance(value, str) or value.partition(".")[0] != accession)
+            for value in (returned_base, variant_data.get("accession_version"))
+        ):
+            return {
+                "status": "error",
+                "error": (
+                    f"ClinVar accession mismatch for {accession}: NCBI served a "
+                    f"record for {returned_base!r} / "
+                    f"{variant_data.get('accession_version')!r}. No fallback was "
+                    "attempted."
+                ),
+            }
+        current = _clinvar_current_accession(variant_data, accession)
         variant_summary = fetch["variant_summary"]
         result = fetch["result"]
         result["variant_id"] = variant_id
@@ -1604,6 +1890,17 @@ class ClinVarGetVariantDetails(ClinVarRESTTool):
             "location": first_loc.get("band", ""),
             "variation_name": first_variation.get("variation_name", ""),
             **variant_summary,
+            # Which snapshot this is, and whether NCBI still calls it current.
+            **_clinvar_version_details(
+                requested, returned or returned_base or accession, current
+            ),
+            # When ClinVar last evaluated the aggregate germline classification
+            # above -- the date its significance and review status are good for.
+            "last_evaluated": _evaluation_date(
+                (variant_data.get("germline_classification") or {}).get(
+                    "last_evaluated"
+                )
+            ),
             "raw_data": variant_data,
         }
 
@@ -1613,7 +1910,11 @@ class ClinVarGetVariantDetails(ClinVarRESTTool):
         # PubMed implementation here. A details (esummary) failure returned
         # above; a citation-fetch failure below keeps the details with
         # empty citations, citations_complete=false and a warning.
-        citations = self._submitter_citations(variant_id)
+        # The submissions are requested by the version esummary just reported,
+        # so the citations belong to the same snapshot as the classification;
+        # an unverified version falls back to the unversioned (latest) archive,
+        # as before.
+        citations = self._submitter_citations(current or uid)
         result["data"]["citations"] = citations["citations"]
         result["data"]["citations_complete"] = citations["citations_complete"]
         if citations["citation_warnings"]:
@@ -1621,7 +1922,102 @@ class ClinVarGetVariantDetails(ClinVarRESTTool):
 
         return result
 
-    def _submitter_citations(self, variant_id) -> Dict[str, Any]:
+    def _versioned_details(
+        self, variant_id: str, requested: str, accession: str, uid: str
+    ) -> Dict[str, Any]:
+        """One exact VCV snapshot, plus the version NCBI calls current today.
+
+        The requested version is fetched through the submitted-records tool,
+        whose own check rejects any archive whose Accession or Version is not
+        the one asked for. That check is what makes a versioned lookup mean
+        anything: asked for a version that does not exist, NCBI answers HTTP
+        200 with the LATEST archive (live 2026-12-16: id=VCV000013961.999
+        served Version="143", id=VCV000014206.2 served Version="1"), so an
+        unverified response would hand back the current record as if it were
+        the snapshot requested.
+
+        Every clinical field comes from that snapshot. The independent
+        esummary by Variation ID contributes ONLY the current version number
+        that decides ``record_status``; if it fails or cannot be verified the
+        status is ``unknown`` and nothing is substituted -- a historical
+        record is never filled in from the current one.
+        """
+        submitted = self._submitted_record(requested)
+        if submitted.get("status") != "success":
+            return submitted
+        data = submitted.get("data")
+        snapshot = data.get("snapshot") if isinstance(data, dict) else None
+        # Re-checked here rather than trusted: the fields below are only read
+        # once the parse has stated that the archive it decoded is the exact
+        # accession and version that was asked for.
+        if (
+            not isinstance(data, dict)
+            or data.get("vcv_accession_versioned") != requested
+            or not isinstance(snapshot, dict)
+            or snapshot.get("version_verified") is not True
+        ):
+            return {
+                "status": "error",
+                "error": (
+                    f"ClinVar did not verify the exact requested snapshot "
+                    f"{requested}. No fallback to another version was attempted."
+                ),
+            }
+        fetch = self._fetch_variant(uid)
+        current = _clinvar_current_accession(fetch.get("variant_data"), accession)
+        germline = next(
+            (
+                block
+                for block in data.get("aggregate_classifications") or []
+                if block.get("classification_type") == "germline"
+            ),
+            {},
+        )
+        conditions = list(
+            dict.fromkeys(
+                entry["condition"]
+                for entry in data.get("submissions") or []
+                if entry.get("classification_type") == "germline"
+                and entry.get("condition")
+            )
+        )
+        name = data.get("name") or ""
+        result = {
+            "variant_id": variant_id,
+            "accession": accession,
+            "title": name,
+            # Left blank on purpose: see _PINNED_VIEW_NOTE.
+            "genes": [],
+            "obj_type": "",
+            "chromosome": "",
+            "location": "",
+            "variation_name": name,
+            "clinical_significance": germline.get("description") or "",
+            "review_status": germline.get("review_status") or "",
+            "last_evaluated": _evaluation_date(germline.get("date_last_evaluated")),
+            "conditions": conditions,
+            "condition_xrefs": [],
+            **_clinvar_version_details(requested, requested, current),
+            "version_pinned": True,
+            "snapshot_note": _PINNED_VIEW_NOTE,
+            "raw_data": data,
+            **self._flatten_submitter_citations(submitted),
+        }
+        if not result["citation_warnings"]:
+            result.pop("citation_warnings")
+        return {"status": "success", "variant_id": variant_id, "data": result}
+
+    @staticmethod
+    def _submitted_record(variant_id: str) -> Dict[str, Any]:
+        return ClinVarSubmittedRecordsTool(
+            {"name": "ClinVar_get_submitted_records"}
+        ).run({"variant_id": variant_id})
+
+    def _submitter_citations(self, variant_id: str) -> Dict[str, Any]:
+        return self._flatten_submitter_citations(self._submitted_record(variant_id))
+
+    @staticmethod
+    def _flatten_submitter_citations(submitted: Dict[str, Any]) -> Dict[str, Any]:
         """Flatten submitter citation_details via ClinVarSubmittedRecordsTool.
 
         Fix-R3-20260922: the flattened ``citations`` list keeps PER-SUBMITTER
@@ -1632,9 +2028,6 @@ class ClinVarGetVariantDetails(ClinVarRESTTool):
         ``citations_complete=False`` + an explicit warning; it never touches
         the already-retrieved variant details.
         """
-        submitted = ClinVarSubmittedRecordsTool(
-            {"name": "ClinVar_get_submitted_records"}
-        ).run({"variant_id": variant_id})
         if submitted.get("status") != "success":
             return {
                 "citations": [],

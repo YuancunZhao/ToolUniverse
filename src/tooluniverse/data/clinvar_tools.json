@@ -69,6 +69,14 @@
             "null"
           ],
           "description": "Alias for condition. Free-text search mapped to condition/disease field."
+        },
+        "response_mode": {
+          "type": "string",
+          "enum": [
+            "full",
+            "compact"
+          ],
+          "description": "Optional projection of each result row; default 'full' returns complete rows. 'compact' omits the condition cross-references (the largest field of an ordinary result page) and lists at most three condition names per row, with condition_count giving the total. The same ids, page, filters and completeness flags are returned either way, so paging through a compact search covers the same records as a full one."
         }
       },
       "required": []
@@ -138,6 +146,10 @@
                 },
                 "description": "The conditions the classification is FOR, e.g. ['BRCA1-related disorder']. The row previously gave the significance and named no condition at all."
               },
+              "condition_count": {
+                "type": "integer",
+                "description": "Total number of condition names for this record. Present in compact mode, which lists at most three of them."
+              },
               "condition_xrefs": {
                 "type": "array",
                 "description": "Identifiers resolving those conditions. A condition name is ambiguous on its own - 'Hereditary cancer-predisposing syndrome' is one string over many MedGen concepts. Empty when ClinVar cross-references none.",
@@ -163,6 +175,21 @@
               }
             }
           }
+        },
+        "response_mode": {
+          "type": "string",
+          "description": "'compact', present only when the compact projection was requested. Absent from the default full response."
+        },
+        "omitted_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Fields left out of each compact row. A projection disclosure, separate from details_complete, which is about retrieval."
+        },
+        "projection_note": {
+          "type": "string",
+          "description": "What the compact projection changed in the rows."
         },
         "details_complete": {
           "type": "boolean",
@@ -252,13 +279,13 @@
   {
     "type": "ClinVarGetVariantDetails",
     "name": "ClinVar_get_variant_details",
-    "description": "Get variant summary information from ClinVar by variant ID. Returns accession, title, genes, clinical significance, review status, chromosome location, variation name, and submitter citations flattened from the SCV records with per-submitter attribution. citations_complete=false and citation_warnings disclose incomplete citation retrieval or title enrichment. For the same variant, this provides a different field view than ClinVar_get_clinical_significance.",
+    "description": "Get variant summary information from ClinVar by numeric Variation ID or VCV accession. A versioned VCV retrieves only that exact snapshot. The response distinguishes current, historical, and unknown status. Returns accession, title, genes, clinical significance, review status, chromosome location, variation name, and submitter citations flattened from the SCV records with per-submitter attribution. citations_complete=false and citation_warnings disclose incomplete citation retrieval or title enrichment. For the same variant, this provides a different field view than ClinVar_get_clinical_significance.",
     "parameter": {
       "type": "object",
       "properties": {
         "variant_id": {
           "type": "string",
-          "description": "ClinVar variant ID (e.g., '12345', '123456')"
+          "description": "Positive numeric ClinVar Variation ID or VCV accession, with an optional version to pin one exact snapshot (e.g. '14206', 'VCV000014206', 'VCV000014206.3'). Without a version the CURRENT record is returned. A snapshot that NCBI cannot verify at the requested version is an error; the current record is never substituted for it. dbSNP rsIDs are not accepted here (search them with ClinVar_search_variants)."
         }
       },
       "required": [
@@ -279,7 +306,7 @@
         },
         "data": {
           "type": "object",
-          "description": "Formatted variant details. Replaces the raw esummary envelope; the unprocessed record for this variant is preserved at raw_data.",
+          "description": "Formatted ClinVar variant details. Which VCV snapshot they describe is stated by requested_accession, returned_accession, current_accession and record_status. For a current lookup raw_data holds the unprocessed esummary record; for a version-pinned lookup (version_pinned) it holds the parsed VCV XML snapshot and the fields that view does not read are left blank, as snapshot_note says.",
           "properties": {
             "variant_id": {
               "type": "string",
@@ -288,6 +315,49 @@
             "accession": {
               "type": "string",
               "description": "ClinVar accession (e.g. VCV000012345)"
+            },
+            "requested_accession": {
+              "type": "string",
+              "description": "The VCV accession asked for, in ClinVar's zero-padded form, with a version only when one was requested."
+            },
+            "returned_accession": {
+              "type": "string",
+              "description": "VCV accession and version of the record returned. Without a version suffix, NCBI's record did not state the version (see record_status)."
+            },
+            "current_accession": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "VCV accession and version that NCBI independently reports as current for this variation, or null when that could not be verified."
+            },
+            "record_status": {
+              "type": "string",
+              "enum": [
+                "current",
+                "historical",
+                "unknown"
+              ],
+              "description": "'current' when the returned version is the one NCBI reports as current; 'historical' when NCBI reports a higher current version; 'unknown' when the current version could not be verified. A historical record carries its own snapshot's classification, review status, conditions and evaluation date, never the current record's."
+            },
+            "version_warning": {
+              "type": "string",
+              "description": "Present when record_status is 'historical' or 'unknown', saying which version is current or that this is unknown."
+            },
+            "version_pinned": {
+              "type": "boolean",
+              "description": "True when a version was requested and NCBI served exactly that snapshot."
+            },
+            "snapshot_note": {
+              "type": "string",
+              "description": "Present with version_pinned: which fields are left blank because the pinned snapshot view does not read them."
+            },
+            "last_evaluated": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Date (YYYY-MM-DD) ClinVar last evaluated the returned aggregate germline classification -- the date clinical_significance and review_status are good for. Null when ClinVar gives none."
             },
             "obj_type": {
               "type": "string",
@@ -352,7 +422,7 @@
             },
             "raw_data": {
               "type": "object",
-              "description": "Unprocessed NCBI esummary record for this variant"
+              "description": "Unprocessed NCBI esummary record or parsed version-pinned VCV XML for this variant."
             },
             "condition_xrefs": {
               "type": "array",
@@ -382,7 +452,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "The conditions the classification is FOR, e.g. ['BRCA1-related disorder']. The row previously gave the significance and named no condition at all."
+              "description": "The conditions the classification is FOR, e.g. ['BRCA1-related disorder']. For a current lookup these are the aggregate classification's own conditions with their identifiers in condition_xrefs. For a version-pinned record they are the distinct condition names asserted by that snapshot's germline submissions, and condition_xrefs is empty."
             }
           }
         },

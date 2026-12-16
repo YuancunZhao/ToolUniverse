@@ -51,6 +51,13 @@ def _outcome(data: dict[str, Any]) -> dict[str, Any]:
     }
     if "review_reasons" in data:
         outcome["review_reasons"] = deepcopy(data["review_reasons"])
+    frequency_warnings = [
+        warning
+        for warning in (data.get("warnings") or [])
+        if warning.get("code") == "frequency_criteria_conflict"
+    ]
+    if frequency_warnings:
+        outcome["warnings"] = deepcopy(frequency_warnings)
     return outcome
 
 
