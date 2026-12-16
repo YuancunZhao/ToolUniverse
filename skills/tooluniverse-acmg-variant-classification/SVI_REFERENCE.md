@@ -82,6 +82,12 @@ evaluated ≠ not applicable ≠ not met.
 - **Default strengths** — PVS1 VeryStrong; PS*/BS* Strong; PM* Moderate;
   PP*/BP* Supporting; BA1 StandAlone (separate path). Codes may run at
   non-default strengths only with the citations above.
+- **Literature facts are read, not located.** A table counted as evidence was
+  parsed with `EuropePMC_get_full_text` (`table_id`, every page through
+  `next_row_offset`, headings and footnotes included). A table that is only
+  listed, only a `kind`/`locator` entry, a supplementary file whose locator was
+  never fetched and parsed, or a row with a truncated cell is uncovered: a
+  gap, never a source. Cite the table id and the row's own label.
 
 ---
 
@@ -149,6 +155,13 @@ evaluated ≠ not applicable ≠ not met.
   is covered by PVS1 when LoF holds — do not also take PM4 for the same
   fact. **Never assign PVS1 at any strength before the LoF mechanism itself
   is established.**
+- **Protein features are pointers
+  (`UniProt_get_features_by_accession`):** read Region, Motif and Natural
+  variant features on the accession of the isoform the variant affects. A
+  Region or Motif that a removal overlaps tells you what to examine for
+  criticality; it does not establish it, and overlapping one is not PVS1 at
+  any strength. A Natural variant entry is a report of another variant, not a
+  classification.
 - **Source:** ClinGen SVI PVS1 decision tree (Abou Tayoun et al. 2018,
   PMC6185798); splicing extensions Walker et al. 2023 (PMC10357475); gene
   specifications override (e.g., MYOC CSpec marks PVS1 not applicable).
@@ -162,6 +175,11 @@ evaluated ≠ not applicable ≠ not met.
   the two nucleotide changes produce the same amino-acid change; what
   must be established (not merely predicted) is the reference variant's
   pathogenicity.
+- **Reference classification verified current:** read the reference
+  variant's classification from the latest ClinVar record — request by the
+  bare numeric variation ID without a version. A versioned request reads one
+  historical version, and a version that cannot be verified is unknown:
+  neither is a current classification (`SKILL.md`, step 3b).
 - **Splice-mechanism check (required on the protein-comparison path):**
   verify that neither the reference variant nor the variant under
   evaluation acts through altered splicing. If the reference variant's
@@ -221,6 +239,15 @@ evaluated ≠ not applicable ≠ not met.
   `rationale`/`evidence_ids`; insufficient family information →
   `needs_review` with the gap stated (never assume de novo from one affected
   child).
+- **Facts must be visible to preflight:** a `met` PS2/PM6 record carries
+  `source_facts` whose `observation_type` shows the parental testing
+  (`parental_testing`), the parentage status (`parentage_confirmation`) and
+  the phenotype class (`phenotype_specificity`), per proband.
+  `ACMG_validate_evidence` answers `de_novo_support_needs_review` while one
+  is missing; that is a prompt to verify the original report under SVI v1.1,
+  never a score. Observation identifiers that look alike for one subject
+  under two criteria raise `possible_duplicate_observation`: compare the
+  original records, since one fact scores under one code only.
 - **Source:** ClinGen SVI, "Recommendation for de novo Criteria (PS2 & PM6)"
   v1.1.
 
@@ -308,8 +335,10 @@ evaluated ≠ not applicable ≠ not met.
 - **Evidence:** Document the region, its boundaries, the variant's
   location, its established hotspot or critical-domain relevance, and
   the evidence supporting absence of benign variation. A domain
-  annotation alone is insufficient. Missing data are not evidence of
-  absence.
+  annotation alone is insufficient; `UniProt_get_features_by_accession`
+  supplies Region and Motif coordinates in the affected isoform, which is
+  the context for a domain claim, not the claim itself. Missing data are
+  not evidence of absence.
 - **Applicable specifications:** Follow an applicable Released CSpec
   under the precedence rules in SKILL.md; do not infer inapplicability
   merely because no specification exists.
@@ -359,9 +388,44 @@ evaluated ≠ not applicable ≠ not met.
 - **Disease-aware frequency:** the disease's maximum credible frequency
   (see BS1) governs BA1/BS1/BS2 decisions, not a flat 0.0001; PM2 is about
   absence/rarity, BA1/BS1 about excess.
-- **Exclusions:** BA1 or BS1 met → do not also record PM2 as met (conflict;
-  resolve first). Recessive genes: ultra-low frequency still applies per the
-  original caveat.
+- **Exclusions and conflict:** BA1 or BS1 met together with PM2 is a
+  frequency conflict. On the manual generic path the calculator reports the
+  informational warning `frequency_criteria_conflict` and the arithmetic is
+  unchanged; with a population-frequency receipt the same conflict is a hard
+  `needs_review`. Either way, report the conflict and resolve which code the
+  observations support before relying on the result. Recessive genes:
+  ultra-low frequency still applies per the original caveat.
+- **Three authorities, in order** (workflow in `SKILL.md`, step 3a): the
+  applicable Released CSpec's frequency rule; an explicitly named, approved
+  laboratory policy; the generic ACMG/AMP + ClinGen SVI path.
+  `ACMG_assess_population_frequency` applies the first two and returns a
+  receipt that `ACMG_calculate_classification` replays against the trusted
+  observations. The 2020 SVI recommendation is the generic default and remains
+  what you use when no laboratory policy has been approved: assess PM2 by
+  hand at Supporting and cite the source, dataset release, measure,
+  observation IDs and frequency interpretation.
+- **The 2020 recommendation fixes a strength, not a threshold.** SVI v1.0
+  sets PM2 at Supporting. It does not by itself supply the numeric frequency
+  cutoff a laboratory applies: a numeric cutoff is a separate, cited decision
+  belonging to an applicable specification or to a laboratory SOP, and it is
+  never attributed to the 2020 recommendation. A laboratory SOP threshold is a
+  different authority from the SVI recommendation: it acts formally only as
+  an approved policy with its SOP text, version and scope on record, and it
+  never overrides an applicable Released CSpec. A Released CSpec whose
+  frequency rule cannot be executed from its material suspends the assessment
+  (`frequency_rule_unresolved`); no policy or generic cutoff fills the gap.
+- **Draft policies are simulation only.** `lab.ad.strict` and
+  `lab.ad.reduced_penetrance` (version `1.0`) are Draft, unconfirmed
+  laboratory SOP thresholds. Run them with `mode="simulation"` to see how the
+  conclusion would move; their receipts are drafts that the calculator
+  rejects, and they are never the basis of a formal classification.
+- **Observation identity:** one assessment uses one set of stored
+  observations. The IDs assessed, those in the receipt and those on the met
+  record must be identical; an ID is the digest of the stored observation, so
+  a refetch with different counts or a different release is a different
+  identity and the assessment is repeated. A `rate_limited` lookup yields no
+  observation, an indel's detectability stays `uncertain`, and an observation
+  of unknown age is not a current statement about the release a rule names.
 - **Source:** ClinGen SVI PM2 recommendation v1.0 (2020-09-04).
 
 ### PM3 — in trans with a pathogenic variant, recessive (SVI point system)
@@ -424,7 +488,9 @@ evaluated ≠ not applicable ≠ not met.
 ### PM5 — different pathogenic missense at the same residue (Moderate default)
 - **Facts:** a different amino-acid change at the same residue is
   established pathogenic (protein-level identity on the same transcript);
-  reference variant's classification verified current. The amino-acid
+  reference variant's classification verified current as for PS1: read
+  from the latest ClinVar record, requested by the bare numeric variation
+  ID without a version. The amino-acid
   annotations are read from sequence-level consequences; no protein
   functional assay is required to establish the annotations themselves.
 - **Splice-mechanism check (same boundary as PS1, Walker et al. 2023):**
@@ -690,6 +756,11 @@ assessment under the selected research calibration.
   heterogeneity — validated against known pathogenic variation,
   conservative, a valid exclusion for the most common associated disorder,
   and not below where BS1 would apply.
+- **Assessment and receipt:** BA1 can be assessed by
+  `ACMG_assess_population_frequency` (`criteria` selects it; the default is
+  PM2 alone; see PM2 for the order of authorities). The stand-alone BA1 path
+  and its guards are unchanged by a receipt: BA1 met together with any
+  pathogenic `met` still pauses.
 - **Source:** Ghosh et al., Hum Mutat 2018 (PMC6188666); SVI BA1 exception
   list (July 2018).
 
@@ -701,6 +772,12 @@ assessment under the selected research calibration.
   moderate/low-penetrance ones. Comparing against the highest AF of any
   known pathogenic variant in the gene is a useful cross-check.
 - **Exclusions:** if BA1 already met, BS1 from the same AF fact is redundant.
+- **Assessment:** when the applicable specification fixes a numeric bound,
+  `ACMG_assess_population_frequency` executes it from the stored observations
+  (`criteria` including `BS1`) and the calculator replays the receipt.
+  Without a specification bound, BS1 is the reasoned comparison above, cited
+  with the source, dataset release, measure, observation IDs and
+  interpretation.
 - **Source:** Whiffin et al. 2017 (max credible frequency); specifications
   often fix numeric bounds — use theirs.
 
@@ -840,7 +917,7 @@ Strength modifiers shift a code along ±1/±2/±4/±8; BA1 never converts.
 |---|---|
 | One functional assay | PS3 xor BS3 (not both, not also PM1) |
 | One domain/hotspot claim | PM1 xor PP2 contribution |
-| One AF dataset | BA1 / BS1 / PM2 pick the code the fact supports; conflicting codes → resolve before scoring |
+| One AF dataset | BA1 / BS1 / PM2 pick the code the fact supports; conflicting codes → resolve before scoring (the manual path warns with `frequency_criteria_conflict`, a receipt pauses with `needs_review`) |
 | One segregation dataset | PP1 xor BS4 |
 | One reference pathogenic variant | Establishes at most one of PS1 (same AA) and PM5 (same residue, different AA) — the same reference cannot prove both |
 | Protein-length-affecting variant | PVS1 xor PM4 — never both, at any PVS1 strength; LoF types go to PVS1, in-frame/stop-loss to PM4, and "PVS1 not applicable" alone never makes PM4 met |
@@ -849,3 +926,7 @@ Strength modifiers shift a code along ±1/±2/±4/±8; BA1 never converts.
 ## Calculator handoff for assays
 
 Use `assay_type: rna_splicing` for a splice assay and retain stable, pseudonymized observation identifiers in `source_facts`. An independent protein-function assay needs its own observation. Never re-label the RNA observation as PS3/BS3 or add the corresponding splice prediction after RNA confirmation.
+
+## Calculator handoff for population frequency
+
+A met BA1/BS1/PM2 record carries `frequency_observation_ids`, and `variant_context` carries the matching `genomic_id` and `reference_genome`. With a formal `ACMG_assess_population_frequency` receipt, the same receipt goes unchanged into `rule_context.population_frequency_receipt` and the met records take the strengths the receipt gives; the calculator replays the rule and the observation bindings and pauses with `needs_review` on any disagreement. Without a receipt the manual assessment stands, cited with the source, dataset release, measure, observation IDs and frequency interpretation. A simulation receipt is never handed over.

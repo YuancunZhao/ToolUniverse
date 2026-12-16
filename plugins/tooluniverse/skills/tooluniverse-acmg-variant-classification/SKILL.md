@@ -1,7 +1,7 @@
 ---
-
 name: tooluniverse-acmg-variant-classification
-description: "Systematic ACMG/AMP germline small-variant classification with all 28 criteria (PVS1, PS1-4, PM1-6, PP1-5, BA1, BS1-4, BP1-7) under the applicable ClinGen CSpec/VCEP specification where one exists. Evaluates every criterion against raw facts, then calls the deterministic ACMG_calculate_classification calculator (Tavtigian 2020 point system) for the five-tier verdict (Pathogenic / Likely Pathogenic / VUS / Likely Benign / Benign) with cited evidence per criterion. Use for variant interpretation, VUS resolution, and pathogenicity assessment. Combines CSpec lookups, ClinVar, gnomAD, computational predictors, and gene-mechanism context."
+description: Systematic ACMG/AMP germline small-variant classification with all 28 criteria (PVS1, PS1-4, PM1-6, PP1-5, BA1, BS1-4, BP1-7) under the applicable ClinGen CSpec/VCEP specification where one exists. Evaluates every criterion against raw facts, then calls the deterministic ACMG_calculate_classification calculator (Tavtigian 2020 point system) for the five-tier verdict (Pathogenic / Likely Pathogenic / VUS / Likely Benign / Benign) with cited evidence per criterion. Use for variant interpretation, VUS resolution, and pathogenicity assessment. Combines CSpec lookups, ClinVar, gnomAD, computational predictors, and gene-mechanism context.
+disable-model-invocation: true
 ---
 
 # ACMG/AMP Germline Small-Variant Classification
@@ -19,6 +19,21 @@ record.
 
 ## Traps (read before classifying)
 
+- This skill is written for `workflow_contract` 3. `ACMG_get_workflow_info`
+  reports the contract of the ToolUniverse actually serving the call. A
+  different number or an unknown tool means skill and runtime disagree: stop
+  at step 0 instead of mixing steps from two contracts.
+- `ACMG_prepare_evidence` and `ACMG_validate_evidence` return no
+  classification and no points. A preflight that comes back `ready` is
+  permission to call the calculator, not a result; the single
+  `ACMG_calculate_classification` receipt remains the answer of record.
+- A `simulation` receipt from `ACMG_assess_population_frequency` is a draft.
+  It never goes into `rule_context.population_frequency_receipt`: the
+  calculator rejects it and pauses with `needs_review`.
+- One assessment, one set of observation identities. The IDs given to
+  `ACMG_assess_population_frequency` and those on the met BA1/BS1/PM2 records
+  must be the same stored observations; a refetch that returns different data
+  is a different identity, so assess again rather than mixing two fetches.
 - `ACMG_check_gene_disease_scene` checks the scene, not the variant. Only its
   `conflict` status blocks: carry that receipt's `message` verbatim into
   `blocking_issues`. `unverified` is a disclosure and `consistent` is not a
@@ -47,6 +62,22 @@ record.
   result most likely to exceed the compact-mode size limit.
 
 ## Fixed Pipeline (follow in order)
+
+**0. Confirm the runtime serves this skill's contract.**
+Call `ACMG_get_workflow_info` before anything else. It reports the ToolUniverse
+that is actually serving the call (`data.tooluniverse_version`, read from the
+installed package) and `data.workflow_contract`, together with the
+`data.capabilities` of that contract. This skill is written for
+`workflow_contract` 3. In compact MCP mode the ACMG tools are not listed
+directly: confirm the tool with
+`get_tool_info(tool_names=["ACMG_get_workflow_info"])` and read each tool's
+live parameters with `get_tool_info(tool_names=[...])` before calling it
+through `execute_tool`. If the tool is unknown or `workflow_contract` is not
+3, stop here: report the returned `tooluniverse_version` and
+`workflow_contract` next to this skill's expected value and start no
+assessment. `data.capabilities` names which parts of the contract the runtime
+serves; cite it when diagnosing a mismatch. Never infer the contract from a
+version string printed elsewhere on the host or from an earlier session.
 
 **1. Confirm the variant and scope.**
 Validate HGVS/transcript with `VariantValidator_validate_variant` /
@@ -171,6 +202,30 @@ scene `unverified`. The bundled subtype map is a small cited list of exact
 MONDO terms: it states no inheritance and says nothing about other terms of a
 disease family, so never generalize a `conflict` to the family.
 
+**2c. Prepare the worksheet from the verified receipt.**
+Call `ACMG_prepare_evidence(variant=..., resolution_id=..., genomic_id=...,
+reference_genome=...)`. `resolution_receipt` (the resolver's portable
+`data.resolution_receipt`) may replace `resolution_id` or accompany a matching
+one; it is then carried into `rule_context.resolution_receipt`. Add
+`genomic_id` and `reference_genome` whenever step 1 produced the verified
+mapping, because frequency evidence will need them. The result `data.request`
+is a complete calculator request: `variant_context` with the scene copied
+verbatim from the receipt, `rule_context` with `applicable_rules_complete`
+`false` and `response_mode="summary"`, 28 `evidence` records (each
+`not_assessed`, PP5 and BP6 already `deprecated`, `strength` `null`, no
+references yet) and an empty `blocking_issues`. Fill this worksheet in steps
+3–5; never retype the scene fields.
+
+No `request` comes back when the resolution cannot be used; read
+`data.review_reasons`. `cspec_scene_unusable` means the resolution is
+historical, unresolved, failed, without a combination method or without a
+complete scene; `specification_identity_incomplete` names the identity fields
+to confirm against the Released index; a snapshot that is missing or does not
+match is reported there as well. All of them send you back to step 2: do not
+assemble the request by hand to get past them. Leave `applicable_rules_complete`
+`false` while filling the worksheet and set it to `true` only after the
+step-4 review, when the applicable rule material is complete.
+
 **3. Collect and validate raw facts.** Population frequency (gnomAD per ancestry),
 computational predictions, ClinVar/CIViC entries, functional data, domain
 architecture, segregation/phenotype from the requester and literature. Call
@@ -227,9 +282,82 @@ absence nor a frequency and never become PM2 or an `AC=0`. An absence is bound
 to the exact dataset, release, assembly and callset that reported it and is
 never transferred to another.
 
+An observation identity is the digest of everything stored with the
+observation. Keep exactly the same identities within one assessment: the IDs
+handed to `ACMG_assess_population_frequency`, those written into its receipt
+and those on the met BA1/BS1/PM2 records must name the same stored
+observations, because the calculator reloads those IDs from the trusted store.
+Within the same assessment, pass the retained `observation_id` and its
+`callset` to `gnomad_get_variant_populations`. Reuse requires the same
+variant, dataset, release, assembly and callset. Set `refresh=true` only
+when a new lookup is needed. Check `observation_reuse` for the outcome:
+a 429 leaves the fresh lookup unassessed and returns a still-valid old
+`retained_observation` under its original ID. Disclose that failed refresh
+if you use the old observation. When counts change, reassess with the new
+ID. Keep positive control results under diagnostics.
+Source status is read on the observation itself: only a successful,
+`found` lookup can establish a frequency, and a `degraded`, error or
+non-`found` record never becomes one. For an indel the detectability stays
+`uncertain`: a miss or an `AC=0` is not PM2 evidence by itself, and the
+generic calculator pauses rather than scoring it.
+
+**3a. Assess population frequency before scoring it.**
+Call `ACMG_assess_population_frequency(variant_context=..., resolution_id=...,
+frequency_observation_ids=[...])`, or pass `resolution_receipt=...` instead of
+the id. `variant_context` carries the six verified values (`variant`, `gene`,
+`disease`, `inheritance_mode`, `genomic_id`, `reference_genome`);
+`frequency_observation_ids` lists exactly the retained observations, each
+bound to the same `genomic_id` and `reference_genome`; `criteria` selects among
+`PM2`, `BA1` and `BS1` (PM2 alone by default).
+
+Which rule is applied follows the standing precedence: the applicable Released
+CSpec's own frequency rule; then an explicitly named, approved laboratory
+policy given as `policy_ref={policy_id, version}`; without either, the generic
+ACMG/AMP + ClinGen SVI path. An official CSpec precedes a laboratory SOP: when
+the scene is `resolved`, the specification's rule decides and no policy
+overrides it. If that rule cannot be executed from its material, the outcome
+is suspended: the calculator pauses with `frequency_rule_unresolved`, and a
+policy or a generic threshold never gets past it. `mode` is `formal` by
+default.
+
+Read `data.assessment_status` and `data.evaluation` (one outcome per requested
+criterion with its `status` and `strength`). When a formal assessment
+completes, copy `data.receipt` unchanged into
+`rule_context.population_frequency_receipt` and give the met BA1/BS1/PM2
+records the same `frequency_observation_ids` and the strengths the receipt
+gives. The calculator does not take the receipt on trust: it replays the rule
+and the observation bindings against the trusted observation store and checks
+every met frequency record. An altered receipt, a met record the receipt does
+not support, or PM2 met beside BA1 or BS1 returns `needs_review` (for example
+`frequency_criteria_conflict`). On that path a frequency conflict is a hard
+stop.
+
+Without a receipt the generic manual path remains, and it is what you use when
+no approved laboratory policy exists: assess PM2 yourself at Supporting as
+`SVI_REFERENCE.md` describes, keep `frequency_observation_ids` on the met
+record, and cite in `rationale` and `source_refs` the source, the dataset
+release, the measure, the observation IDs and the frequency interpretation.
+The calculator then reports `population_frequency` with an `authority` of type
+`manual`, listing the manual frequency records. There, PM2 marked `met`
+beside a `met` BS1 or BA1 is reported as the informational warning
+`frequency_criteria_conflict`: report it, the classification arithmetic is
+unchanged, and the stand-alone BA1 guards behave as before. A frequency
+conflict blocks only when you opt in with a receipt.
+
+`mode="simulation"` with a `policy_ref` shows how a policy would change the
+outcome. Its receipt is a draft: it never enters
+`rule_context.population_frequency_receipt`, and a simulation is reported as a
+sensitivity comparison beside the formal result, never as its basis. The
+bundled policies `lab.ad.strict` and `lab.ad.reduced_penetrance` (version
+`1.0`) are **Draft** laboratory SOP thresholds: unconfirmed, not enabled by
+default, and for simulation only. A laboratory policy acts formally only
+after separate approval, with its SOP source, version and scope on record and
+its `policy_id` and `version` named explicitly in `policy_ref`.
+
 **3b. ClinVar submissions are someone else's assertion.** Call
-`ClinVar_get_submitted_records` with a versioned id (`VCV….<version>`) and
-keep `vcv_version` with the result. Read submissions by
+`ClinVar_get_submitted_records` with the bare numeric variation ID, or an
+unversioned `VCV…` accession, to fetch the latest record, and keep
+`vcv_version` with the result. Read submissions by
 `classification_type` (`germline`, `somatic_clinical_impact`, `oncogenicity`):
 only `germline` rows speak to a germline classification, and a record whose
 `total_submissions` mixes types has no single germline answer. Select
@@ -241,6 +369,17 @@ status and submitter per row under `外部专家组结论（引用）`. Submissi
 not ACMG evidence: they never fill PP5/BP6 (both retired), never supply a
 criterion, and a somatic or oncogenicity row is routed to the somatic
 workflow, not averaged into this one.
+
+Use `data.requested_accession`, `data.returned_accession`,
+`data.current_accession` and `data.record_status` to label the version returned by ClinVar_get_variant_details. A request with no version prefers the verified current
+record. An explicitly versioned request returns that version, with its
+own review status and last evaluation date. A versioned record is
+`historical` when ClinVar independently confirms a higher current version.
+When the current version cannot be verified, use `unknown` and cite the
+returned accession. A response that disagrees with the requested version
+is an error. For searches, follow `data.next_offset` to the end of the
+filtered result set. Set `response_mode="compact"` for the same pages and
+filters with fewer condition details per row.
 
 For a missense variant with a published missense constraint region (MCR)
 record, call `gnomad_get_regional_missense_constraint` with
@@ -300,6 +439,36 @@ An unresolved or failed lookup returns `needs_review` from the assessor as
 well, so a research calibration never stands in for an unresolved Released
 CSpec.
 
+**Literature tables and protein features.** Read a published table with
+`EuropePMC_get_full_text` in three states that must not be confused.
+**Found** means the overview lists it: its id and label appear in `tables`, or
+`include_supplements` lists the supplementary file in
+`data.supplementary_materials` with an upstream file reference. **Parsed**
+means its rows were actually read: pass `table_id` (the id, or the label when
+only one table has it), continue with `row_offset` and `row_limit` until
+`next_row_offset` is exhausted, and read the headings and footnotes with the
+rows. **Uncovered** means located but not read: a table published as an image
+or file has `kind` and `locator` instead of rows; a supplementary file is only
+a locator (`file_url`, or `archive_url` with `archive_member`, whose
+availability the manifest does not verify); a cell was cut (`cells_truncated`);
+or an `available_tables` reply shows that no table has the label you asked
+for. Cite a value only from a parsed row, with the table id and the row's own
+label. An uncovered table is a gap, never a source: the absence of a label in
+`cited_as` does not show that a file lacks the table, and a supplement that
+was never fetched and read supports nothing. To read a supplementary file,
+fetch its locator with the existing `download_file` under a bounded timeout
+and parse it before citing. A fetch or parse error is an error, not an empty
+article.
+
+Read protein features with `UniProt_get_features_by_accession` (Region, Motif,
+Natural variant) on the accession of the isoform the variant actually affects.
+A feature is a pointer with its own evidence context: a Region or Motif
+annotation says what a removed or altered segment overlaps, and whether that
+region is critical remains a separate, sourced judgement. Overlapping a Region
+or Motif is not PVS1 at any strength and is not a critical-domain fact for PM1
+by itself, and a Natural variant entry is someone else's report of a variant —
+not a classification, and not PS1 or PM5 without its own verified reference.
+
 **3c. Use PS4-LRCalc only with independent case-control facts and an authorizing rule.**
 Call `ACMG_assess_ps4_lrcalc(variant_context=..., target_or_association=..., target_or_association_rationale=..., cohorts=[...], target_or_non_association=1.0, cohort_overlap=..., rule_context=...)`. The variant context requires `zygosity`; this standard model covers autosomal-dominant heterozygous variants. Each cohort requires unique `cohort_id`, separate case/control source IDs, carrier counts and verified totals, phenotype match, non-empty `provenance.source_refs` and `fact_ids`, comparability, and ascertainment. Multi-cohort aggregation also requires an explicit independent/overlapping/unknown `cohort_overlap`; never sum shared cases or controls. Install `tooluniverse[acmg-ps4]` to provide the lazily imported SciPy dependency.
 
@@ -324,6 +493,13 @@ identifies an original observation with nonblank `source_id`, `subject_id`
 same identity across criteria and revisions. Never derive those fields
 from the scoring code, point value, or free-text rationale. Preserve
 assessor-produced records verbatim.
+
+For PS2 and PM6 the facts must show the de novo basis: per proband, an
+observation whose `observation_type` is `parental_testing` for the parents'
+variant status, `parentage_confirmation` for whether the relationship was
+confirmed by testing or assumed, and `phenotype_specificity` for the phenotype
+class the SVI v1.1 table needs. The step-5b preflight warns while one is
+missing; a fact that does not exist is a recorded gap, never an assumed one.
 
 Supply `assay_type` for PS3/BS3 and for records based on an assay.
 Route `rna_splicing` to PVS1 or BP7 per Walker et al. 2023 and the
@@ -386,10 +562,39 @@ specific gap. For assays, insufficient validation is judged under the
 PS3/BS3 validation framework — it may leave no qualifying evidence at all
 rather than automatically requiring review.
 
+**5b. Preflight the request; it is not a calculation.**
+Call `ACMG_validate_evidence(request={...})` with the complete four-key
+worksheet. It runs the calculator's own schema, resolution, observation and
+semantic checks and returns everything in one pass: `data.errors` (each with
+the `path` of the offending field, such as `variant_context.disease` or
+`rule_context.combination_method`, a `reason`, a `detail` and the `expected`
+value), `data.review_reasons`, `data.warnings` and `data.ready`. It returns no
+classification, no points and no `total_score`, and it issues no receipt.
+
+`ready` is `false` while any error or review reason remains. An error whose
+`path` is `variant_context.<field>` is the request-format problem described
+under step 6: copy the resolver's field and preflight again. A review reason
+here is the same reason that will pause the calculator: resolve it, or carry it
+deliberately and expect `needs_review`. Each correction is its own preflight
+call; these retries are not executions of the classifier and are never
+reported as outcomes. The formal classification stays the single accepted
+`ACMG_calculate_classification` call in step 6, made once the request is as
+ready as the evidence allows.
+
+Two warnings are prompts to read the original record, never a score.
+`de_novo_support_needs_review` marks a `met` PS2 or PM6 record whose facts do
+not show all three of parental testing, parentage status and phenotype
+specificity; verify them against the original report under the ClinGen SVI de
+novo recommendation v1.1 before the formal call, and record the gap when a
+fact does not exist. `possible_duplicate_observation` marks observation
+identifiers that look alike for one subject and observation type under two
+criteria; compare the original records, because the calculator blocks the same
+fact under two codes with `duplicate_scoring_facts`.
+
 **6. Call the calculator once with summary output.**
 `ACMG_calculate_classification` with exactly four fields:
 - `variant_context`: `{variant, gene, disease, inheritance_mode}`. Use the validated variant identity and the resolver scene values from step 2. Add `{genomic_id, reference_genome}` whenever any CSpec frequency record carries `frequency_observation_ids`. Both are then mandatory and must match every observation exactly.
-- `rule_context`: `{cspec_lookup_status, specification: {id, version, source_url, vcep} | null, applicable_rules_complete, combination_method, resolution_id, response_mode="summary"}`
+- `rule_context`: `{cspec_lookup_status, specification: {id, version, source_url, vcep} | null, applicable_rules_complete, combination_method, resolution_id, response_mode="summary"}`, with `population_frequency_receipt` added only when step 3a produced a formal receipt
 - `evidence`: the 28 records, with `frequency_observation_ids` on every met BA1/BS1/PM2 item
 - `blocking_issues`: a list of material issues (legacy strings block) and optional structured entries with `code`, `message`, `severity` (`material` or `informational`) and `affected_criteria`. Only use informational severity for gaps that cannot affect the conclusion.
 
@@ -397,16 +602,22 @@ The keys above are the full calculator input. Set `applicable_rules_complete`
 to `true` only when the applicable rule material is complete. Keep `id`,
 `version`, `source_url` and `vcep` inside `specification`. Do not add `spec_id`,
 `version`, `rule_set_id`, `mondo_id` or `inheritance_id` to `rule_context`.
+A formal population-frequency receipt is passed unchanged as
+`rule_context.population_frequency_receipt`; the calculator replays its rule
+and observation bindings and pauses with `needs_review` on any disagreement. A
+simulation receipt is rejected the same way, so it is never passed.
 
 The calculator validates the resolution and observation bindings, then executes
-the official combination table or generic point path. A Released CSpec without
-a valid resolution, or a met frequency item without a matching observation,
+the official combination table or generic point path. A Released CSpec without a
+valid resolution, or a met frequency item without a matching observation,
 pauses with `needs_review`. The sole permitted point-valued input is the
 optional `svi_points` on a `met` PP1/PP4 record. Caller-supplied totals,
 expected classifications, arbitrary point overrides and thresholds are
 rejected. Use full output only when the complete 28-record audit payload is
 explicitly needed; summary leads with outcome, method, version and review
-reasons without the large evidence/citation payload.
+reasons without the large evidence/citation payload, and on a computed
+point-based result it also carries compact `point_contributions`
+(criterion, strength, points) and the `population_frequency` block.
 
 A `status: error` whose message names `variant_context.<field>` means the
 request could not be compared with the receipt: the field holds a disease name,
@@ -472,7 +683,10 @@ situations:
 
 1. **Calculator returned `computed`:** quote the actual `classification` and
    `total_score` (when returned). Include point contributions for each criterion
-   only when the tool returns them. Summary output can omit those details.
+   only when the tool returns them. Summary output can omit those details;
+   when it carries compact `point_contributions` (criterion, strength, points,
+   on a computed point-based result), quote those rather than rebuilding the
+   table.
 2. **Calculator returned `needs_review`:** `classification` stays null in
    the report. List EVERY `review_reasons` entry and what would resolve
    each. `frequency_rule_unresolved` means the Released specification's
@@ -507,6 +721,18 @@ reason, and never appears as a blocker or as a confirmation. When a
 recalculation was run, report the original receipt, the revised receipt and the
 reason for the replacement together, and label an exact retry as unchanged.
 
+Report the population-frequency basis from what the calculator returned in
+`population_frequency`: a receipt, with its authority and the `policy_id` and
+`version` when a laboratory policy was used, or `manual`, with the source,
+dataset release, measure, observation IDs and frequency interpretation you
+cited. Report a `frequency_criteria_conflict` warning beside the frequency
+criteria it names, and say whether it warned on the manual path or paused on a
+receipt. Report a simulation only as a labelled sensitivity comparison, naming
+the policy and version, never as the basis of the classification. A preflight
+is not a reportable outcome: its corrections produced no receipt, and a
+`de_novo_support_needs_review` or `possible_duplicate_observation` warning you
+could not resolve goes under `Gaps and unresolved items`.
+
 Attribute external conclusions separately in every situation: a ClinVar
 expert-panel classification or a VCEP assertion is someone else's answer —
 cite it as such; it is never your PP5/BP6 (both retired). When the call used a
@@ -521,17 +747,21 @@ not performing this workflow's classification.
 
 | Step | Tools |
 |---|---|
+| Runtime contract | `ACMG_get_workflow_info` first; `workflow_contract` 3 or stop |
 | Validate | `VariantValidator_validate_variant`, `VariantValidator_gene2transcripts`, `Tark_get_mane_transcripts` |
 | CSpec | `ClinGen_resolve_cspec` (current or explicitly historical snapshot), `ClinGen_search_cspec` (inspect candidates only; never a substitute for the resolver receipt), `get_webpage_text_from_url` (same-version official page/attachments) |
 | Gene–disease–inheritance scene | `ACMG_check_gene_disease_scene` after the step-2 resolution and before any generic route; only its `conflict` reaches `blocking_issues` |
+| Worksheet | `ACMG_prepare_evidence` from the step-2 receipt; `applicable_rules_complete` set only after the review |
 | Frequency | `gnomad_get_variant_populations(include_frequency_evidence=true)`, `gnomad_get_site_allele_number` (per-callset site allele number; interpretability, not frequency), `gnomad_search_variants`, `gnomad_get_variant`, `gnomad_get_gene_constraints`, `MyVariant_query_variants` |
+| Population frequency assessment | `ACMG_assess_population_frequency` once the observations are stored, with the same observation IDs the calculator will check; only a formal receipt is carried |
 | Predictions | `MyVariant_query_variants` (REVEL/CADD/AlphaMissense/SpliceAI), `EnsemblVEP_annotate_hgvs` |
 | Clinical DBs | `ClinVar_search_variants`, `ClinVar_get_variant_details`, `ClinVar_get_submitted_records` (per-submitter rows, typed), `civic_get_variants_by_gene`, `ClinGen_get_variant_classifications` (VCEP-classified variants) |
-| Domains/mechanism | `UniProt_get_function_by_accession`, `InterPro_get_entries_for_protein`, `alphafold_get_prediction` |
+| Domains/mechanism | `UniProt_get_function_by_accession`, `UniProt_get_features_by_accession` (Region/Motif/Natural variant features in the isoform context), `InterPro_get_entries_for_protein`, `alphafold_get_prediction` |
 | Regional missense evidence | `ACMG_assess_regional_missense_constraint` after the CSpec resolution and source verification |
 | Case-control PS4 model | `ACMG_assess_ps4_lrcalc` with independent cohort provenance and exact rule authorization |
-| Literature | `PubMed_search_articles`, `EuropePMC_search_articles` |
+| Literature | `PubMed_search_articles`, `EuropePMC_search_articles`, `EuropePMC_get_full_text` (table rows by `table_id`; supplementary files are locators until fetched and parsed) |
 | Classification | `ACMG_calculate_classification` (the only classifier) |
+| Preflight | `ACMG_validate_evidence` on the complete request before the single formal call; never a result |
 | Targeted evidence replacement | `ACMG_recalculate_classification` after a valid initial 28-item request |
 
 ## Standing Rules
@@ -553,8 +783,11 @@ not performing this workflow's classification.
    between tools or score solely from a vendor's label. Other predictors' results may be
    recorded as context; disagreement alone clears nothing (genuine
    applicability or data-quality problems: `SVI_REFERENCE.md` PP3).
-5. **PM2 defaults to Supporting** (ClinGen SVI) unless the applicable
-   specification states otherwise.
+5. **PM2 defaults to Supporting** (ClinGen SVI 2020 recommendation) unless the
+   applicable specification states otherwise or an approved laboratory policy
+   applies (step 3a). The recommendation fixes a strength, not a threshold; a
+   laboratory SOP threshold is a separate authority, and a Draft policy is
+   simulation only.
 6. **SVI combination caps are enforced by the calculator:** PP1+PP4 locus
    evidence is capped at +5 points (Biesecker 2024) and PP3+PM1 summed
    strength at Strong (Pejaver 2022). When PP1/PP4 points come from the
