@@ -11,11 +11,12 @@ import hashlib
 import json
 import subprocess
 import sys
+from html import escape
 from pathlib import Path
 
 import pytest
 import requests
-from helpers.cspec_fixtures import attachment_block
+from helpers.cspec_fixtures import FIXTURE_DIR, attachment_block
 
 from tooluniverse import acmg_population_frequency as assessor
 from tooluniverse.acmg_population_frequency import (
@@ -100,15 +101,83 @@ def _criterion_row(rule_set_id, cc_id, code, instructions, visible):
     )
 
 
+def _document(version, rule_set_id, rows):
+    return (
+        '<html><body><span class="prop-value version"><span class="prop">Version</span>'
+        f'<span class="value">{version}</span></span><div id="ruleSet-{rule_set_id}">'
+        f"<table><tbody>{rows}</tbody></table></div></body></html>"
+    )
+
+
 def _page(spec_id, version, rule_set_id, criteria):
     rows = "".join(
         _criterion_row(rule_set_id, index, code, text, visible)
         for index, (code, text, visible) in enumerate(criteria, 1)
     )
+    return _document(version, rule_set_id, rows)
+
+
+def _labelled_strength_block(cc_id, code, label, body, visible):
+    """One strength as the registry renders it: the strength's own label above
+    the specification's words for that strength, hidden unless it applies."""
+    css = label.replace(" ", "")
+    hide = "" if visible else " hide"
+    words = f"<p>{escape(body)}</p>" if body else ""
     return (
-        '<html><body><span class="prop-value version"><span class="prop">Version</span>'
-        f'<span class="value">{version}</span></span><div id="ruleSet-{rule_set_id}">'
-        f"<table><tbody>{rows}</tbody></table></div></body></html>"
+        f'<div class="col col-xs-12 col-sm-12 col-md-12 strength-spec cc-item {css} '
+        f'app{hide}" data-cspec-strength="{label}">'
+        f'<div class="row strength{hide}">'
+        '<div class="col col-xs-12 col-sm-12 col-md-12 strength-label">'
+        f" {label}</div>"
+        '<div class="strength-text-cmpts col col-xs-12 col-sm-12 col-md-12 strength-text">'
+        '<div class="row">'
+        f'<div class="col col-xs-12 col-sm-12 col-md-12 html" id="{code}{css}html-{cc_id}">'
+        f"{words}</div></div></div><!--POINT PROPS --></div></div>"
+    )
+
+
+def _registry_row(rule_set_id, cc_id, code, label, body, instructions):
+    """One criterion in the registry's layout: the generic summary, the VCEP's
+    instructions beside their label when it wrote any, a block for every
+    strength (the applicable one visible) and the hidden "Not Applicable"
+    state. ``body`` is what the specification says at ``label``."""
+    blocks = [
+        '<div class="col col-xs-12 col-sm-12 col-md-12 acmg-summary cc-item global">'
+        '<div class="row summary">'
+        '<div class="col col-xs-6 col-sm-3 col-md-3 strength-label"> Original ACMG Summary</div>'
+        '<div class="strength-text-cmpts col col-xs-12 col-sm-12 col-md-12 strength-text">'
+        '<div class="html">Synthetic ACMG summary.</div></div></div></div>'
+    ]
+    if instructions is not None:
+        blocks.append(
+            '<div class="col col-xs-12 col-sm-12 col-md-12 col-lg-12 cc-item '
+            'instructions-to-use app global"><div class="row">'
+            '<span class="col col-xs-6 col-sm-2 col-md-2 col-lg-1 prop">'
+            " VCEP Specifications:</span>"
+            '<span class="col col-xs-6 col-sm-10 col-md-10 col-lg-11 value">'
+            f"<p>{escape(instructions)}</p></span></div></div>"
+        )
+    for name in ("Stand Alone", "Very Strong", "Strong", "Moderate", "Supporting"):
+        blocks.append(
+            _labelled_strength_block(
+                cc_id, code, name, body if name == label else "", name == label
+            )
+        )
+    blocks.append(
+        '<div class="col col-xs-12 col-sm-12 col-md-12 col-lg-12 cc-item not-app hide">'
+        '<div class="row summary custom-code">'
+        '<div class="col col-xs-12 col-sm-12 col-md-12 na"> Not Applicable</div>'
+        "</div></div>"
+    )
+    return (
+        f'<tr class="criteria-code parent Pathogenic" data-cspec-cc-id="{cc_id}" '
+        f'data-cspec-cc-label="{code}" id="{cc_id}"><th class="cc-label" scope="row">'
+        f'<a name="ruleSet-{rule_set_id}-{code}"></a>'
+        f'<a class="cc-label-text">{code}</a></th></tr>'
+        f'<tr class="criteria-code child Pathogenic" data-cspec-basestrength="Pathogenic" '
+        f'data-cspec-cc-id="{cc_id}" data-cspec-cc-label="{code}" '
+        f'data-cspec-defaultstrength="Moderate" id="child-{cc_id}">'
+        f'<td class="strength-specs" colspan="5">' + "".join(blocks) + "</td></tr>"
     )
 
 
@@ -615,14 +684,11 @@ def test_released_frequency_assessment_uses_compiled_exact_thresholds(
 ):
     snapshot = load_cspec_snapshot(cdh1)
     snapshot["response"]["spec_id"] = "GN008"
+    wording = f"Overall allele frequency \u2264 {threshold} in gnomAD v4.1 joint."
     monkeypatch.setattr(
         assessor,
         "_page_rule",
-        lambda *args: (
-            f"Overall allele frequency ≤ {threshold} in gnomAD v4.1 joint.",
-            CDH1_PAGE_URL,
-            "Supporting",
-        ),
+        lambda *args: (wording, CDH1_PAGE_URL, "Supporting", wording),
     )
     for ac, expected in ((10, "met"), (11, "not_met")):
         oid = _observation(ac=ac, an=1_000_000)
@@ -970,3 +1036,298 @@ def test_cdh1_ba1_and_bs1_are_not_machine_readable(tmp_path, cdh1):
         )
     assert _row(result, "PM2")["status"] == "not_met"
     assert _reasons(result) == ["frequency_evidence_incomplete"]
+
+
+# --- Released rules read from the registry's own markup ------------------------
+#
+# The registry sets a criterion's words beside labels of its own: "VCEP
+# Specifications:" before the instructions and the name of each strength above
+# its text. GN905 is a synthetic page in that layout whose frequency criteria
+# are plain comparisons at one visible strength each.
+
+GN905 = ("GN905", "1.0", "905001")
+GN905_PAGE_URL = f"{REGISTRY}/GN905?version=1.0"
+
+
+def _released(tmp_path, criteria, ac, an=1_000_000):
+    """Assess one stored observation against a page in the registry's layout,
+    through the page reader and the parser exactly as a caller reaches them.
+
+    Each entry of ``criteria`` is a criterion, its one visible strength, the
+    words at that strength and the VCEP's instructions.
+    """
+    spec_id, version, rule_set_id = GN905
+    rows = "".join(
+        _registry_row(rule_set_id, index, code, *parts)
+        for index, (code, *parts) in enumerate(criteria, 1)
+    )
+    resolution_id = _write_snapshot(
+        tmp_path,
+        GN900,
+        (spec_id, version, rule_set_id, _document(version, rule_set_id, rows)),
+    )
+    observation_id = _observation(ac=ac, an=an, variant="1-1000000-A-G")
+    result = assess_population_frequency(
+        _request(
+            GN900,
+            resolution_id,
+            [observation_id],
+            criteria=[code for code, *_ in criteria],
+        )
+    )
+    return result, observation_id, resolution_id
+
+
+@pytest.mark.parametrize("literal", ["1e-5", "1/100,000"])
+@pytest.mark.parametrize("written", ["at the strength", "in the instructions"])
+def test_a_pure_comparison_under_a_visible_strength_is_assessed(
+    tmp_path, literal, written
+):
+    comparison = f"gnomAD v4.1 joint AF \u2264 {literal}"
+    at_strength = written == "at the strength"
+    body = comparison if at_strength else ""
+    instructions = None if at_strength else comparison
+    # What the page says, with the registry's labels still around it.
+    quoted = (
+        f"Supporting {comparison}"
+        if at_strength
+        else f"VCEP Specifications: {comparison} Supporting"
+    )
+
+    # Ten in a million is exactly one out of 100,000: "at most" keeps it.
+    inside, observation_id, resolution_id = _released(
+        tmp_path, [("PM2", "Supporting", body, instructions)], ac=10
+    )
+    data = inside["data"]
+    assert data["assessment_status"] == "assessed"
+    assert "review_reasons" not in data
+    assert data["authority"] == {
+        "type": "released_cspec",
+        "id": "GN905",
+        "version": "1.0",
+        "sha256": load_cspec_snapshot(resolution_id)["material_sha256"],
+        "source": GN905_PAGE_URL,
+    }
+    row = _row(inside, "PM2")
+    assert row["status"] == "met" and row["strength"] == "Supporting"
+    assert row["frequency_observation_ids"] == [observation_id]
+    assert row["measurements"][0]["exact"] == "1/100000"
+    # The rule quotes the page as the registry rendered it, labels included,
+    # and names the specification and version it was read from.
+    assert row["rule"] == {
+        "criterion": "PM2",
+        "strength": "Supporting",
+        "source_location": f"{GN905_PAGE_URL}#ruleSet-905001-PM2",
+        "text": quoted,
+        "resolution_status": "resolved",
+        "threshold": 0.00001,
+        "threshold_exact": "1/100000",
+        "comparator": "<=",
+        "upper_threshold": None,
+        "upper_threshold_exact": None,
+        "upper_comparator": None,
+        "measure": "af",
+        "metric_scope": "overall",
+        "callset": "joint",
+        "ancestry": None,
+        "allowed_datasets": ["gnomad_r4"],
+        "allowed_releases": ["4.1"],
+        "reference_genome": "GRCh38",
+        "exception": None,
+        "spec_id": "GN905",
+        "version": "1.0",
+    }
+    assert data["receipt"]["evaluation"] == data["evaluation"]
+    # The receipt reproduces from this page and these observations alone, and
+    # the calculator's generic frequency gates accept what it assessed.
+    snapshot = load_cspec_snapshot(resolution_id)
+    assert (
+        validate_population_frequency_receipt(
+            data["receipt"], snapshot, GN900, _evidence_for(inside)
+        )
+        == []
+    )
+
+    above, _, _ = _released(
+        tmp_path, [("PM2", "Supporting", body, instructions)], ac=11
+    )
+    row = _row(above, "PM2")
+    assert above["data"]["assessment_status"] == "assessed"
+    assert row["status"] == "not_met" and row["strength"] is None
+    assert row["measurements"][0]["exact"] == "11/1000000"
+    assert row["rule"]["text"] == quoted
+
+
+@pytest.mark.parametrize(
+    "code, label, comparison, strength, cases",
+    [
+        (
+            "BA1",
+            "Stand Alone",
+            "gnomAD v4.1 joint AF > 0.002",
+            "StandAlone",
+            ((2000, "not_met"), (2001, "met")),
+        ),
+        (
+            "BS1",
+            "Strong",
+            "gnomAD v4.1 joint AF \u2265 0.001 and \u2264 0.002",
+            "Strong",
+            ((999, "not_met"), (1000, "met"), (2000, "met"), (2001, "not_met")),
+        ),
+    ],
+)
+def test_every_strength_label_is_left_out_of_the_comparison(
+    tmp_path, code, label, comparison, strength, cases
+):
+    for ac, status in cases:
+        result, _, _ = _released(tmp_path, [(code, label, comparison, None)], ac=ac)
+        row = _row(result, code)
+        assert result["data"]["assessment_status"] == "assessed"
+        # BA1 is read only above its cutoff; the BS1 band is closed at both ends.
+        assert row["status"] == status
+        assert row["strength"] == (strength if status == "met" else None)
+        assert row["rule"]["resolution_status"] == "resolved"
+        assert row["rule"]["strength"] == strength
+        assert row["rule"]["text"] == f"{label} {comparison}"
+
+
+@pytest.mark.parametrize(
+    "body, instructions",
+    [
+        (
+            "gnomAD v4.1 joint AF \u2264 1e-5 with a mean coverage of at least 30x",
+            None,
+        ),
+        (
+            "gnomAD v4.1 joint AF \u2264 1e-5 in the non-Finnish European population",
+            None,
+        ),
+        (
+            "gnomAD v4.1 joint AF \u2264 1e-5",
+            "Apply only when the mean coverage of the gene is at least 30x.",
+        ),
+    ],
+    ids=[
+        "coverage-at-the-strength",
+        "population-at-the-strength",
+        "coverage-in-instructions",
+    ],
+)
+def test_a_condition_beside_the_comparison_leaves_the_rule_unresolved(
+    tmp_path, body, instructions
+):
+    result, _, _ = _released(
+        tmp_path, [("PM2", "Supporting", body, instructions)], ac=10
+    )
+    data = result["data"]
+    assert data["assessment_status"] == "needs_review"
+    assert "receipt" not in data
+    row = _row(result, "PM2")
+    assert row["status"] == "needs_review" and row["strength"] is None
+    assert row["rule"]["resolution_status"] == "unresolved"
+    assert row["rule"]["threshold_exact"] is None
+    # The page is still quoted whole, under its labels.
+    quoted = f"Supporting {body}"
+    if instructions is not None:
+        quoted = f"VCEP Specifications: {instructions} {quoted}"
+    assert row["rule"]["text"] == quoted
+    assert _reasons(result) == ["frequency_evidence_incomplete"]
+
+
+def test_words_of_the_specification_are_never_mistaken_for_labels(tmp_path):
+    """GN900 states its rule in the instructions and repeats the strength's
+    name inside the strength's own text. Neither is a label of the registry,
+    so the comparison is refused rather than rescued."""
+    resolution_id = _write_snapshot(tmp_path, GN900, GN900_SPEC)
+    observation_id = _observation(ac=10, an=1_000_000, variant="1-1000000-A-G")
+    result = assess_population_frequency(
+        _request(GN900, resolution_id, [observation_id])
+    )
+
+    row = _row(result, "PM2")
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "receipt" not in result["data"]
+    assert row["status"] == "needs_review"
+    assert row["rule"]["resolution_status"] == "unresolved"
+    assert row["rule"]["text"] == (
+        "VCEP Specifications: Synthetic specification: allele frequency in "
+        "gnomAD v4.1 joint callset. Supporting Supporting gnomAD v4.1 joint "
+        "AF <= 0.00001"
+    )
+
+
+def test_a_strength_name_written_in_the_words_themselves_is_not_a_label(tmp_path):
+    """The same page reduced to the one word in question: the specification's
+    text for its strength begins with the name of that strength. The label
+    above it is removed by its markup; the word the specification wrote is
+    not, so the comparison is still refused."""
+    body = "Supporting gnomAD v4.1 joint AF \u2264 1e-5"
+    result, _, _ = _released(tmp_path, [("PM2", "Supporting", body, None)], ac=10)
+
+    row = _row(result, "PM2")
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "receipt" not in result["data"]
+    assert row["status"] == "needs_review" and row["strength"] is None
+    assert row["rule"]["resolution_status"] == "unresolved"
+    assert row["rule"]["text"] == f"Supporting {body}"
+
+
+@pytest.mark.parametrize("label_class", ["prop", "strength-label"])
+def test_conditions_inside_authored_markup_survive_label_removal(tmp_path, label_class):
+    """A registry CSS class reused in the rule body cannot remove a qualifier."""
+    condition = "with a mean coverage of at least 30x"
+    body = f'gnomAD v4.1 joint AF <= 1e-5 <span class="{label_class}">{condition}</span>'
+    result, _, _ = _released(tmp_path, [("PM2", "Supporting", body, None)], ac=10)
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "receipt" not in result["data"]
+    row = _row(result, "PM2")
+    assert condition in row["rule"]["text"]
+    assert row["rule"]["resolution_status"] == "unresolved"
+
+
+def test_the_saved_registry_page_keeps_its_words_and_loses_only_its_labels(
+    tmp_path,
+):
+    """The repository's real GN003 (PTEN) page. Only the labels go: what the
+    EP wrote stays and keeps the rule unresolved, and so does the value the
+    registry shows under "Modification Type"."""
+    page = (FIXTURE_DIR / "GN003-3.2.html").read_text(encoding="utf-8")
+    context = _context(gene="PTEN", disease="MONDO:0000001", variant="1-1000000-A-G")
+    resolution_id = _write_snapshot(
+        tmp_path, context, ("GN003", "3.2", "135640513", page)
+    )
+    snapshot = load_cspec_snapshot(resolution_id)
+    page_url = f"{REGISTRY}/GN003?version=3.2"
+
+    text, url, strength, parsed = assessor._page_rule(snapshot, "BA1")
+    assert (url, strength) == (page_url, "StandAlone")
+    assert text.startswith("VCEP Specifications: To be applied for variants")
+    assert text.endswith(
+        "Stand Alone gnomAD Filtering allele frequency >0.00056 (0.056%) Modification Type: Disease-specific"
+    )
+    assert parsed == (
+        "To be applied for variants with filtering allele frequency >0.00056 "
+        "(>0.056%) in gnomAD. Please see information in BS1 section for data "
+        "supporting this cutoff. gnomAD Filtering allele frequency >0.00056 "
+        "(0.056%) Disease-specific"
+    )
+
+    faf95 = {"popmax": 0.0007, "popmax_population": "afr"}
+    observation_id = _observation(
+        ac=700, an=1_000_000, variant="1-1000000-A-G", faf95=faf95
+    )
+    result = assess_population_frequency(
+        _request(
+            context, resolution_id, [observation_id], criteria=["BA1", "BS1", "PM2"]
+        )
+    )
+    assert result["data"]["assessment_status"] == "needs_review"
+    for code in ("BA1", "PM2"):
+        rule = _row(result, code)["rule"]
+        assert rule["resolution_status"] == "unresolved"
+        # The assessment quotes the page as the registry rendered it.
+        assert rule["text"] == assessor._page_rule(snapshot, code)[0]
+    assert _row(result, "BS1")["rule"] == {
+        "reason": "frequency_rule_strength_unverified"
+    }

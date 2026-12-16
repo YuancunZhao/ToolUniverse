@@ -31,7 +31,7 @@ from .acmg_semantic_validation import (
     missing_source_facts_criteria,
 )
 from .cspec_calculator_runtime import _frequency_rule, verify_attachment_material
-from .cspec_rules import _criterion_dom
+from .cspec_rules import _criterion_dom, _criterion_text_without_labels
 from .cspec_runtime import (
     _inheritance,
     _mondo,
@@ -745,7 +745,15 @@ def _lab_rule(policy, criterion, observations):
 
 def _page_rule(snapshot, criterion):
     """The criterion's own specification text and visible strength, read from
-    the snapshot's version-bound official page.
+    the snapshot's version-bound official page, as ``(text, url, strength,
+    label_free)``.
+
+    ``text`` is the page's complete text for the criterion, labels included.
+    ``label_free`` is the same text without the labels the registry sets
+    beside the specification's words ("VCEP Specifications:", the name of the
+    strength); it is what a closed grammar can read. Both come from the one
+    verified page, so the strength markup and whatever is parsed stay bound to
+    the same version of the same material.
 
     None when the stored page cannot be trusted to be the released material
     for this specification id and version, or the criterion has no single
@@ -792,7 +800,10 @@ def _page_rule(snapshot, criterion):
             strengths = ["StandAlone"]
     if not rule_text or len(strengths) != 1 or strengths[0] not in STRENGTHS[criterion]:
         return None
-    return rule_text, url, strengths[0]
+    label_free = _criterion_text_without_labels(containers[0], criterion)
+    if label_free is None:
+        return None
+    return rule_text, url, strengths[0], label_free
 
 
 def _pinned_cdh1(text):
@@ -986,13 +997,15 @@ def _official_rule(snapshot, criterion, observations):
             rule={"reason": REASON_CDH1_MATERIAL, "source_location": CDH1_SOURCE},
         )
     if page_rule:
-        text, url, strength = page_rule
+        text, url, strength, label_free = page_rule
         rule = parse_frequency_rule(
             criterion,
             strength,
-            text,
+            label_free,
             f"{url}#ruleSet-{response['rule_set_id']}-{criterion}",
         )
+        # The rule quotes the page as the registry rendered it, labels included.
+        rule["text"] = text
     else:
         material = (
             (snapshot.get("public_material") or {}).get("frequency_rules") or {}

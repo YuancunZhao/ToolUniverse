@@ -153,6 +153,15 @@ def _sentence_rules(
     return rules, signals
 
 
+def _visible_blocks(child):
+    """A criterion row's visible instruction and strength blocks."""
+    return [
+        node
+        for node in child.select(".cc-item:not(.hide)")
+        if "acmg-summary" not in (node.get("class") or [])
+    ]
+
+
 def _criterion_dom(container):
     """Specification text and visible strengths of each criterion.
 
@@ -166,15 +175,11 @@ def _criterion_dom(container):
         code = child["data-cspec-cc-label"]
         if code in texts:
             return None
-        blocks = [
-            node
-            for node in child.select(".cc-item:not(.hide)")
-            if "acmg-summary" not in (node.get("class") or [])
-        ]
         # A criterion kept "Not Applicable" on this page has no visible
         # instructions: nothing to read, which is not damage.
         texts[code] = " ".join(
-            " ".join(node.get_text(" ", strip=True).split()) for node in blocks
+            " ".join(node.get_text(" ", strip=True).split())
+            for node in _visible_blocks(child)
         )
         visible[code] = [
             _canonical_strength(node.get("data-cspec-strength")) or "?"
@@ -182,6 +187,40 @@ def _criterion_dom(container):
             if node.get("data-cspec-strength")
         ]
     return texts, visible
+
+
+# Labels the registry template sets beside a criterion's own words: the
+# property caption of a block ("VCEP Specifications:", "Modification Type:")
+# and the heading that names a strength.
+_LABELS = ".prop, .strength-label"
+
+
+def _criterion_text_without_labels(container, criterion):
+    """One criterion's text as ``_criterion_dom`` renders it, without the
+    registry's own labels.
+
+    Only the label elements go, and by their markup. Everything the
+    specification wrote stays, and so does anything else the template shows
+    in a block, such as the value under "Modification Type:": a reader with a
+    closed grammar still refuses what it cannot account for. The container is
+    not modified, so the complete text remains for reporting.
+
+    None when the criterion has no single row on the page.
+    """
+    rows = container.select(
+        f'tr.criteria-code.child[data-cspec-cc-label="{criterion}"]'
+    )
+    if len(rows) != 1:
+        return None
+    parts = []
+    for node in _visible_blocks(rows[0]):
+        block = BeautifulSoup(str(node), "html.parser")
+        for label in block.select(_LABELS):
+            # A specification may reuse these classes inside its own content.
+            if label.find_parent(class_=("value", "strength-text", "html")) is None:
+                label.decompose()
+        parts.append(" ".join(block.get_text(" ", strip=True).split()))
+    return " ".join(parts)
 
 
 def _rule_key(rule: Dict[str, Any]) -> tuple:

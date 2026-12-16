@@ -504,7 +504,7 @@ def test_skill_distinguishes_tool_names_from_tool_name():
         ),
         (
             "`tool_names`",
-            '`get_tool_info(tool_names=["ACMG_calculate_classification"])`',
+            '`get_tool_info(tool_names="ACMG_calculate_classification")`',
         ),
         (
             "`gene`, `mondo_id`, `inheritance_id`, `criterion`, `snapshot_id`",

@@ -70,8 +70,8 @@ installed package) and `data.workflow_contract`, together with the
 `data.capabilities` of that contract. This skill is written for
 `workflow_contract` 3. In compact MCP mode the ACMG tools are not listed
 directly: confirm the tool with
-`get_tool_info(tool_names=["ACMG_get_workflow_info"])` and read each tool's
-live parameters with `get_tool_info(tool_names=[...])` before calling it
+`get_tool_info(tool_names="ACMG_get_workflow_info")` and read each tool's
+live parameters with one tool name per `get_tool_info` call before calling it
 through `execute_tool`. If the tool is unknown or `workflow_contract` is not
 3, stop here: report the returned `tooluniverse_version` and
 `workflow_contract` next to this skill's expected value and start no
@@ -640,7 +640,7 @@ that is not its own instead of guessing:
 | `variant_context.gene`, `variant_context.disease`, `variant_context.inheritance_mode` | `ACMG_calculate_classification`; copy `data.scene.gene`, `data.scene.mondo_id` and `data.scene.inheritance_id` into them |
 | `spec_id`, `version`, `sources.official_page` | resolver receipt fields; the calculator takes them as `rule_context.specification.id`, `rule_context.specification.version` and `rule_context.specification.source_url` |
 | `tool_name` | the compact MCP `execute_tool` argument, singular: `execute_tool(tool_name="ACMG_check_gene_disease_scene", arguments={...})` |
-| `tool_names` | the compact MCP `get_tool_info` argument, plural: `get_tool_info(tool_names=["ACMG_calculate_classification"])` |
+| `tool_names` | the compact MCP `get_tool_info` argument, plural: `get_tool_info(tool_names="ACMG_calculate_classification")` |
 
 `tool_name` and `tool_names` name a tool for the host; they are never fields of
 a tool's own `arguments`. A resolver call that carries `disease`, `inheritance`
