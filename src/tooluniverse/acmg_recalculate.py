@@ -58,6 +58,9 @@ def _outcome(data: dict[str, Any]) -> dict[str, Any]:
     ]
     if frequency_warnings:
         outcome["warnings"] = deepcopy(frequency_warnings)
+    frequency = data.get("population_frequency")
+    if isinstance(frequency, dict) and frequency.get("sha256"):
+        outcome["population_frequency"] = deepcopy(frequency)
     return outcome
 
 

@@ -392,6 +392,8 @@ def execute_resolution_snapshot(
     evidence: List[Dict[str, Any]],
     combination_method: str,
     variant_context: Dict[str, Any],
+    *,
+    validated_frequency: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     response = snapshot["response"]
     spec_id = response.get("spec_id")
@@ -421,7 +423,13 @@ def execute_resolution_snapshot(
             material_gap["method"] = {"name": verified_method}
         material_gap["resolution"] = _resolution_block(snapshot)
         return material_gap
-    frequency = validate_frequency_evidence(snapshot, evidence, variant_context)
+    if (
+        validated_frequency
+        and validated_frequency["authority"]["type"] == "released_cspec"
+    ):
+        frequency = {"frequency_validations": validated_frequency["validations"]}
+    else:
+        frequency = validate_frequency_evidence(snapshot, evidence, variant_context)
     if "classification_status" in frequency:
         if verified_method == GN019_METHOD:
             frequency["method"] = {"name": verified_method}
@@ -456,9 +464,22 @@ def summarize_result(data: Dict[str, Any]) -> Dict[str, Any]:
         "combination_matches",
         "strength_overrides",
         "frequency_validations",
+        "population_frequency",
         "ba1_standalone",
         "note",
     ):
         if key in data:
             summary[key] = data[key]
+    if (
+        data.get("classification_status") == "computed"
+        and "point_contributions" in data
+    ):
+        summary["point_contributions"] = [
+            {
+                key: item[key]
+                for key in ("criterion", "strength", "points")
+                if key in item
+            }
+            for item in data["point_contributions"]
+        ]
     return summary

@@ -1135,11 +1135,18 @@
               "type": ["object", "null"],
               "description": "Portable ClinGen_resolve_cspec receipt object imported via cspec_runtime.import_cspec_receipt. May be supplied instead of, or alongside a matching, resolution_id."
             },
+            "population_frequency_receipt": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "Verified formal receipt from ACMG_assess_population_frequency. Simulations cannot authorize classification. Select this option to require replay of the rule and observation bindings."
+            },
             "response_mode": {
               "type": "string",
               "enum": ["full", "summary"],
               "default": "full",
-              "description": "full returns the auditable 28-record payload and references; summary returns outcome/method/version/reasons, warnings, and compact combination evidence only."
+              "description": "full returns the auditable 28-record payload and references; summary returns outcome/method/version/reasons, warnings, compact point contributions, and applicable combination evidence."
             }
           },
           "description": "Rule-basis status: cspec_lookup_status, the chosen specification's identity (null unless released_spec_found), applicable_rules_complete, combination_method, verified receipt via resolution_id and/or resolution_receipt (mandatory on all paths; historical snapshots rejected), and response_mode full|summary (default full)."
@@ -2267,6 +2274,7 @@
                 "combination_method": {"type": "string", "minLength": 1},
                 "resolution_id": {"type": ["string", "null"]},
                 "resolution_receipt": {"type": ["object", "null"]},
+                "population_frequency_receipt": {"type": ["object", "null"]},
                 "response_mode": {"type": "string", "enum": ["full", "summary"], "default": "full"}
               },
               "required": ["cspec_lookup_status", "specification", "applicable_rules_complete", "combination_method"]
@@ -3381,5 +3389,316 @@
         "inheritance_id": "HP:0000006"
       }
     ]
+  },
+  {
+    "name": "ACMG_assess_population_frequency",
+    "description": "Evaluate verified gnomAD observations for PM2, BA1 or BS1 against the applicable Released ClinGen CSpec or an explicitly selected approved laboratory frequency policy. Returns auditable outcomes and, when evaluable, a formal or simulation receipt. Generic manual interpretation remains available. Simulation receipts cannot authorize classification.",
+    "type": "ClinicalCalculatorTool",
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "variant_context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "variant",
+            "gene",
+            "disease",
+            "inheritance_mode",
+            "genomic_id",
+            "reference_genome"
+          ],
+          "properties": {
+            "variant": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Single normalized variant (e.g., 'NM_999999.1:c.1000C>T')"
+            },
+            "gene": {
+              "type": "string",
+              "minLength": 1,
+              "description": "HGNC gene symbol"
+            },
+            "disease": {
+              "type": "string",
+              "minLength": 1
+            },
+            "inheritance_mode": {
+              "type": "string",
+              "minLength": 1
+            },
+            "genomic_id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Verified gnomAD-style genomic variant ID (chrom-pos-ref-alt) for the same variant. Required when any met BA1/BS1/PM2 criterion consumes frequency_observation_ids on either CSpec or generic paths; must exactly equal each observation.variant_id."
+            },
+            "reference_genome": {
+              "type": "string",
+              "enum": [
+                "GRCh37",
+                "GRCh38"
+              ],
+              "description": "Assembly of genomic_id. Required with genomic_id for met BA1/BS1/PM2 frequency evidence on both CSpec and generic paths and must exactly equal each observation.reference_genome."
+            }
+          },
+          "description": "Single normalized variant and its context: variant (required), gene (required, HGNC symbol), disease and inheritance_mode (string or null; null/blank keeps the review open -- the calculator then pauses with incomplete_variant_context instead of issuing a formal classification). Optional genomic_id and reference_genome are required together whenever met BA1/BS1/PM2 frequency evidence is scored."
+        },
+        "resolution_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Current ClinGen_resolve_cspec snapshot identifier."
+        },
+        "resolution_receipt": {
+          "type": "object",
+          "description": "Portable current ClinGen_resolve_cspec receipt."
+        },
+        "frequency_observation_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "PM2",
+              "BA1",
+              "BS1"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "default": [
+            "PM2"
+          ]
+        },
+        "policy_ref": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "policy_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "policy_id",
+            "version"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "formal",
+            "simulation"
+          ],
+          "default": "formal"
+        }
+      },
+      "required": [
+        "variant_context",
+        "frequency_observation_ids"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "resolution_id"
+          ]
+        },
+        {
+          "required": [
+            "resolution_receipt"
+          ]
+        }
+      ]
+    },
+    "fields": {
+      "calculator": "acmg_assess_population_frequency"
+    },
+    "return_schema": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "success",
+            "error"
+          ]
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "ACMG_prepare_evidence",
+    "description": "Use a verified current CSpec resolution to copy the exact disease and inheritance scene and initialize a 28-criterion worksheet. Returns a request template with all active criteria not assessed. The reviewer fills evidence and confirms applicable rules are complete.",
+    "type": "ClinicalCalculatorTool",
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "variant": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Single normalized variant (e.g., 'NM_999999.1:c.1000C>T')"
+        },
+        "genomic_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Verified gnomAD-style genomic variant ID (chrom-pos-ref-alt) for the same variant. Required when any met BA1/BS1/PM2 criterion consumes frequency_observation_ids on either CSpec or generic paths; must exactly equal each observation.variant_id."
+        },
+        "reference_genome": {
+          "type": "string",
+          "enum": [
+            "GRCh37",
+            "GRCh38"
+          ],
+          "description": "Assembly of genomic_id. Required with genomic_id for met BA1/BS1/PM2 frequency evidence on both CSpec and generic paths and must exactly equal each observation.reference_genome."
+        },
+        "resolution_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Current ClinGen_resolve_cspec snapshot identifier."
+        },
+        "resolution_receipt": {
+          "type": "object",
+          "description": "Portable current ClinGen_resolve_cspec receipt."
+        }
+      },
+      "required": [
+        "variant"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "resolution_id"
+          ]
+        },
+        {
+          "required": [
+            "resolution_receipt"
+          ]
+        }
+      ]
+    },
+    "fields": {
+      "calculator": "acmg_prepare_evidence"
+    },
+    "return_schema": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "success",
+            "error"
+          ]
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "ACMG_validate_evidence",
+    "description": "Preflight a calculator request. Returns structured errors, warnings and review reasons using the same calculator checks without issuing a classification or points. Use the exact scene from ACMG_prepare_evidence or ClinGen_resolve_cspec.",
+    "type": "ClinicalCalculatorTool",
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "type": "object",
+          "description": "Full ACMG_calculate_classification request to preflight. Nested errors are collected in the response."
+        }
+      },
+      "required": [
+        "request"
+      ]
+    },
+    "fields": {
+      "calculator": "acmg_validate_evidence"
+    },
+    "return_schema": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "success",
+            "error"
+          ]
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "ACMG_get_workflow_info",
+    "description": "Return the actual ToolUniverse serving version and ACMG workflow contract capabilities. Use it to check that the local skill and connected runtime agree before reviewing evidence.",
+    "type": "ClinicalCalculatorTool",
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {},
+      "required": []
+    },
+    "fields": {
+      "calculator": "acmg_workflow_info"
+    },
+    "return_schema": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "success",
+            "error"
+          ]
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "string"
+        }
+      }
+    }
   }
 ]

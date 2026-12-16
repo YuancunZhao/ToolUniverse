@@ -29,6 +29,7 @@ from .acmg_semantic_validation import (
     validate_assay_type,
     validate_source_facts_structure,
 )
+from .acmg_workflow import prepare_evidence, validate_evidence, workflow_info
 from .base_tool import BaseTool
 from .cspec_calculator_runtime import (
     _resolution_block,
@@ -1212,7 +1213,9 @@ def _acmg_common_review_reasons(
     return reasons
 
 
-def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
+def _acmg_classification(
+    a: Dict[str, Any], *, validation_only: bool = False
+) -> Dict[str, Any]:
     """Deterministic Tavtigian 2020 classification from a full 28-code review.
 
     Input contract (exact keys, nothing else is accepted):
@@ -1301,6 +1304,7 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
         "combination_method",
         "resolution_id",
         "resolution_receipt",
+        "population_frequency_receipt",
         "response_mode",
     )
     missing_rc = [k for k in _ACMG_RC_KEYS[:4] if k not in rule_context]
@@ -1663,6 +1667,52 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
             response_mode,
         )
 
+    population_receipt = rule_context.get("population_frequency_receipt")
+    validated_frequency = None
+    if population_receipt is not None:
+        from .acmg_population_frequency import review_population_frequency_receipt
+
+        review = review_population_frequency_receipt(
+            population_receipt, snapshot, variant_context, evidence
+        )
+        reasons = review["review_reasons"]
+        if (
+            resolution_response.get("resolution_status") == "resolved"
+            and cspec_status != "released_spec_found"
+        ):
+            reasons.append(
+                {
+                    "reason": "cspec_resolution_binding_mismatch",
+                    "detail": "A Released CSpec receipt requires cspec_lookup_status=released_spec_found.",
+                }
+            )
+        if reasons:
+            return _acmg_finish(
+                _with_warnings(
+                    {
+                        "classification_status": "needs_review",
+                        "classification": None,
+                        "resolution": _resolution_block(snapshot),
+                        "review_reasons": reasons,
+                        "variant_context": variant_context,
+                        "rule_context": rule_context,
+                        "evidence": evidence,
+                    }
+                ),
+                response_mode,
+            )
+        replayed_receipt = review["assessment"]["receipt"]
+        validated_frequency = {
+            key: replayed_receipt[key]
+            for key in (
+                "sha256",
+                "authority",
+                "evaluation",
+                "frequency_observation_ids",
+            )
+        }
+        validated_frequency["validations"] = review["frequency_validations"]
+
     resolution_status = resolution_response.get("resolution_status")
     if resolution_status == "no_applicable_spec":
         if cspec_status != "no_released_spec":
@@ -1708,9 +1758,16 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
                     ),
                     response_mode,
                 )
-        runtime_result = execute_resolution_snapshot(
-            snapshot, evidence, combination_method, variant_context
+        frequency_option = (
+            {"validated_frequency": validated_frequency}
+            if validated_frequency is not None
+            else {}
         )
+        runtime_result = execute_resolution_snapshot(
+            snapshot, evidence, combination_method, variant_context, **frequency_option
+        )
+        if validated_frequency is not None:
+            runtime_result["population_frequency"] = validated_frequency
         runtime_result.update(
             {
                 "variant_context": variant_context,
@@ -1905,6 +1962,24 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
 
     review_reasons: List[Dict[str, Any]] = []
     review_reasons.extend(generic_frequency_reasons(met_records, variant_context))
+    if validated_frequency is not None:
+        base["population_frequency"] = validated_frequency
+    else:
+        manual = [
+            {
+                "criterion": record["criterion"],
+                "frequency_observation_ids": record.get(
+                    "frequency_observation_ids", []
+                ),
+            }
+            for record in met_records
+            if record["criterion"] in ("BA1", "BS1", "PM2")
+        ]
+        if manual:
+            base["population_frequency"] = {
+                "authority": {"type": "manual"},
+                "evaluation": manual,
+            }
     if combination_method != _ACMG_METHOD:
         review_reasons.append(
             {
@@ -1995,6 +2070,9 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
         )
         return _acmg_finish(_with_warnings(base), response_mode)
 
+    if validation_only:
+        return _acmg_envelope(_with_warnings({"classification_status": "validated"}))
+
     if ba1 is not None:
         base.update(
             classification_status="computed",
@@ -2013,6 +2091,12 @@ def _acmg_classification(a: Dict[str, Any]) -> Dict[str, Any]:
     return _acmg_finish(_with_warnings(base), response_mode)
 
 
+def _population_frequency_assessment(arguments):
+    from .acmg_population_frequency import assess_population_frequency
+
+    return assess_population_frequency(arguments)
+
+
 _DISPATCH: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "cha2ds2_vasc": _cha2ds2_vasc,
     "has_bled": _has_bled,
@@ -2025,6 +2109,10 @@ _DISPATCH: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "ckd_epi": _ckd_epi,
     "ascvd": _ascvd,
     "acmg_classification": _acmg_classification,
+    "acmg_prepare_evidence": prepare_evidence,
+    "acmg_validate_evidence": validate_evidence,
+    "acmg_workflow_info": workflow_info,
+    "acmg_assess_population_frequency": _population_frequency_assessment,
     "acmg_ps4_lrcalc": assess_ps4_lrcalc,
     "acmg_recalculate_classification": lambda arguments: recalculate_classification(
         arguments, _acmg_classification
