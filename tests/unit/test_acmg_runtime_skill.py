@@ -701,8 +701,7 @@ def test_skill_reads_the_three_assessment_outcomes():
         # manual: scored on the generic path instead.
         "**`manual`**: no Released CSpec applies and no policy was named, so "
         "the criteria are not scored here",
-        "the `frequency_observation_ids` and `strength` of their `evaluation` "
-        "rows",
+        "the `frequency_observation_ids` and `strength` of their `evaluation` rows",
         "A simulation receipt or an altered one is `frequency_receipt_invalid`",
         "the generic observation and source-fact gates still run with a receipt",
         "Only an `assessed` formal result carries a receipt.",

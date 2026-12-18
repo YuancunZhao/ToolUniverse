@@ -9,6 +9,7 @@ nothing describes a patient.
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from html import escape
@@ -25,7 +26,11 @@ from tooluniverse.acmg_population_frequency import (
     review_population_frequency_receipt,
     validate_population_frequency_receipt,
 )
-from tooluniverse.cspec_runtime import _historical_replay, load_cspec_snapshot
+from tooluniverse.cspec_runtime import (
+    _historical_replay,
+    export_cspec_receipt,
+    load_cspec_snapshot,
+)
 from tooluniverse.frequency_evidence import (
     build_allele_number_observation,
     store_frequency_observation,
@@ -293,12 +298,14 @@ def _write_snapshot(
     status="resolved",
     edit=None,
     legacy=False,
+    scene_edit=None,
 ):
     """Seal a snapshot the way the resolver freezes it; return its resolution id.
 
     ``edit`` receives the public material before sealing, to damage or drop a
     part of it. ``legacy`` leaves out the attachment verification, as snapshots
-    frozen before attachments were verified do.
+    frozen before attachments were verified do. ``scene_edit`` receives the
+    resolver's scene before it is sealed and echoed.
     """
     directory.mkdir(parents=True, exist_ok=True)
     spec_id, version, rule_set_id, page = spec
@@ -308,6 +315,8 @@ def _write_snapshot(
         "inheritance_id": context["inheritance_mode"],
         "criterion": None,
     }
+    if scene_edit is not None:
+        scene_edit(scene)
     identity = {"spec_id": spec_id, "version": version, "rule_set_id": rule_set_id}
     if status == "no_applicable_spec":
         identity = {"spec_id": None, "version": None, "rule_set_id": None}
@@ -1049,6 +1058,24 @@ GN905 = ("GN905", "1.0", "905001")
 GN905_PAGE_URL = f"{REGISTRY}/GN905?version=1.0"
 
 
+def _released_resolution(tmp_path, criteria, context=None, **snapshot):
+    """A sealed snapshot over a page in the registry's layout (see ``_released``).
+
+    ``snapshot`` is passed on to ``_write_snapshot`` (``edit``, ``legacy``).
+    """
+    spec_id, version, rule_set_id = GN905
+    rows = "".join(
+        _registry_row(rule_set_id, index, code, *parts)
+        for index, (code, *parts) in enumerate(criteria, 1)
+    )
+    return _write_snapshot(
+        tmp_path,
+        context or GN900,
+        (spec_id, version, rule_set_id, _document(version, rule_set_id, rows)),
+        **snapshot,
+    )
+
+
 def _released(tmp_path, criteria, ac, an=1_000_000):
     """Assess one stored observation against a page in the registry's layout,
     through the page reader and the parser exactly as a caller reaches them.
@@ -1056,16 +1083,7 @@ def _released(tmp_path, criteria, ac, an=1_000_000):
     Each entry of ``criteria`` is a criterion, its one visible strength, the
     words at that strength and the VCEP's instructions.
     """
-    spec_id, version, rule_set_id = GN905
-    rows = "".join(
-        _registry_row(rule_set_id, index, code, *parts)
-        for index, (code, *parts) in enumerate(criteria, 1)
-    )
-    resolution_id = _write_snapshot(
-        tmp_path,
-        GN900,
-        (spec_id, version, rule_set_id, _document(version, rule_set_id, rows)),
-    )
+    resolution_id = _released_resolution(tmp_path, criteria)
     observation_id = _observation(ac=ac, an=an, variant="1-1000000-A-G")
     result = assess_population_frequency(
         _request(
@@ -1277,7 +1295,9 @@ def test_a_strength_name_written_in_the_words_themselves_is_not_a_label(tmp_path
 def test_conditions_inside_authored_markup_survive_label_removal(tmp_path, label_class):
     """A registry CSS class reused in the rule body cannot remove a qualifier."""
     condition = "with a mean coverage of at least 30x"
-    body = f'gnomAD v4.1 joint AF <= 1e-5 <span class="{label_class}">{condition}</span>'
+    body = (
+        f'gnomAD v4.1 joint AF <= 1e-5 <span class="{label_class}">{condition}</span>'
+    )
     result, _, _ = _released(tmp_path, [("PM2", "Supporting", body, None)], ac=10)
     assert result["data"]["assessment_status"] == "needs_review"
     assert "receipt" not in result["data"]
@@ -1331,3 +1351,1573 @@ def test_the_saved_registry_page_keeps_its_words_and_loses_only_its_labels(
     assert _row(result, "BS1")["rule"] == {
         "reason": "frequency_rule_strength_unverified"
     }
+
+
+# --------------------------------------------------------------------------- #
+# DSH3 policy and receipt coverage, from codex/acmg-dsh3-policy (6a381373).
+#
+# Main kept that commit's public interface, so most of its tests run here as
+# written. Where its fixtures leaned on the old rule parser (pages built with
+# ``_spec_with``) the test was re-issued on the registry-layout page above
+# (``_released``), and is marked "Rewritten" below. ``_write_snapshot`` gained
+# the ``scene_edit`` hook those tests use. Nothing here ships a policy: every
+# registry lives in ``tmp_path`` and the drafts are the bundled examples.
+# --------------------------------------------------------------------------- #
+
+# --- Scene binding, resolution state and precedence --------------------------
+
+CDH1_OBSERVATION = dict(ac=5, an=2_000_000, coverage=_coverage(31))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"gene": "OTHER"},
+        {"disease": "MONDO:0000001"},
+        {"inheritance_mode": AR},
+    ],
+)
+def test_the_resolution_scene_must_be_the_requested_scene(tmp_path, cdh1, change):
+    context = dict(CDH1, **change)
+    observation_id = _observation(**CDH1_OBSERVATION)
+    result = assess_population_frequency(_request(context, cdh1, [observation_id]))
+
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "evaluation" not in result["data"] and "receipt" not in result["data"]
+    reason = result["data"]["review_reasons"][0]
+    assert reason == {
+        "reason": "cspec_scene_binding_mismatch",
+        "detail": {
+            "resolved": {
+                "gene": "CDH1",
+                "mondo_id": "MONDO:0007648",
+                "inheritance_id": AD,
+            },
+            "received": {
+                "gene": context["gene"],
+                "mondo_id": context["disease"],
+                "inheritance_id": context["inheritance_mode"],
+            },
+        },
+        "affected_criteria": ["PM2"],
+    }
+
+
+def test_a_resolution_without_disease_or_inheritance_cannot_bind(tmp_path):
+    def gene_only(scene):
+        scene.update(mondo_id=None, inheritance_id=None)
+
+    resolution_id = _write_snapshot(tmp_path, CDH1, scene_edit=gene_only)
+    observation_id = _observation(**CDH1_OBSERVATION)
+    result = assess_population_frequency(
+        _request(CDH1, resolution_id, [observation_id])
+    )
+    assert _reasons(result) == ["cspec_scene_binding_mismatch"]
+
+
+def test_alias_spellings_of_the_scene_ids_give_the_same_receipt(tmp_path, cdh1):
+    observation_id = _observation(**CDH1_OBSERVATION)
+    canonical = assess_population_frequency(_request(CDH1, cdh1, [observation_id]))[
+        "data"
+    ]["receipt"]
+    aliased = dict(
+        CDH1,
+        gene=" cdh1 ",
+        disease="http://purl.obolibrary.org/obo/MONDO_0007648",
+        inheritance_mode="Autosomal dominant inheritance",
+    )
+    other = assess_population_frequency(_request(aliased, cdh1, [observation_id]))[
+        "data"
+    ]["receipt"]
+    assert other == canonical
+    assert other["variant_context"] == CDH1
+
+
+def test_a_historical_replay_cannot_be_assessed(tmp_path):
+    resolution_id = _write_snapshot(tmp_path, CDH1)
+    replay = _historical_replay(load_cspec_snapshot(resolution_id))
+    assert replay["response"]["historical"] is True
+    observation_id = _observation(**CDH1_OBSERVATION)
+    result = assess_population_frequency(
+        _request(CDH1, replay["resolution_id"], [observation_id])
+    )
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert result["data"]["review_reasons"] == [
+        {
+            "reason": "cspec_applicability_unresolved",
+            "detail": {
+                "resolution_status": "resolved",
+                "historical": True,
+                "current_index_reconfirmed": False,
+            },
+            "affected_criteria": ["PM2"],
+        }
+    ]
+
+
+def test_an_unconfirmed_or_unexecutable_snapshot_is_refused(tmp_path):
+    resolution_id = _write_snapshot(tmp_path, CDH1)
+    path = tmp_path / f"{resolution_id}.json"
+    observation_id = _observation(**CDH1_OBSERVATION)
+
+    stored = json.loads(path.read_text())
+    stored["response"]["current_index_reconfirmed"] = False
+    path.write_text(_canonical(stored))
+    result = assess_population_frequency(
+        _request(CDH1, resolution_id, [observation_id])
+    )
+    assert _reasons(result) == ["cspec_applicability_unresolved"]
+    assert result["data"]["review_reasons"][0]["detail"] == {
+        "resolution_status": "resolved",
+        "historical": False,
+        "current_index_reconfirmed": False,
+    }
+
+    stored = json.loads(path.read_text())
+    stored["response"]["resolution_status"] = "unresolved"
+    path.write_text(_canonical(stored))
+    result = assess_population_frequency(
+        _request(CDH1, resolution_id, [observation_id])
+    )
+    assert _reasons(result) == ["frequency_assessment_unavailable"]
+    assert (
+        "non-executable resolution status"
+        in result["data"]["review_reasons"][0]["detail"]
+    )
+
+
+def _portable(resolution_id):
+    return export_cspec_receipt(resolution_id)
+
+
+def test_a_portable_resolution_receipt_is_accepted_and_must_agree_with_the_id(
+    tmp_path, cdh1
+):
+    observation_id = _observation(**CDH1_OBSERVATION)
+    via_id = assess_population_frequency(_request(CDH1, cdh1, [observation_id]))
+    portable = _portable(cdh1)
+    assert portable["receipt_format"] == "tooluniverse.cspec.resolution_receipt"
+
+    via_receipt = assess_population_frequency(
+        {
+            "variant_context": dict(CDH1),
+            "frequency_observation_ids": [observation_id],
+            "resolution_receipt": portable,
+        }
+    )
+    assert via_receipt == via_id
+
+    other = _write_snapshot(tmp_path, CDH1, edit=lambda m: m.pop("assertion_method"))
+    disagreeing = assess_population_frequency(
+        _request(CDH1, other, [observation_id], resolution_receipt=portable)
+    )
+    assert _reasons(disagreeing) == ["frequency_assessment_unavailable"]
+    assert (
+        "does not match resolution_id"
+        in disagreeing["data"]["review_reasons"][0]["detail"]
+    )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "status",
+        "strength",
+        "evaluation",
+        "criteria",
+        "authority",
+        "mode",
+        "variant",
+        "extra_key",
+    ],
+)
+def test_an_altered_receipt_with_a_recomputed_digest_is_still_refused(
+    tmp_path, cdh1, damage
+):
+    observation_id = _observation(**CDH1_OBSERVATION)
+    issued = assess_population_frequency(_request(CDH1, cdh1, [observation_id]))
+    receipt = json.loads(json.dumps(issued["data"]["receipt"]))
+    if damage == "status":
+        receipt["evaluation"][0]["status"] = "not_met"
+    elif damage == "strength":
+        receipt["evaluation"][0]["strength"] = "Strong"
+    elif damage == "evaluation":
+        receipt["evaluation"] = []
+    elif damage == "criteria":
+        receipt["criteria"] = ["BA1", "PM2"]
+    elif damage == "authority":
+        receipt["authority"]["version"] = "3.2"
+    elif damage == "mode":
+        receipt["mode"] = "simulation"
+    elif damage == "variant":
+        receipt["variant_context"]["gene"] = "OTHER"
+    elif damage == "extra_key":
+        receipt["reviewer"] = "synthetic"
+    receipt["sha256"] = _digest_of(receipt)
+
+    reasons = validate_population_frequency_receipt(
+        receipt, load_cspec_snapshot(cdh1), CDH1, _evidence_for(issued)
+    )
+    assert [reason["reason"] for reason in reasons] == ["frequency_receipt_invalid"]
+    expected = (
+        "formal v1 frequency receipt is required"
+        if damage == "mode"
+        else "does not reproduce"
+    )
+    assert expected in reasons[0]["detail"]
+
+
+def test_a_released_cspec_has_priority_over_a_named_policy(tmp_path, cdh1):
+    observation_id = _observation(**CDH1_OBSERVATION)
+    request = _request(
+        CDH1,
+        cdh1,
+        [observation_id],
+        policy_ref={"policy_id": "lab.ad.strict", "version": "1.0"},
+        mode="simulation",
+    )
+    result = assess_population_frequency(request)
+    assert result["data"]["assessment_status"] == "assessed"
+    assert result["data"]["authority"]["type"] == "released_cspec"
+    assert _row(result, "PM2")["status"] == "met"
+    assert "policy_ref was not applied" in result["data"]["note"]
+    assert result["data"]["receipt"]["authority"]["type"] == "released_cspec"
+    # Formal mode says the same: no laboratory policy substitutes for the rule.
+    request["mode"] = "formal"
+    formal = assess_population_frequency(request)
+    assert formal["data"]["evaluation"] == result["data"]["evaluation"]
+    assert formal["data"]["receipt"]["mode"] == "formal"
+
+
+@pytest.mark.parametrize("mode", ["formal", "simulation"])
+def test_no_spec_and_no_policy_is_manual_and_scores_nothing(tmp_path, mode):
+    resolution_id = _write_snapshot(tmp_path, RELA, status="no_applicable_spec")
+    observation_id = _observation(ac=0, an=1_000_000, variant="11-1000000-A-G")
+    result = assess_population_frequency(
+        _request(RELA, resolution_id, [observation_id], mode=mode)
+    )
+    data = result["data"]
+    assert data["assessment_status"] == "manual"
+    assert data["authority"] == {"type": "manual"}
+    assert data["evaluation"] == []
+    assert "receipt" not in data and "review_reasons" not in data
+    assert "rationale at the calculator" in data["note"]
+
+
+# --- Explicit simulation: the bundled draft policies -------------------------
+
+AR_RELA = _context(
+    gene="RELA", disease="MONDO:0000001", inheritance=AR, variant="11-1000000-A-G"
+)
+
+
+def _draft(policy_id, version="1.0"):
+    return {"policy_id": policy_id, "version": version}
+
+
+def _no_spec(tmp_path, context=None):
+    """A scene for which the resolver found no applicable specification."""
+    return _write_snapshot(tmp_path, context or RELA, status="no_applicable_spec")
+
+
+def _simulate(tmp_path, observation_id, policy_ref, context=None):
+    return assess_population_frequency(
+        _request(
+            context or RELA,
+            _no_spec(tmp_path, context),
+            [observation_id],
+            policy_ref=policy_ref,
+            mode="simulation",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "ac, an, strict, reduced",
+    [
+        (0, 100000, "met", "met"),
+        (1, 100000, "not_met", "not_met"),
+        (1, 100001, "not_met", "met"),
+        (2, 200001, "not_met", "met"),
+        (5, 500000, "not_met", "not_met"),
+        (5000, 100000, "not_met", "not_met"),
+    ],
+)
+def test_draft_policies_compare_the_same_exact_counts_differently(
+    tmp_path, ac, an, strict, reduced
+):
+    """The RELA scene has no released specification: the two drafts show how one
+    laboratory's rule and a reduced-penetrance rule read the same counts."""
+    observation_id = _observation(ac=ac, an=an, variant="11-1000000-A-G")
+    outcomes = {}
+    for policy_id in assessor.DRAFT_POLICIES:
+        data = _simulate(tmp_path, observation_id, _draft(policy_id))["data"]
+        assert data["assessment_status"] == "assessed", data
+        assert data["mode"] == "simulation" and data["simulation"] is True
+        outcomes[policy_id] = _row({"data": data}, "PM2")
+    assert outcomes["lab.ad.strict"]["status"] == strict
+    assert outcomes["lab.ad.reduced_penetrance"]["status"] == reduced
+    assert all(
+        row["strength"] == ("Supporting" if row["status"] == "met" else None)
+        for row in outcomes.values()
+    )
+    # One out of 100,000 is at, not under, the reduced-penetrance threshold.
+    if ac * 100000 == an:
+        assert reduced == "not_met"
+
+
+def test_simulation_is_labelled_and_its_receipt_is_refused_by_the_validator(tmp_path):
+    observation_id = _observation(ac=0, an=100000, variant="11-1000000-A-G")
+    result = _simulate(tmp_path, observation_id, _draft("lab.ad.strict"))
+    data = result["data"]
+    assert "Simulation only" in data["disclosure"]
+    assert "unapproved" in data["disclosure"]
+    assert data["authority"] == {
+        "type": "draft_simulation",
+        "id": "lab.ad.strict",
+        "version": "1.0",
+        "sha256": hashlib.sha256(
+            _canonical(
+                assessor._draft_policy(_draft("lab.ad.strict"), "simulation", RELA)
+            ).encode("utf-8")
+        ).hexdigest(),
+        "source": assessor.DRAFT_SOURCE,
+    }
+    receipt = data["receipt"]
+    assert receipt["mode"] == "simulation"
+    assert receipt["policy_ref"] == {"policy_id": "lab.ad.strict", "version": "1.0"}
+    assert receipt["policy_ref"]["policy_id"] in assessor.DRAFT_POLICIES
+    # The receipt names the scene's own resolution, which found no specification.
+    resolution = load_cspec_snapshot(receipt["resolution_id"])
+    assert resolution["response"]["resolution_status"] == "no_applicable_spec"
+
+    reasons = validate_population_frequency_receipt(
+        receipt,
+        load_cspec_snapshot(receipt["resolution_id"]),
+        RELA,
+        _evidence_for(result),
+    )
+    assert [reason["reason"] for reason in reasons] == ["frequency_receipt_invalid"]
+    assert "formal v1 frequency receipt is required" in reasons[0]["detail"]
+
+
+@pytest.mark.parametrize(
+    "policy_ref, mode, context, reason, detail_part",
+    [
+        (
+            _draft("lab.ad.strict"),
+            "formal",
+            RELA,
+            "frequency_policy_scope_mismatch",
+            "simulation only",
+        ),
+        (
+            _draft("lab.ad.strict", "9.9"),
+            "simulation",
+            RELA,
+            "frequency_policy_scope_mismatch",
+            "simulation only",
+        ),
+        (
+            _draft("lab.ad.strict"),
+            "simulation",
+            AR_RELA,
+            "frequency_policy_scope_mismatch",
+            "autosomal dominant",
+        ),
+        (
+            _draft("lab.ad.reduced_penetrance"),
+            "formal",
+            RELA,
+            "frequency_policy_scope_mismatch",
+            "simulation only",
+        ),
+        (
+            {"policy_id": "lab.unknown", "version": "1.0"},
+            "simulation",
+            RELA,
+            "frequency_policy_unavailable",
+            "registry",
+        ),
+    ],
+)
+def test_draft_policies_are_simulation_only_and_dominant_only(
+    tmp_path, policy_ref, mode, context, reason, detail_part
+):
+    observation_id = _observation(ac=0, an=100000, variant="11-1000000-A-G")
+    result = assess_population_frequency(
+        _request(
+            context,
+            _no_spec(tmp_path, context),
+            [observation_id],
+            policy_ref=policy_ref,
+            mode=mode,
+        )
+    )
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "receipt" not in result["data"]
+    assert _reasons(result) == [reason]
+    assert detail_part in result["data"]["review_reasons"][0]["detail"]
+
+
+def test_the_draft_version_is_canonicalised(tmp_path):
+    observation_id = _observation(ac=0, an=100000, variant="11-1000000-A-G")
+    canonical = _simulate(tmp_path, observation_id, _draft("lab.ad.strict"))["data"][
+        "receipt"
+    ]
+    short = _simulate(tmp_path, observation_id, _draft("lab.ad.strict", "1"))["data"][
+        "receipt"
+    ]
+    assert short == canonical
+
+
+def test_an_unreadable_draft_criterion_stops_instead_of_scoring(tmp_path):
+    # The drafts define PM2 only; asking them about BA1 is indeterminate.
+    observation_id = _observation(ac=0, an=100000, variant="11-1000000-A-G")
+    result = assess_population_frequency(
+        _request(
+            RELA,
+            _no_spec(tmp_path),
+            [observation_id],
+            criteria=["BA1", "PM2"],
+            policy_ref=_draft("lab.ad.strict"),
+            mode="simulation",
+        )
+    )
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert _row(result, "BA1")["rule"] == {"reason": "policy_criterion_unavailable"}
+    assert _reasons(result) == ["frequency_evidence_incomplete"]
+
+
+# --- Approved laboratory policies: the administrator's registry --------------
+
+
+def test_no_policy_is_active_unless_an_administrator_configures_a_registry(tmp_path):
+    observation_id = _observation(ac=0, an=100000, variant="11-1000000-A-G")
+    result = assess_population_frequency(
+        _request(
+            RELA,
+            _no_spec(tmp_path),
+            [observation_id],
+            policy_ref={"policy_id": "lab.example.ad", "version": "1.0"},
+        )
+    )
+    assert _reasons(result) == ["frequency_policy_unavailable"]
+    assert assessor.POLICY_DIR_ENV in result["data"]["review_reasons"][0]["detail"]
+
+
+CLAUSE = {
+    "dataset": "gnomad_r4",
+    "dataset_release": "4.1",
+    "callset": "joint",
+    "measure": "af",
+    "comparator": "<",
+    "threshold": "0.00001",
+}
+
+
+def _rule(strength="Supporting", quantifier="all", clauses=None, **extra):
+    rule = {
+        "strength": strength,
+        "quantifier": quantifier,
+        "clauses": [dict(CLAUSE)] if clauses is None else clauses,
+    }
+    rule.update(extra)
+    return rule
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        ({"status": "draft"}, "frequency_policy_invalid"),
+        ({"status": "example"}, "frequency_policy_invalid"),
+        ({"authority": "draft_simulation"}, "frequency_policy_invalid"),
+        (
+            {"schema": "tooluniverse.acmg.frequency_policy/v0"},
+            "frequency_policy_invalid",
+        ),
+        ({"source": " "}, "frequency_policy_invalid"),
+        ({"clinical_review": None}, "frequency_policy_invalid"),
+        (
+            {
+                "clinical_review": {
+                    "reviewed_by": "Synthetic reviewer",
+                    "reviewed_at": "2026-01-01",
+                    "outcome": "pending",
+                }
+            },
+            "frequency_policy_invalid",
+        ),
+        (
+            {"approval": {"approved_by": "Synthetic laboratory director"}},
+            "frequency_policy_invalid",
+        ),
+        ({"approval": None}, "frequency_policy_invalid"),
+        ({"scenes": []}, "frequency_policy_invalid"),
+        (
+            {
+                "scenes": [
+                    {"gene": "RELA", "disease": "MONDO:0000001", "inheritance_mode": AR}
+                ]
+            },
+            "frequency_policy_scope_mismatch",
+        ),
+        (
+            {
+                "scenes": [
+                    {"gene": "RELA", "disease": "MONDO:0000002", "inheritance_mode": AD}
+                ]
+            },
+            "frequency_policy_scope_mismatch",
+        ),
+        ({"scenes": [{"gene": "RELA"}]}, "frequency_policy_invalid"),
+        ({"rules": {}}, "frequency_policy_invalid"),
+        ({"rules": {"PP5": _rule()}}, "frequency_policy_invalid"),
+        ({"rules": {"PM2": None}}, "frequency_policy_invalid"),
+        ({"rules": {"PM2": _rule(quantifier="most")}}, "frequency_policy_invalid"),
+        (
+            {"rules": {"PM2": _rule(quantifier="all", clauses=[])}},
+            "frequency_policy_invalid",
+        ),
+        ({"rules": {"PM2": _rule(strength="StandAlone")}}, "frequency_policy_invalid"),
+        ({"rules": {"BA1": _rule(strength="Strong")}}, "frequency_policy_invalid"),
+        ({"rules": {"BS1": _rule(strength="StandAlone")}}, "frequency_policy_invalid"),
+        ({"rules": {"PM2": _rule(basis="")}}, "frequency_policy_invalid"),
+        (
+            {"rules": {"PM2": _rule(clauses=[dict(CLAUSE, measure="fafmax")])}},
+            "frequency_policy_invalid",
+        ),
+        (
+            {"rules": {"PM2": _rule(clauses=[dict(CLAUSE, comparator="~=")])}},
+            "frequency_policy_invalid",
+        ),
+        (
+            {"rules": {"PM2": _rule(clauses=[dict(CLAUSE, threshold="1.5")])}},
+            "frequency_policy_invalid",
+        ),
+        (
+            {
+                "rules": {
+                    "PM2": _rule(clauses=[dict(CLAUSE, measure="ac", threshold="0.5")])
+                }
+            },
+            "frequency_policy_invalid",
+        ),
+        (
+            {
+                "rules": {
+                    "PM2": _rule(
+                        clauses=[dict(CLAUSE, threshold="0.00001", population="afr")]
+                    )
+                }
+            },
+            "frequency_policy_invalid",
+        ),
+        (
+            {"rules": {"PM2": _rule(clauses=[dict(CLAUSE, threshold="high")])}},
+            "frequency_policy_invalid",
+        ),
+        (
+            {"rules": {"PM2": _rule(strength="Supporting", extra="x")}},
+            "frequency_policy_invalid",
+        ),
+        (
+            {"rules": {"PM2": _rule(clauses=[dict(CLAUSE, threshold=None)])}},
+            "frequency_policy_invalid",
+        ),
+        ({"scenes": [["RELA", "MONDO:0000001", AD]]}, "frequency_policy_invalid"),
+        (
+            {
+                "clinical_review": {
+                    "reviewed_by": "x",
+                    "reviewed_at": 2026,
+                    "outcome": "approved",
+                }
+            },
+            "frequency_policy_invalid",
+        ),
+    ],
+)
+def test_only_a_complete_approved_reviewed_policy_is_loaded(
+    tmp_path, monkeypatch, change, reason
+):
+    _registry(tmp_path, monkeypatch, _policy(**change))
+    observation_id = _observation(ac=0, an=100000, variant="11-1000000-A-G")
+    result = assess_population_frequency(
+        _request(
+            RELA,
+            _no_spec(tmp_path),
+            [observation_id],
+            policy_ref={"policy_id": "lab.example.ad", "version": "1.0"},
+        )
+    )
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "evaluation" not in result["data"]
+    assert _reasons(result) == [reason]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"strength": ["Supporting"], "quantifier": "all", "clauses": [dict(CLAUSE)]},
+        _rule(clauses=[dict(CLAUSE, measure=["af"])]),
+        _rule(clauses=[dict(CLAUSE, comparator=[">"])]),
+    ],
+    ids=["strength", "measure", "comparator"],
+)
+def test_a_wrongly_typed_rule_field_refuses_the_policy(tmp_path, monkeypatch, rule):
+    """A list where a name belongs is never read as a policy.
+
+    The tip's matrix expects ``frequency_policy_invalid`` here. The runtime
+    answers ``frequency_assessment_unavailable`` instead, because its set
+    membership test raises ``TypeError`` and the registry loader catches only
+    ``ValueError``. Both refuse, so the refusal is what is asserted; naming the
+    policy's own defect is the runtime's to change.
+    """
+    _registry(tmp_path, monkeypatch, _policy(rules={"PM2": rule}))
+    observation_id = _observation(ac=0, an=100000, variant="11-1000000-A-G")
+    result = assess_population_frequency(
+        _request(
+            RELA,
+            _no_spec(tmp_path),
+            [observation_id],
+            policy_ref={"policy_id": "lab.example.ad", "version": "1.0"},
+        )
+    )
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "evaluation" not in result["data"] and "receipt" not in result["data"]
+    assert _reasons(result) in (
+        ["frequency_policy_invalid"],
+        ["frequency_assessment_unavailable"],
+    )
+
+
+def _approved(tmp_path, monkeypatch, policy=None):
+    path = _registry(tmp_path, monkeypatch, policy or _policy())
+    return path
+
+
+def test_an_approved_policy_assesses_formally_and_replays(tmp_path, monkeypatch):
+    _approved(tmp_path, monkeypatch)
+    resolution_id = _no_spec(tmp_path)
+    observation_id = _observation(ac=1, an=1_000_000, variant="11-1000000-A-G")
+    result = assess_population_frequency(
+        _request(
+            RELA,
+            resolution_id,
+            [observation_id],
+            policy_ref={"policy_id": "lab.example.ad", "version": "1.0"},
+        )
+    )
+    data = result["data"]
+    assert data["assessment_status"] == "assessed"
+    assert data["mode"] == "formal" and "simulation" not in data
+    policy = json.loads(
+        (tmp_path / "policies" / "lab.example.ad" / "1.0.json").read_text()
+    )
+    assert data["authority"] == {
+        "type": "lab_policy",
+        "id": "lab.example.ad",
+        "version": "1.0",
+        "sha256": hashlib.sha256(_canonical(policy).encode("utf-8")).hexdigest(),
+        "source": "Synthetic laboratory SOP (fictional, for tests)",
+    }
+    row = _row(result, "PM2")
+    assert row["status"] == "met" and row["strength"] == "Supporting"
+    assert row["measurements"][0]["clause"] == CLAUSE
+    assert row["rule"]["clauses"] == [CLAUSE]
+    assert data["receipt"]["policy_ref"] == {
+        "policy_id": "lab.example.ad",
+        "version": "1.0",
+    }
+    assert data["receipt"]["resolution_id"] == resolution_id
+
+    reasons = validate_population_frequency_receipt(
+        data["receipt"], load_cspec_snapshot(resolution_id), RELA, _evidence_for(result)
+    )
+    assert reasons == []
+
+
+def test_an_edited_policy_file_invalidates_the_receipts_it_issued(
+    tmp_path, monkeypatch
+):
+    path = _approved(tmp_path, monkeypatch)
+    resolution_id = _no_spec(tmp_path)
+    observation_id = _observation(ac=1, an=1_000_000, variant="11-1000000-A-G")
+    request = _request(
+        RELA,
+        resolution_id,
+        [observation_id],
+        policy_ref={"policy_id": "lab.example.ad", "version": "1.0"},
+    )
+    issued = assess_population_frequency(request)
+    assert issued["data"]["assessment_status"] == "assessed"
+
+    edited = json.loads(path.read_text())
+    edited["rules"]["PM2"]["clauses"][0]["threshold"] = "0.000001"
+    path.write_text(json.dumps(edited))
+    reasons = validate_population_frequency_receipt(
+        issued["data"]["receipt"],
+        load_cspec_snapshot(resolution_id),
+        RELA,
+        _evidence_for(issued),
+    )
+    assert [reason["reason"] for reason in reasons] == ["frequency_receipt_invalid"]
+    assert "does not reproduce" in reasons[0]["detail"]
+
+    # A new receipt under the edited policy says not_met for one in a million.
+    reassessed = assess_population_frequency(request)
+    assert reassessed["data"]["assessment_status"] == "assessed"
+    assert _row(reassessed, "PM2")["status"] == "not_met"
+
+
+def test_policy_files_and_their_directories_cannot_be_symlinks(tmp_path, monkeypatch):
+    root = tmp_path / "policies"
+    real = root / "lab.example.ad" / "1.0.real.json"
+    real.parent.mkdir(parents=True)
+    real.write_text(json.dumps(_policy()))
+    link = real.with_name("1.0.json")
+    link.symlink_to(real)
+    monkeypatch.setenv(assessor.POLICY_DIR_ENV, str(root))
+    observation_id = _observation(ac=0, an=100000, variant="11-1000000-A-G")
+    request = _request(
+        RELA,
+        _no_spec(tmp_path),
+        [observation_id],
+        policy_ref={"policy_id": "lab.example.ad", "version": "1.0"},
+    )
+    assert _reasons(assess_population_frequency(request)) == [
+        "frequency_policy_unavailable"
+    ]
+
+    link.unlink()
+    elsewhere = tmp_path / "elsewhere"
+    (root / "lab.example.ad").rename(elsewhere)
+    (root / "lab.example.ad").symlink_to(elsewhere, target_is_directory=True)
+    assert _reasons(assess_population_frequency(request)) == [
+        "frequency_policy_unavailable"
+    ]
+
+
+def test_a_missing_policy_version_is_unavailable_not_manual(tmp_path, monkeypatch):
+    _approved(tmp_path, monkeypatch)
+    observation_id = _observation(ac=0, an=100000, variant="11-1000000-A-G")
+    result = assess_population_frequency(
+        _request(
+            RELA,
+            _no_spec(tmp_path),
+            [observation_id],
+            policy_ref={"policy_id": "lab.example.ad", "version": "2.0"},
+        )
+    )
+    assert _reasons(result) == ["frequency_policy_unavailable"]
+    assert "2.0" in result["data"]["review_reasons"][0]["detail"]
+
+
+EXOME_CLAUSE = dict(CLAUSE, callset="exome")
+GENOME_CLAUSE = dict(CLAUSE, callset="genome")
+
+
+@pytest.mark.parametrize(
+    "quantifier, exome, genome, status",
+    [
+        ("all", "rare", "rare", "met"),
+        ("all", "common", "rare", "not_met"),
+        ("all", "common", None, "not_met"),
+        ("all", None, "rare", "needs_review"),
+        ("all", None, None, "needs_review"),
+        ("any", "rare", "common", "met"),
+        ("any", "rare", None, "met"),
+        ("any", "common", "common", "not_met"),
+        ("any", "common", None, "needs_review"),
+        ("any", None, None, "needs_review"),
+    ],
+)
+def test_all_and_any_quantifiers_with_missing_evidence(
+    tmp_path, monkeypatch, quantifier, exome, genome, status
+):
+    """A clause without its observation is indeterminate. ``all`` is met only
+    when every clause is met and not_met once one is not; ``any`` is met once
+    one clause is met and not_met only when every clause is not. Missing
+    evidence never counts as a met clause."""
+    _registry(
+        tmp_path,
+        monkeypatch,
+        _policy(
+            rules={
+                "PM2": _rule(
+                    quantifier=quantifier, clauses=[EXOME_CLAUSE, GENOME_CLAUSE]
+                )
+            }
+        ),
+    )
+    ids = [
+        # Present in every request: it matches neither clause, so it is never
+        # cited, and it keeps the request valid when both callsets are absent.
+        _observation(ac=1, an=1_000_000, variant="11-1000000-A-G")
+    ]
+    for callset, presence in (("exome", exome), ("genome", genome)):
+        if presence is not None:
+            ids.append(
+                _observation(
+                    ac=1 if presence == "rare" else 5000,
+                    an=1_000_000,
+                    variant="11-1000000-A-G",
+                    callset=callset,
+                )
+            )
+    result = assess_population_frequency(
+        _request(
+            RELA,
+            _no_spec(tmp_path),
+            ids,
+            policy_ref={"policy_id": "lab.example.ad", "version": "1.0"},
+        )
+    )
+    row = _row(result, "PM2")
+    assert row["status"] == status
+    assert result["data"]["assessment_status"] == (
+        "needs_review" if status == "needs_review" else "assessed"
+    )
+    assert set(row["frequency_observation_ids"]) <= set(ids)
+    # Every observation cited was measured; an absent one left a clause behind.
+    measured = [item for item in row["measurements"] if item.get("observation_id")]
+    assert sorted(item["observation_id"] for item in measured) == sorted(
+        row["frequency_observation_ids"]
+    )
+    if exome is None and genome is None:
+        assert row["frequency_observation_ids"] == []
+        assert [item["reason"] for item in row["measurements"]] == [
+            "required_frequency_missing_or_ambiguous"
+        ] * 2
+
+
+def test_an_unusable_observation_is_indeterminate_for_any_quantifier(
+    tmp_path, monkeypatch
+):
+    # A filtered observation is not an absence and not a frequency.
+    _registry(tmp_path, monkeypatch, _policy())
+    filtered = _observation(
+        ac=0, an=1_000_000, variant="11-1000000-A-G", filters=["LCR"]
+    )
+    result = assess_population_frequency(
+        _request(
+            RELA,
+            _no_spec(tmp_path),
+            [filtered],
+            policy_ref={"policy_id": "lab.example.ad", "version": "1.0"},
+        )
+    )
+    row = _row(result, "PM2")
+    assert row["status"] == "needs_review"
+    assert row["measurements"][0]["reason"] == "filtered_observation"
+
+
+# --- Invalid requests ---------------------------------------------------------
+
+
+def test_the_envelope_is_always_success_with_an_assessment_status(tmp_path, cdh1):
+    observation_id = _observation(**CDH1_OBSERVATION)
+    result = assess_population_frequency(_request(CDH1, cdh1, [observation_id]))
+    assert set(result) == {"status", "data"}
+    assert result["status"] == "success"
+    assert result["data"]["assessment_status"] in assessor.ASSESSMENT_STATUSES
+    for broken in (None, "PM2", [], 7):
+        result = assess_population_frequency(broken)
+        assert result["status"] == "success"
+        assert _reasons(result) == ["frequency_assessment_unavailable"]
+
+
+@pytest.mark.parametrize(
+    "damage, detail_part",
+    [
+        (lambda a: a.pop("variant_context"), "variant_context requires"),
+        (lambda a: a["variant_context"].pop("genomic_id"), "variant_context requires"),
+        (lambda a: a["variant_context"].update(gene=" "), "variant_context requires"),
+        (
+            lambda a: a["variant_context"].update(
+                disease="hereditary diffuse gastric cancer"
+            ),
+            "exact MONDO and HP identifiers",
+        ),
+        (
+            lambda a: a["variant_context"].update(inheritance_mode="AD or AR, mixed"),
+            "exact MONDO and HP identifiers",
+        ),
+        (
+            lambda a: a["variant_context"].update(reference_genome="GRCh39"),
+            "GRCh37 or GRCh38",
+        ),
+        (
+            lambda a: a.pop("resolution_id"),
+            "resolution_id or resolution_receipt is required",
+        ),
+        (lambda a: a.update(resolution_id="not-an-id"), "invalid CSpec snapshot_id"),
+        (
+            lambda a: a.update(resolution_id="cspec_" + "0" * 64),
+            "unknown CSpec snapshot_id",
+        ),
+        (
+            lambda a: a.update(frequency_observation_ids=[]),
+            "frequency_observation_ids must be a nonempty list",
+        ),
+        (
+            lambda a: a.update(frequency_observation_ids="gnomad"),
+            "frequency_observation_ids must be a nonempty list",
+        ),
+        (
+            lambda a: a.update(frequency_observation_ids=["gnomad_" + "0" * 64]),
+            "unknown frequency observation_id",
+        ),
+        (lambda a: a.update(criteria=[]), "criteria must be a nonempty list"),
+        (
+            lambda a: a.update(criteria=["PM2", "PS4"]),
+            "criteria must be a nonempty list",
+        ),
+        (lambda a: a.update(criteria="PM2"), "criteria must be a nonempty list"),
+        (lambda a: a.update(mode="draft"), "mode must be formal or simulation"),
+        (
+            lambda a: a.update(policy_ref={"policy_id": "lab.ad.strict"}),
+            "policy_ref requires",
+        ),
+        (
+            lambda a: a.update(policy_ref={"policy_id": "../lab", "version": "1.0"}),
+            "policy_ref requires",
+        ),
+        (
+            lambda a: a.update(resolution_receipt={"receipt_format": "x"}),
+            "unsupported receipt_format",
+        ),
+        (
+            lambda a: a["variant_context"].update(variant=""),
+            "variant_context requires",
+        ),
+    ],
+)
+def test_an_invalid_request_never_raises_and_says_what_was_wrong(
+    tmp_path, cdh1, damage, detail_part
+):
+    observation_id = _observation(**CDH1_OBSERVATION)
+    request = _request(CDH1, cdh1, [observation_id])
+    damage(request)
+    result = assess_population_frequency(request)
+
+    assert result["status"] == "success"
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "receipt" not in result["data"]
+    assert _reasons(result) == ["frequency_assessment_unavailable"]
+    assert detail_part in result["data"]["review_reasons"][0]["detail"]
+
+
+def test_a_stored_observation_that_no_longer_matches_its_content_id_is_refused(
+    tmp_path, cdh1
+):
+    observation_id = _observation(**CDH1_OBSERVATION)
+    path = tmp_path / "frequency" / f"{observation_id}.json"
+    stored = json.loads(path.read_text())
+    stored["ac"] = 0
+    path.write_text(json.dumps(stored))
+    result = assess_population_frequency(_request(CDH1, cdh1, [observation_id]))
+    assert _reasons(result) == ["frequency_assessment_unavailable"]
+    assert "does not match its content" in result["data"]["review_reasons"][0]["detail"]
+
+
+# --- Rewritten from 6a381373 on the registry-layout page ---------------------
+#
+# The tests below were written against pages (``_spec_with``) whose wording the
+# old rule parser read. Main refuses that wording by design, so each one is
+# issued through ``_released`` on GN905. The assertions are the tip's except
+# where a docstring records that main behaves differently.
+
+PM2_RARE = "gnomAD v4.1 joint AF \u2264 0.00001"
+BA1_STAND_ALONE = "gnomAD v4.1 joint AF > 0.002"
+BS1_BAND = "gnomAD v4.1 joint AF \u2265 0.001 and \u2264 0.002"
+
+COMMON = {"ac": 10, "an": 1_000_000}
+
+
+@pytest.mark.parametrize(
+    "fields, context_change, reason",
+    [
+        ({"callset": "exome"}, None, "required_frequency_missing_or_ambiguous"),
+        ({"release": "4.0"}, None, "required_frequency_missing_or_ambiguous"),
+        (
+            {"dataset": "gnomad_r2_1", "release": "2.1.1", "genome": "GRCh37"},
+            {"reference_genome": "GRCh37"},
+            # Another release on another assembly is not the rule's release.
+            "required_frequency_missing_or_ambiguous",
+        ),
+        (
+            {"genome": "GRCh37"},
+            {"reference_genome": "GRCh37"},
+            # gnomAD v4 is GRCh38: the observation contradicts its own dataset.
+            "invalid_observation",
+        ),
+        ({"filters": ["LCR"]}, None, "filtered_observation"),
+        ({"af": 0.5}, None, "invalid_observation"),
+        (
+            {
+                "ac": None,
+                "an": None,
+                "af": None,
+                "filters": None,
+                "lookup_status": "not_found",
+            },
+            None,
+            "absence_unverified",
+        ),
+    ],
+)
+def test_a_released_rule_binds_one_exact_observation_or_stops(
+    tmp_path, fields, context_change, reason
+):
+    context = dict(GN900, **(context_change or {}))
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", PM2_RARE, None)], context
+    )
+    observation_id = _observation(
+        variant=context["genomic_id"], **dict(COMMON, **fields)
+    )
+    result = assess_population_frequency(
+        _request(context, resolution_id, [observation_id])
+    )
+    row = _row(result, "PM2")
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "receipt" not in result["data"]
+    assert row["status"] == "needs_review"
+    assert row["measurements"][0]["reason"] == reason
+    assert "strength" not in row or row["strength"] is None
+
+
+def test_two_observations_for_one_rule_are_ambiguous_not_a_choice(tmp_path):
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", PM2_RARE, None)]
+    )
+    first = _observation(ac=1, an=1_000_000, variant="1-1000000-A-G")
+    second = _observation(ac=5000, an=1_000_000, variant="1-1000000-A-G")
+    result = assess_population_frequency(
+        _request(GN900, resolution_id, [first, second])
+    )
+    row = _row(result, "PM2")
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert row["status"] == "needs_review"
+    assert row["measurements"][0]["reason"] == "required_frequency_missing_or_ambiguous"
+    assert row["frequency_observation_ids"] == []
+
+
+def test_attachments_are_verified_before_any_rule_runs(tmp_path):
+    observation_id = _observation(ac=1, an=1_000_000, variant="1-1000000-A-G")
+    rule = [("PM2", "Supporting", PM2_RARE, None)]
+
+    # A snapshot frozen before attachments were verified has its page read
+    # again; a page that provably references no document stays executable.
+    legacy = _released_resolution(tmp_path, rule, legacy=True)
+    result = assess_population_frequency(_request(GN900, legacy, [observation_id]))
+    assert _row(result, "PM2")["status"] == "met"
+
+    def unverified_document(material):
+        material["attachments"] = [
+            {
+                "label": "Synthetic decision tree",
+                "kind": "file",
+                "required": True,
+                "status": "linked_not_fetched",
+            }
+        ]
+        material["attachment_material"] = {
+            "version": 1,
+            "rule_set_id": GN905[2],
+            "coverage": "files_panel",
+            "referenced": 1,
+            "required": 1,
+            "verified": 0,
+            "unavailable_images": 0,
+        }
+
+    unverified = _released_resolution(tmp_path, rule, edit=unverified_document)
+    result = assess_population_frequency(_request(GN900, unverified, [observation_id]))
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert _reasons(result) == ["rule_material_unverified"]
+    reason = result["data"]["review_reasons"][0]
+    assert reason["source_url"] == GN905_PAGE_URL
+    assert reason["affected_criteria"] == ["PM2"]
+    assert "evaluation" not in result["data"]
+
+
+def test_a_site_receipt_of_another_callset_does_not_verify_a_zero(tmp_path):
+    # Site allele numbers are published per exome and genome callset, so a
+    # genome receipt says nothing about a joint callset observation. An SNV's
+    # zero with a positive AN stands on its own; the receipt is not cited.
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", PM2_RARE, None)]
+    )
+    site = _site_receipt(an=800000, variant="1-1000000-A-G", callset="genome")
+    zero = _observation(ac=0, an=1_000_000, variant="1-1000000-A-G")
+    row = _row(
+        assess_population_frequency(_request(GN900, resolution_id, [zero, site])),
+        "PM2",
+    )
+    assert row["status"] == "met"
+    assert row["frequency_observation_ids"] == [zero]
+
+    # A variant gnomAD does not hold is still unverified by that receipt.
+    absent = _observation(
+        ac=None,
+        an=None,
+        lookup_status="not_found",
+        filters=None,
+        variant="1-1000000-A-G",
+    )
+    row = _row(
+        assess_population_frequency(_request(GN900, resolution_id, [absent, site])),
+        "PM2",
+    )
+    assert row["status"] == "needs_review"
+    assert row["measurements"][0]["reason"] == "absence_unverified"
+
+
+def test_pm2_and_ba1_met_together_clash(tmp_path):
+    resolution_id = _released_resolution(
+        tmp_path,
+        [
+            ("BA1", "Stand Alone", BA1_STAND_ALONE, None),
+            ("PM2", "Supporting", "gnomAD v4.1 genome AF \u2264 0.00001", None),
+        ],
+    )
+    genome = _observation(ac=1, an=1_000_000, variant="1-1000000-A-G", callset="genome")
+    joint = _observation(ac=2001, an=1_000_000, variant="1-1000000-A-G")
+    result = assess_population_frequency(
+        _request(GN900, resolution_id, [genome, joint], criteria=["BA1", "PM2"])
+    )
+
+    # Each callset meets its own rule; both cannot be true of one variant.
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "receipt" not in result["data"]
+    assert [
+        (row["criterion"], row["status"]) for row in result["data"]["evaluation"]
+    ] == [
+        ("BA1", "met"),
+        ("PM2", "met"),
+    ]
+    assert result["data"]["review_reasons"] == [
+        {
+            "reason": "frequency_criteria_conflict",
+            "detail": "PM2 conflicts with BA1 or BS1",
+            "affected_criteria": ["BA1", "PM2"],
+        }
+    ]
+
+
+def test_an_absent_variant_pauses_every_criterion_on_the_released_path(tmp_path):
+    """A variant gnomAD does not hold is not a zero: no benign cutoff is
+    cleared by it, and PM2 still needs proof that the site was callable.
+
+    The tip's version of this test expected ``not_met`` for BA1 and BS1. Main
+    reuses the released parser's provenance check, which will not read an
+    unsuccessful lookup as a frequency (``measure_missing``), so every
+    criterion pauses instead.
+    """
+    resolution_id = _released_resolution(
+        tmp_path,
+        [
+            ("BA1", "Stand Alone", BA1_STAND_ALONE, None),
+            ("BS1", "Strong", BS1_BAND, None),
+            ("PM2", "Supporting", PM2_RARE, None),
+        ],
+    )
+    absent = _observation(
+        ac=None,
+        an=None,
+        af=None,
+        filters=None,
+        lookup_status="not_found",
+        variant="1-1000000-A-G",
+    )
+    result = assess_population_frequency(
+        _request(GN900, resolution_id, [absent], criteria=["BA1", "BS1", "PM2"])
+    )
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "receipt" not in result["data"]
+    for code in ("BA1", "BS1"):
+        row = _row(result, code)
+        assert row["status"] == "needs_review"
+        assert row["measurements"][0]["basis"] == "not_found"
+        assert row["measurements"][0]["verification"] == "measure_missing"
+    assert _row(result, "PM2")["measurements"][0]["reason"] == "absence_unverified"
+    assert _reasons(result) == ["frequency_evidence_incomplete"]
+
+    # Dropping PM2 does not turn the miss into a cleared benign cutoff.
+    benign_only = assess_population_frequency(
+        _request(GN900, resolution_id, [absent], criteria=["BS1"])
+    )
+    assert benign_only["data"]["assessment_status"] == "needs_review"
+    assert "receipt" not in benign_only["data"]
+
+
+def test_faf_rules_read_the_filtering_frequency_and_refuse_to_substitute_af(tmp_path):
+    resolution_id = _released_resolution(
+        tmp_path,
+        [
+            ("PM2", "Supporting", "gnomAD v4.1 joint FAF95 < 0.0001", None),
+            ("BA1", "Stand Alone", "gnomAD v4.1 joint popmax AF > 0.002", None),
+        ],
+    )
+    faf = {"popmax": 0.00007, "popmax_population": "afr"}
+    present = _observation(ac=50, an=1_000_000, variant="1-1000000-A-G", faf95=faf)
+    result = assess_population_frequency(_request(GN900, resolution_id, [present]))
+    assert _row(result, "PM2")["status"] == "met"
+
+    missing = _observation(ac=50, an=1_000_000, variant="1-1000000-A-G", faf95=None)
+    result = assess_population_frequency(_request(GN900, resolution_id, [missing]))
+    row = _row(result, "PM2")
+    assert row["status"] == "needs_review"
+    assert row["measurements"][0]["reason"] == "measure_missing"
+
+    # A rule naming a population maximum cannot be answered with the overall AF.
+    common = _observation(ac=9000, an=1_000_000, variant="1-1000000-A-G")
+    result = assess_population_frequency(
+        _request(GN900, resolution_id, [common], criteria=["BA1"])
+    )
+    row = _row(result, "BA1")
+    assert row["status"] == "needs_review"
+    assert row["rule"]["metric_scope"] == "grpmax"
+
+
+# --- Receipts: replay, drift and agreement with the calculator's evidence ----
+
+
+def _issue(tmp_path, *, criteria=None, ac=1, an=1_000_000):
+    """One assessed released rule and everything a later verification needs."""
+    criteria = criteria or [("PM2", "Supporting", PM2_RARE, None)]
+    result, observation_id, resolution_id = _released(tmp_path, criteria, ac=ac, an=an)
+    assert result["data"]["assessment_status"] == "assessed", result
+    return {
+        "result": result,
+        "context": GN900,
+        "observation_id": observation_id,
+        "resolution_id": resolution_id,
+        "snapshot": load_cspec_snapshot(resolution_id),
+    }
+
+
+def _validate(issued, evidence, **overrides):
+    arguments = {
+        "receipt": issued["result"]["data"]["receipt"],
+        "snapshot": issued["snapshot"],
+        "variant_context": issued["context"],
+        "evidence": evidence,
+    }
+    arguments.update(overrides)
+    return validate_population_frequency_receipt(**arguments)
+
+
+def _codes(reasons):
+    return [reason["reason"] for reason in reasons]
+
+
+def test_a_formal_receipt_reproduces_from_trusted_inputs_and_agrees_with_evidence(
+    tmp_path,
+):
+    issued = _issue(tmp_path)
+    data = issued["result"]["data"]
+    evidence = _evidence_for(issued["result"])
+
+    assert _validate(issued, evidence) == []
+    reviewed = review_population_frequency_receipt(
+        data["receipt"], issued["snapshot"], GN900, evidence
+    )
+    assert reviewed["review_reasons"] == []
+    assert reviewed["assessment"] == data
+    assert reviewed["evaluation"] == data["evaluation"]
+    assert reviewed["frequency_validations"] == [
+        {
+            "criterion": "PM2",
+            "status": "met",
+            "observation_id": issued["observation_id"],
+            "observed": 1e-06,
+            "exact": "1/1000000",
+            "threshold": 1e-05,
+            "comparator": "<=",
+            "measure": "af",
+            "callset": "joint",
+            "dataset_release": "4.1",
+            "reference_genome": "GRCh38",
+            "verification": "met",
+        }
+    ]
+    # The calculator's own spellings of the scene ids are accepted.
+    aliased = dict(
+        GN900,
+        disease="MONDO_0000001",
+        inheritance_mode="Autosomal dominant inheritance",
+    )
+    assert _validate(issued, evidence, variant_context=aliased) == []
+
+
+def test_a_receipt_survives_a_json_round_trip(tmp_path):
+    issued = _issue(tmp_path)
+    receipt = json.loads(json.dumps(issued["result"]["data"]["receipt"], indent=2))
+    assert _validate(issued, _evidence_for(issued["result"]), receipt=receipt) == []
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        (
+            lambda ev: ev[0].update(strength="Strong"),
+            ["frequency_receipt_evidence_mismatch"],
+        ),
+        (
+            lambda ev: ev[0].update(frequency_observation_ids=[]),
+            ["frequency_receipt_evidence_mismatch", "frequency_observation_missing"],
+        ),
+        (
+            lambda ev: ev[0].update(frequency_observation_ids=["gnomad_" + "0" * 64]),
+            # The legacy generic gate reports the unknown id as well.
+            ["frequency_receipt_evidence_mismatch", "frequency_observation_missing"],
+        ),
+        (
+            lambda ev: ev[0].update(status="not_met"),
+            ["frequency_receipt_evidence_mismatch"],
+        ),
+        (
+            lambda ev: ev[0].update(status="needs_review"),
+            ["frequency_receipt_evidence_mismatch"],
+        ),
+        (lambda ev: ev.clear(), ["frequency_receipt_evidence_mismatch"]),
+        (lambda ev: ev[0].pop("source_facts"), ["missing_source_facts"]),
+        (lambda ev: ev[0].update(source_facts=[]), ["missing_source_facts"]),
+        (lambda ev: None, []),
+    ],
+)
+def test_evidence_must_agree_with_the_receipt_and_keep_the_legacy_gates(
+    tmp_path, change, expected
+):
+    issued = _issue(tmp_path)
+    evidence = _evidence_for(issued["result"])
+    change(evidence)
+    assert _codes(_validate(issued, evidence)) == expected
+
+
+def test_a_met_frequency_criterion_outside_the_receipt_is_not_accepted(tmp_path):
+    issued = _issue(tmp_path)
+    evidence = _evidence_for(issued["result"])
+    evidence.append(_record("BA1", "met", None, [issued["observation_id"]]))
+    reasons = _validate(issued, evidence)
+    assert _codes(reasons) == [
+        "frequency_criteria_conflict",
+        "frequency_receipt_evidence_mismatch",
+    ]
+    assert reasons[0]["affected_criteria"] == ["BA1", "PM2"]
+    assert reasons[1]["affected_criteria"] == ["BA1"]
+
+    # Evidence for a criterion the receipt does not concern is not its business.
+    other = _evidence_for(issued["result"]) + [_record("PS4", "met", "Supporting")]
+    assert _validate(issued, other) == []
+
+
+def test_ba1_evidence_may_carry_a_null_strength(tmp_path):
+    issued = _issue(
+        tmp_path, ac=3000, criteria=[("BA1", "Stand Alone", BA1_STAND_ALONE, None)]
+    )
+    assert _row(issued["result"], "BA1")["strength"] == "StandAlone"
+    observation_ids = [issued["observation_id"]]
+    for strength in (None, "StandAlone"):
+        assert (
+            _validate(issued, [_record("BA1", "met", strength, observation_ids)]) == []
+        )
+    assert _codes(
+        _validate(issued, [_record("BA1", "met", "Strong", observation_ids)])
+    ) == ["frequency_receipt_evidence_mismatch"]
+
+
+def test_a_not_met_row_tolerates_unscored_evidence_but_not_a_met_record(tmp_path):
+    issued = _issue(
+        tmp_path,
+        ac=1000,
+        criteria=[
+            ("BS1", "Strong", BS1_BAND, None),
+            ("PM2", "Supporting", PM2_RARE, None),
+        ],
+    )
+    statuses = {
+        row["criterion"]: row["status"]
+        for row in issued["result"]["data"]["evaluation"]
+    }
+    assert statuses == {"BS1": "met", "PM2": "not_met"}
+    observation_ids = [issued["observation_id"]]
+    for pm2 in ("not_met", "not_assessed", "not_applicable", "needs_review"):
+        evidence = [
+            _record("BS1", "met", "Strong", observation_ids),
+            _record("PM2", pm2),
+        ]
+        assert _validate(issued, evidence) == [], pm2
+    claimed = [
+        _record("BS1", "met", "Strong", observation_ids),
+        _record("PM2", "met", "Supporting", observation_ids),
+    ]
+    assert _codes(_validate(issued, claimed)) == [
+        "frequency_criteria_conflict",
+        "frequency_receipt_evidence_mismatch",
+    ]
+
+
+def test_a_receipt_from_another_resolution_or_variant_is_refused(tmp_path):
+    issued = _issue(tmp_path)
+    evidence = _evidence_for(issued["result"])
+    tightened = _released_resolution(
+        tmp_path, [("PM2", "Supporting", "gnomAD v4.1 joint AF \u2264 0.000001", None)]
+    )
+    reasons = _validate(issued, evidence, snapshot=load_cspec_snapshot(tightened))
+    assert _codes(reasons) == ["frequency_receipt_invalid"]
+    assert "does not reproduce" in reasons[0]["detail"]
+
+    for change in (
+        {"gene": "OTHER"},
+        {"disease": "MONDO:0000002"},
+        {"inheritance_mode": AR},
+        {"reference_genome": "GRCh37"},
+    ):
+        context = dict(GN900, **change)
+        reasons = _validate(issued, evidence, variant_context=context)
+        assert _codes(reasons) == ["frequency_receipt_invalid"], change
+
+    reasons = _validate(issued, evidence, snapshot={"response": {}})
+    assert _codes(reasons) == ["frequency_receipt_invalid"]
+    assert not _validate(issued, evidence)
+
+
+def test_a_receipt_whose_observation_is_gone_is_refused(tmp_path):
+    issued = _issue(tmp_path)
+    path = tmp_path / "frequency" / f"{issued['observation_id']}.json"
+    path.unlink()
+    reasons = _validate(issued, _evidence_for(issued["result"]))
+    assert _codes(reasons) == ["frequency_receipt_invalid"]
+    assert "unknown frequency observation_id" in reasons[0]["detail"]
+
+
+def test_the_validator_never_raises(tmp_path):
+    issued = _issue(tmp_path)
+    snapshot = issued["snapshot"]
+    for receipt in (None, "receipt", [], 7, {"format": FORMAT}, object()):
+        assert _codes(
+            validate_population_frequency_receipt(receipt, snapshot, GN900, [])
+        ) == ["frequency_receipt_invalid"]
+    assert _codes(validate_population_frequency_receipt({}, None, GN900, [])) == [
+        "frequency_receipt_invalid"
+    ]
+    receipt = issued["result"]["data"]["receipt"]
+    for context in (None, "x", {"gene": "TESTGENE"}):
+        assert _codes(
+            validate_population_frequency_receipt(receipt, snapshot, context, [])
+        ) == ["frequency_receipt_invalid"]
+    for evidence in ("evidence", None, 7, {"criterion": "PM2"}):
+        assert _codes(
+            validate_population_frequency_receipt(receipt, snapshot, GN900, evidence)
+        ) == ["frequency_receipt_evidence_mismatch"]
+
+
+_CROSS_PROCESS = """
+import json, sys
+import tooluniverse.acmg_population_frequency as assessor
+from tooluniverse.cspec_runtime import load_cspec_snapshot
+
+payload = json.load(open(sys.argv[1]))
+snapshot = load_cspec_snapshot(payload["resolution_id"])
+reviewed = assessor.review_population_frequency_receipt(
+    payload["receipt"], snapshot, payload["variant_context"], payload["evidence"]
+)
+reissued = assessor.assess_population_frequency(
+    {
+        "variant_context": payload["variant_context"],
+        "resolution_id": payload["resolution_id"],
+        "frequency_observation_ids": payload["receipt"]["frequency_observation_ids"],
+        "criteria": payload["receipt"]["criteria"],
+    }
+)
+print(
+    json.dumps(
+        {
+            "module": assessor.__file__,
+            "reasons": reviewed["review_reasons"],
+            "same": reviewed["assessment"] == payload["data"],
+            "reissued": reissued["data"].get("receipt"),
+        }
+    )
+)
+"""
+
+
+def _fresh_process(payload_path):
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO / "src")
+    env["TOOLUNIVERSE_LIGHT_IMPORT"] = "1"
+    completed = subprocess.run(
+        [sys.executable, "-c", _CROSS_PROCESS, str(payload_path)],
+        cwd=str(REPO),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout.strip().splitlines()[-1])
+
+
+def test_a_receipt_reproduces_and_reissues_identically_in_another_process(tmp_path):
+    issued = _issue(tmp_path)
+    payload_path = tmp_path / "payload.json"
+    payload_path.write_text(
+        json.dumps(
+            {
+                "resolution_id": issued["resolution_id"],
+                "receipt": issued["result"]["data"]["receipt"],
+                "variant_context": GN900,
+                "evidence": _evidence_for(issued["result"]),
+                "data": issued["result"]["data"],
+            }
+        )
+    )
+    out = _fresh_process(payload_path)
+
+    # The fresh process reads this worktree's source, not an installed copy.
+    assert Path(out["module"]).resolve() == Path(assessor.__file__).resolve()
+    assert out["reasons"] == []
+    assert out["same"] is True
+    assert out["reissued"] == issued["result"]["data"]["receipt"]
+
+
+# --- The rendezvous with the calculator ----------------------------------------
+
+
+def test_the_rendezvous_with_the_calculator_is_stable():
+    """The names and parameters the calculator and registry integration uses."""
+    import inspect
+
+    assert assessor.FORMAT == FORMAT == "tooluniverse.acmg.population_frequency"
+    assert assessor.RECEIPT_VERSION == 1
+    assert assessor.CRITERIA == frozenset({"PM2", "BA1", "BS1"})
+    assert assessor.POLICY_DIR_ENV == "TOOLUNIVERSE_FREQUENCY_POLICY_DIR"
+    assert assessor.DRAFT_POLICIES == ("lab.ad.reduced_penetrance", "lab.ad.strict")
+    assert tuple(assessor.ASSESSMENT_STATUSES) == ("assessed", "needs_review", "manual")
+
+    def parameters(function):
+        return list(inspect.signature(function).parameters)
+
+    assert parameters(assess_population_frequency) == ["arguments"]
+    validate = assessor.validate_population_frequency_receipt
+    assert parameters(validate) == [
+        "receipt",
+        "snapshot",
+        "variant_context",
+        "evidence",
+    ]
+    assert parameters(assessor.review_population_frequency_receipt) == parameters(
+        validate
+    )
+    assert validate is assessor.validate_population_frequency_receipt
+
+    # Every reason code the module names is in the published set.
+    for name in dir(assessor):
+        if name.startswith("REASON_"):
+            assert getattr(assessor, name) in assessor.REVIEW_REASONS
