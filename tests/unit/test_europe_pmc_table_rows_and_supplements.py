@@ -190,6 +190,62 @@ def test_an_image_table_is_still_listed_like_any_other_by_default():
     }
 
 
+# --- provenance: what a read carries -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("arguments", "hashed"),
+    [
+        ({}, False),
+        ({"max_section_chars": 2000}, False),
+        ({"table_id": "Tab3"}, True),
+        ({"include_supplements": True}, True),
+        ({"table_id": "Tab3", "include_supplements": True}, True),
+    ],
+    ids=["default", "default-short-sections", "table", "supplements", "both"],
+)
+def test_a_content_hash_is_reported_on_table_and_supplement_reads_only(
+    arguments, hashed
+):
+    """FULLTEXT_STRATEGY.md tells a reader what to cite, so it is what a read
+    carries: every successful read says where it came from, only a table or
+    supplement read also hashes the article, and none carries a trace."""
+    result, _ = _run({"pmcid": "PMC10220040", **arguments})
+
+    assert result["status"] == "success"
+    metadata = result["metadata"]
+    assert (metadata["source"], metadata["format"]) == ("Europe PMC fullTextXML", "xml")
+    assert ("xml_sha256" in metadata) is hashed
+    if hashed:
+        assert (
+            metadata["xml_sha256"] == hashlib.sha256(P3EGS.encode("utf-8")).hexdigest()
+        )
+    assert "retrieval_trace" not in result
+
+
+@pytest.mark.parametrize(
+    ("arguments", "xml"),
+    [
+        ({}, "<html><body><h1>Just a moment...</h1></body></html>"),
+        ({"table_id": "Tab9"}, P3EGS),
+        ({"include_supplements": True, "row_limit": 0}, P3EGS),
+    ],
+    ids=["not-an-article", "missing-table", "rejected-before-fetch"],
+)
+def test_a_retrieval_trace_comes_only_with_a_read_that_fetched(arguments, xml):
+    """A trace is the record of the routes tried, so it is on a read that failed
+    after the fetch and on none other: not a successful read (above), and not a
+    request refused before anything was fetched. Every request made is in it."""
+    result, fetch = _run({"pmcid": "PMC10220040", **arguments}, xml=xml)
+
+    assert result["status"] == "error"
+    assert ("retrieval_trace" in result) is (fetch.call_count > 0)
+    if fetch.call_count:
+        assert [entry["attempt"] for entry in result["retrieval_trace"]] == [
+            "europe_pmc_fulltextxml"
+        ] * fetch.call_count
+
+
 # --- rows of one table -------------------------------------------------------
 
 

@@ -107,5 +107,5 @@ Other full-text routes:
 - Quote the section or table that carries the claim, and state when you could not open it.
 - A table published as an image or file has no XML rows; fetch and convert it instead of reporting "no data".
 - Do not infer a supplement's contents from its label or from the manifest alone.
-- Keep provenance (`metadata.source`, `retrieval_trace`, `xml_sha256`) when the evidence will be cited.
+- Keep provenance when the evidence will be cited. A successful `EuropePMC_get_full_text` read carries `metadata.source` and `metadata.format`; `metadata.xml_sha256` is reported on table and supplement reads only, so a plain section read has no content hash to quote. `retrieval_trace` is a top-level key of `EuropePMC_get_fulltext` and `EuropePMC_get_fulltext_snippets` whenever they fetched, and of a `EuropePMC_get_full_text` call only when it failed after fetching.
 - Never claim absence from a zero result, an unfetched file, or a missing `<xref>`.
