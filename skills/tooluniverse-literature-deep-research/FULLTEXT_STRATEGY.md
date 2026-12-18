@@ -88,8 +88,8 @@ An HTTP error, timeout, unreachable host, HTML challenge body, archive missing t
 
 Other full-text routes:
 
-- `EuropePMC_get_fulltext(article_id="PMC1234567")` returns raw XML with deterministic fallbacks and a `retrieval_trace`.
-- `EuropePMC_get_fulltext_snippets(article_id="PMC1234567", terms=["..."])` returns bounded snippets plus the source that served them.
+- `EuropePMC_get_fulltext(pmcid="PMC1234567")` returns the article as extracted plain text (the raw XML/HTML with `output_format="raw"`), from the first of four sources that answers, with a `retrieval_trace` of every route tried. `article_id` identifies an article only beside `source_db`; on its own the call is an error.
+- `EuropePMC_get_fulltext_snippets(pmcid="PMC1234567", terms=["..."])` returns bounded snippets plus the source that served them.
 - `SemanticScholar_get_pdf_snippets(open_access_pdf_url="...", terms=["..."])` and `ArXiv_get_pdf_snippets(arxiv_id="...", terms=["..."])` cover OA PDFs and preprints.
 
 ## Choosing a route
