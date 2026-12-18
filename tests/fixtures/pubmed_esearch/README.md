@@ -27,9 +27,9 @@ and the second only in `outputmessages`, so `querytranslation` is the one field
 that shows either change.
 
 The two error rows carry an `ERROR` key inside `esearchresult` and no `count`,
-`idlist` or `querytranslation` at all. `PubMed_search_articles` reads `ERROR`
-only at the top level of the response, where NCBI never puts it, so it read
-`count` as the default 0 and answered these as an ordinary empty search.
+`idlist` or `querytranslation` at all. At commit 9b838151, `PubMed_search_articles`
+read `ERROR` only at the top level of the response, where NCBI never puts it, so
+it read `count` as its default and answered these as an ordinary empty search.
 
 Not recorded as a fixture: `BRCA1 AND (` returned count 26379 with
 `warninglist.outputmessages: ["AND", "("]` and `errorlist: null`. NCBI dropped
