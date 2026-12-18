@@ -753,12 +753,18 @@ def sensitivity(tu, resolution):
             next(r for r in explicit["evidence"] if r["criterion"] == "PM2").update(
                 status="not_met", rationale="Synthetic: the allele count is not zero"
             )
+        # The draft only signals. The score is what explicit evidence earns
+        # once the reviewer adopts that signal, so the receipt stays out of it.
+        outcome = scored(explicit, tuple(expect))
+        del outcome["authority"]
         scenarios[f"{name}@1.0"] = dict(
-            scored(explicit, tuple(expect)),
+            outcome,
             draft=True,
             mode="simulation",
             pm2=status,
+            strength=strength,
             signal_only=True,
+            scored_from="explicit synthetic evidence",
         )
 
     legacy = copy.deepcopy(base)
@@ -1020,6 +1026,12 @@ def mcp_session(server, local, names, calls):
 
 
 def entrypoints(tu, info):
+    # Each entry point must serve its own install. PYTHONPATH would redirect
+    # this process and the servers to one source tree and hide a wrong one.
+    check(
+        not os.environ.get("PYTHONPATH"),
+        "unset PYTHONPATH first: it redirects every entry point to one source tree",
+    )
     from tooluniverse.cli import _tool_contract_sha256
 
     cli = os.environ.get("VERIFY_TU_CLI", str(Path(sys.executable).parent / "tu"))

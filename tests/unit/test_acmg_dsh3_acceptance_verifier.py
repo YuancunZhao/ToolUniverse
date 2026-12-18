@@ -132,6 +132,16 @@ def test_child_processes_cannot_reach_the_network(verifier, monkeypatch):
     assert env["NO_PROXY"] == env["no_proxy"] == "localhost,127.0.0.1,::1"
 
 
+def test_entrypoints_refuse_to_run_under_pythonpath(verifier, monkeypatch):
+    """PYTHONPATH redirects every process to one tree and would hide a wrong install."""
+    monkeypatch.setenv("PYTHONPATH", "/some/checkout/src")
+    monkeypatch.setattr(
+        verifier.subprocess, "run", lambda *a, **k: pytest.fail("a child was started")
+    )
+    with pytest.raises(RuntimeError, match="unset PYTHONPATH"):
+        verifier.entrypoints(object(), {"dsh3": False, "reason": "unused"})
+
+
 def test_schema_error_fixture_fails_before_any_resolution_is_loaded(verifier):
     """Two faults in separate objects, 28 criteria and no real snapshot."""
     request = verifier.schema_error_request()

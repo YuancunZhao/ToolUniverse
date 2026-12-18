@@ -774,13 +774,19 @@ def test_paging_through_a_compact_search_covers_the_same_records(monkeypatch):
     tool, api = _search_tool(monkeypatch, [_search_record(i) for i in range(25)])
     walks = {}
     for mode in ("full", "compact"):
-        ids, offsets, has_more, next_offsets = [], [], [], []
+        ids, offsets, has_more, next_offsets, projected = [], [], [], [], []
         offset = 0
         while True:
             data = tool.run(
                 {"gene": "GENE0", "limit": 10, "offset": offset, "response_mode": mode}
             )["data"]
             assert data["details_complete"] is True
+            # The two walks are only worth comparing if the compact pages
+            # really are compact projections.
+            projected.append(
+                data.get("response_mode") == "compact"
+                and all("condition_xrefs" not in row for row in data["variants"])
+            )
             ids += data["variant_ids"]
             offsets.append(data["offset"])
             has_more.append(data["has_more"])
@@ -788,9 +794,11 @@ def test_paging_through_a_compact_search_covers_the_same_records(monkeypatch):
             if not data["has_more"]:
                 break
             offset = data["next_offset"]
-        walks[mode] = (ids, offsets, has_more, next_offsets)
-    assert walks["full"] == walks["compact"]
-    ids, offsets, has_more, next_offsets = walks["compact"]
+        walks[mode] = (ids, offsets, has_more, next_offsets, projected)
+    # Same records on the same pages, and only the compact pages are projected.
+    assert walks["full"][:4] == walks["compact"][:4]
+    assert not any(walks["full"][4]) and all(walks["compact"][4])
+    ids, offsets, has_more, next_offsets = walks["compact"][:4]
     assert ids == [str(i) for i in range(25)]
     assert offsets == [0, 10, 20] and has_more == [True, True, False]
     assert next_offsets == [10, 20, None]
@@ -804,6 +812,12 @@ def test_incomplete_details_are_disclosed_the_same_way_in_compact(monkeypatch):
     tool, _api = _search_tool(monkeypatch, [_search_record(0)], missing=["1"])
     full = tool.run({"gene": "GENE0"})["data"]
     compact = tool.run({"gene": "GENE0", "response_mode": "compact"})["data"]
+    # Stated so the comparison below is between a full page and a genuinely
+    # compact one, not two identical full pages.
+    assert "response_mode" not in full
+    assert compact["response_mode"] == "compact"
+    assert "condition_xrefs" in full["variants"][0]
+    assert "condition_xrefs" not in compact["variants"][0]
     assert full["variant_ids"] == compact["variant_ids"] == ["0", "1"]
     assert full["missing_variant_ids"] == compact["missing_variant_ids"] == ["1"]
     assert full["details_complete"] is compact["details_complete"] is False
