@@ -242,6 +242,19 @@ def test_smcp_does_not_reload_a_preconfigured_remote_tool_universe():
     server.tooluniverse = type("ConfiguredTU", (), {"all_tools": [{"name": "one"}]})()
     server.profile = None
     server.tool_categories = None
+    # The setup asks how the universe was supplied and whether a selection was
+    # given (62ea3367). A server built by hand has to answer both: neither.
+    server._universe_supplied_by_caller = False
+    for attribute in (
+        "exclude_tools",
+        "exclude_categories",
+        "include_tools",
+        "tools_file",
+        "tool_config_files",
+        "include_tool_types",
+        "exclude_tool_types",
+    ):
+        setattr(server, attribute, None)
     server.auto_expose_tools = True
     server.compact_mode = False
     server.expose_agentic_prompts = False
@@ -258,6 +271,44 @@ def test_smcp_does_not_reload_a_preconfigured_remote_tool_universe():
     server._load_tools_with_filters.assert_not_called()
     server._expose_tooluniverse_tools.assert_called_once_with()
     server._add_utility_tools.assert_called_once_with()
+
+
+def test_smcp_loads_the_selection_when_one_is_given_over_a_preconfigured_universe():
+    """The control for the test above: with no selection the preload stands;
+    with one, it is the starting point and the selection is loaded."""
+    from tooluniverse.smcp import SMCP
+
+    server = SMCP.__new__(SMCP)
+    server.tooluniverse = type("ConfiguredTU", (), {"all_tools": [{"name": "one"}]})()
+    server.profile = None
+    server.tool_categories = ["pubmed"]
+    server._universe_supplied_by_caller = False
+    for attribute in (
+        "exclude_tools",
+        "exclude_categories",
+        "include_tools",
+        "tools_file",
+        "tool_config_files",
+        "include_tool_types",
+        "exclude_tool_types",
+    ):
+        setattr(server, attribute, None)
+    server.auto_expose_tools = True
+    server.compact_mode = False
+    server.expose_agentic_prompts = False
+    server.search_enabled = False
+    server.logger = MagicMock()
+    server._load_by_categories = MagicMock()
+    server._load_tools_with_filters = MagicMock()
+    server._ensure_compact_mode_categories = MagicMock()
+    server._expose_tooluniverse_tools = MagicMock()
+    server._add_search_tools = MagicMock()
+    server._add_utility_tools = MagicMock()
+
+    server._setup_smcp_tools()
+
+    server._load_by_categories.assert_called_once_with()
+    server._expose_tooluniverse_tools.assert_called_once_with()
 
 
 def test_remote_tool_infers_schema_and_remains_callable():
