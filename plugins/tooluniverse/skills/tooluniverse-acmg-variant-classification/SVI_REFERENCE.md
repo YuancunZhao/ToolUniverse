@@ -397,13 +397,14 @@ evaluated ≠ not applicable ≠ not met.
   ultra-low frequency still applies per the original caveat.
 - **Three authorities, in order** (workflow in `SKILL.md`, step 3a): the
   applicable Released CSpec's frequency rule; an explicitly named, approved
-  laboratory policy; the generic ACMG/AMP + ClinGen SVI path.
-  `ACMG_assess_population_frequency` applies the first two and returns a
-  receipt that `ACMG_calculate_classification` replays against the trusted
-  observations. The 2020 SVI recommendation is the generic default and remains
-  what you use when no laboratory policy has been approved: assess PM2 by
-  hand at Supporting and cite the source, dataset release, measure,
-  observation IDs and frequency interpretation.
+  laboratory policy, consulted only when no specification applies; the
+  generic ACMG/AMP + ClinGen SVI path. `ACMG_assess_population_frequency`
+  applies the first two and returns a receipt only when the assessment is
+  `assessed`; `ACMG_calculate_classification` evaluates that receipt again
+  against the trusted observations. The 2020 SVI recommendation is the
+  generic default and remains what you use when no laboratory policy has been
+  approved: assess PM2 by hand at Supporting and cite the source, dataset
+  release, measure, observation IDs and frequency interpretation.
 - **The 2020 recommendation fixes a strength, not a threshold.** SVI v1.0
   sets PM2 at Supporting. It does not by itself supply the numeric frequency
   cutoff a laboratory applies: a numeric cutoff is a separate, cited decision
@@ -415,10 +416,13 @@ evaluated ≠ not applicable ≠ not met.
   frequency rule cannot be executed from its material suspends the assessment
   (`frequency_rule_unresolved`); no policy or generic cutoff fills the gap.
 - **Draft policies are simulation only.** `lab.ad.strict` and
-  `lab.ad.reduced_penetrance` (version `1.0`) are Draft, unconfirmed
-  laboratory SOP thresholds. Run them with `mode="simulation"` to see how the
-  conclusion would move; their receipts are drafts that the calculator
-  rejects, and they are never the basis of a formal classification.
+  `lab.ad.reduced_penetrance` (version `1.0`) are Draft, unapproved
+  laboratory SOP examples written for autosomal dominant scenes only. Run
+  them with `mode="simulation"` to see how the conclusion would move; their
+  receipts are drafts that the calculator refuses
+  (`frequency_receipt_invalid`), they are never the basis of a formal
+  classification, and naming one in `formal` mode or for another inheritance
+  mode returns `frequency_policy_scope_mismatch`.
 - **Observation identity:** one assessment uses one set of stored
   observations. The IDs assessed, those in the receipt and those on the met
   record must be identical; an ID is the digest of the stored observation, so
@@ -774,10 +778,11 @@ assessment under the selected research calibration.
 - **Exclusions:** if BA1 already met, BS1 from the same AF fact is redundant.
 - **Assessment:** when the applicable specification fixes a numeric bound,
   `ACMG_assess_population_frequency` executes it from the stored observations
-  (`criteria` including `BS1`) and the calculator replays the receipt.
-  Without a specification bound, BS1 is the reasoned comparison above, cited
-  with the source, dataset release, measure, observation IDs and
-  interpretation.
+  (`criteria` including `BS1`) and the calculator evaluates that receipt
+  again; a bound the released wording does not make machine-readable leaves
+  the criterion at `needs_review`, and it is not scored by hand. Without a
+  specification bound, BS1 is the reasoned comparison above, cited with the
+  source, dataset release, measure, observation IDs and interpretation.
 - **Source:** Whiffin et al. 2017 (max credible frequency); specifications
   often fix numeric bounds — use theirs.
 
@@ -929,4 +934,4 @@ Use `assay_type: rna_splicing` for a splice assay and retain stable, pseudonymiz
 
 ## Calculator handoff for population frequency
 
-A met BA1/BS1/PM2 record carries `frequency_observation_ids`, and `variant_context` carries the matching `genomic_id` and `reference_genome`. With a formal `ACMG_assess_population_frequency` receipt, the same receipt goes unchanged into `rule_context.population_frequency_receipt` and the met records take the strengths the receipt gives; the calculator replays the rule and the observation bindings and pauses with `needs_review` on any disagreement. Without a receipt the manual assessment stands, cited with the source, dataset release, measure, observation IDs and frequency interpretation. A simulation receipt is never handed over.
+A met BA1/BS1/PM2 record carries `frequency_observation_ids`, and `variant_context` carries the matching `genomic_id` and `reference_genome`. With the receipt of an `assessed` formal `ACMG_assess_population_frequency` call, the same receipt goes unchanged into `rule_context.population_frequency_receipt` and the met records take the `frequency_observation_ids` and strengths of its `evaluation` rows; the calculator evaluates the assessment again and pauses with `needs_review` on any disagreement (`frequency_receipt_invalid`, `frequency_receipt_evidence_mismatch`, `frequency_criteria_conflict`). Without a receipt the manual assessment stands, cited with the source, dataset release, measure, observation IDs and frequency interpretation. A simulation receipt is never handed over.

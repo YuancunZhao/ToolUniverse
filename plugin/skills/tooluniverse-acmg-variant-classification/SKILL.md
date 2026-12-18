@@ -29,7 +29,8 @@ record.
   `ACMG_calculate_classification` receipt remains the answer of record.
 - A `simulation` receipt from `ACMG_assess_population_frequency` is a draft.
   It never goes into `rule_context.population_frequency_receipt`: the
-  calculator rejects it and pauses with `needs_review`.
+  calculator refuses it as `frequency_receipt_invalid` and pauses with
+  `needs_review`. Only an `assessed` formal result carries a receipt.
 - One assessment, one set of observation identities. The IDs given to
   `ACMG_assess_population_frequency` and those on the met BA1/BS1/PM2 records
   must be the same stored observations; a refetch that returns different data
@@ -289,12 +290,18 @@ and those on the met BA1/BS1/PM2 records must name the same stored
 observations, because the calculator reloads those IDs from the trusted store.
 Within the same assessment, pass the retained `observation_id` and its
 `callset` to `gnomad_get_variant_populations`. Reuse requires the same
-variant, dataset, release, assembly and callset. Set `refresh=true` only
+variant, dataset, release, assembly and callset, and only a dataset whose
+release is pinned can be reused (today gnomad_r4, release 4.1), because a
+pinned release is what makes freshness checkable. Set `refresh=true` only
 when a new lookup is needed. Check `observation_reuse` for the outcome:
-a 429 leaves the fresh lookup unassessed and returns a still-valid old
-`retained_observation` under its original ID. Disclose that failed refresh
-if you use the old observation. When counts change, reassess with the new
-ID. Keep positive control results under diagnostics.
+`outcome` is `unchanged`, `changed` (the new observation is under
+`superseded_by`) or `not_returned` (the prior is kept) after a refresh,
+`observed_at` is when the observation was stored (`null` when the store
+cannot say — it is reported, never estimated) and `checked_at` is when it
+was checked. A 429 leaves the fresh lookup unassessed and returns a
+still-valid old `retained_observation` under its original ID. Disclose
+that failed refresh if you use the old observation. When counts change,
+reassess with the new ID. Keep positive control results under diagnostics.
 Source status is read on the observation itself: only a successful,
 `found` lookup can establish a frequency, and a `degraded`, error or
 non-`found` record never becomes one. For an indel the detectability stays
@@ -304,55 +311,85 @@ generic calculator pauses rather than scoring it.
 **3a. Assess population frequency before scoring it.**
 Call `ACMG_assess_population_frequency(variant_context=..., resolution_id=...,
 frequency_observation_ids=[...])`, or pass `resolution_receipt=...` instead of
-the id. `variant_context` carries the six verified values (`variant`, `gene`,
+the id (when both are passed they must name the same resolution).
+`variant_context` carries the six verified values (`variant`, `gene`,
 `disease`, `inheritance_mode`, `genomic_id`, `reference_genome`);
 `frequency_observation_ids` lists exactly the retained observations, each
 bound to the same `genomic_id` and `reference_genome`; `criteria` selects among
-`PM2`, `BA1` and `BS1` (PM2 alone by default).
+`PM2`, `BA1` and `BS1` (PM2 alone by default). Name only codes the applicable
+rule defines: a code without a usable rule makes the whole assessment
+`needs_review` and no receipt is issued.
 
 Which rule is applied follows the standing precedence: the applicable Released
 CSpec's own frequency rule; then an explicitly named, approved laboratory
 policy given as `policy_ref={policy_id, version}`; without either, the generic
-ACMG/AMP + ClinGen SVI path. An official CSpec precedes a laboratory SOP: when
-the scene is `resolved`, the specification's rule decides and no policy
-overrides it. If that rule cannot be executed from its material, the outcome
-is suspended: the calculator pauses with `frequency_rule_unresolved`, and a
-policy or a generic threshold never gets past it. `mode` is `formal` by
+ACMG/AMP + ClinGen SVI path. An official CSpec precedes a laboratory SOP: a
+`resolved` scene is assessed against the Released CSpec's own frequency rule
+only, and a `policy_ref` sent there is not applied (the result says so in
+`note`); a laboratory policy given in `policy_ref` is consulted only when the
+resolver found `no_applicable_spec`. If the Released rule cannot be executed
+from its material, the outcome is suspended: the assessment returns
+`needs_review` and the calculator pauses with `frequency_rule_unresolved`,
+and a policy or a generic threshold never gets past it. `mode` is `formal` by
 default.
 
-Read `data.assessment_status` and `data.evaluation` (one outcome per requested
-criterion with its `status` and `strength`). When a formal assessment
-completes, copy `data.receipt` unchanged into
-`rule_context.population_frequency_receipt` and give the met BA1/BS1/PM2
-records the same `frequency_observation_ids` and the strengths the receipt
-gives. The calculator does not take the receipt on trust: it replays the rule
-and the observation bindings against the trusted observation store and checks
-every met frequency record. An altered receipt, a met record the receipt does
-not support, or PM2 met beside BA1 or BS1 returns `needs_review` (for example
-`frequency_criteria_conflict`). On that path a frequency conflict is a hard
-stop.
+Read `data.assessment_status` first. **`assessed`**: every requested criterion
+reached a decision and PM2 was not met beside BA1 or BS1; `data.evaluation`
+holds one row per criterion (`status`, `strength`,
+`frequency_observation_ids`, `measurements`, `rule`) and `data.receipt` is
+issued. **`needs_review`**: nothing is scored and no receipt exists; read
+`data.review_reasons` — a scene or resolution that does not bind
+(`cspec_scene_binding_mismatch`, `cspec_applicability_unresolved`), a rule or
+observation that could not be used (`frequency_evidence_incomplete`), PM2 met
+beside BA1 or BS1 (`frequency_criteria_conflict`), a policy that is
+unavailable, invalid or out of scope (`frequency_policy_unavailable`,
+`frequency_policy_invalid`, `frequency_policy_scope_mismatch`), or a request
+that could not be made at all (`frequency_assessment_unavailable`).
+**`manual`**: no Released CSpec applies and no policy was named, so the
+criteria are not scored here; take the generic manual path below.
 
-Without a receipt the generic manual path remains, and it is what you use when
-no approved laboratory policy exists: assess PM2 yourself at Supporting as
-`SVI_REFERENCE.md` describes, keep `frequency_observation_ids` on the met
-record, and cite in `rationale` and `source_refs` the source, the dataset
-release, the measure, the observation IDs and the frequency interpretation.
-The calculator then reports `population_frequency` with an `authority` of type
-`manual`, listing the manual frequency records. There, PM2 marked `met`
-beside a `met` BS1 or BA1 is reported as the informational warning
-`frequency_criteria_conflict`: report it, the classification arithmetic is
-unchanged, and the stand-alone BA1 guards behave as before. A frequency
-conflict blocks only when you opt in with a receipt.
+When a formal assessment returns `assessed`, copy `data.receipt` unchanged
+into `rule_context.population_frequency_receipt` and give the met BA1/BS1/PM2
+records the `frequency_observation_ids` and `strength` of their `evaluation`
+rows. The calculator does not take the receipt on trust: it replays the rule
+and the observation bindings against the trusted observation store and checks
+every met frequency record. A simulation receipt or an altered one is
+`frequency_receipt_invalid`; a met record that disagrees with the verified
+assessment in status, strength or observation IDs is
+`frequency_receipt_evidence_mismatch`; PM2 marked `met` beside BA1 or BS1 is
+`frequency_criteria_conflict`. Each returns `needs_review`, and the generic
+observation and source-fact gates still run with a receipt. On that path a
+frequency conflict is a hard stop.
+
+The generic manual path is what you use when the assessment returned `manual`,
+or was not run because no approved laboratory policy exists: assess PM2
+yourself at Supporting as `SVI_REFERENCE.md` describes, keep
+`frequency_observation_ids` on the met record, and cite in `rationale` and
+`source_refs` the source, the dataset release, the measure, the observation
+IDs and the frequency interpretation. The calculator then reports
+`population_frequency` with an `authority` of type `manual`, listing the
+manual frequency records. There, PM2 marked `met` beside a `met` BS1 or BA1
+is reported as the informational warning `frequency_criteria_conflict`:
+report it, the classification arithmetic is unchanged, and the stand-alone
+BA1 guards behave as before. A frequency conflict blocks only when you opt
+in with a receipt.
+
+A laboratory policy acts formally only when it is approved: it comes from the
+registry directory the deployment owner configures
+(`TOOLUNIVERSE_FREQUENCY_POLICY_DIR`; none is configured by default), carries
+its SOP source, version, scope and a recorded clinical review and approval,
+and is named explicitly in `policy_ref`.
 
 `mode="simulation"` with a `policy_ref` shows how a policy would change the
-outcome. Its receipt is a draft: it never enters
+outcome; the result is marked `simulation: true` with a `disclosure`. Its
+receipt is a draft: it never enters
 `rule_context.population_frequency_receipt`, and a simulation is reported as a
 sensitivity comparison beside the formal result, never as its basis. The
 bundled policies `lab.ad.strict` and `lab.ad.reduced_penetrance` (version
-`1.0`) are **Draft** laboratory SOP thresholds: unconfirmed, not enabled by
-default, and for simulation only. A laboratory policy acts formally only
-after separate approval, with its SOP source, version and scope on record and
-its `policy_id` and `version` named explicitly in `policy_ref`.
+`1.0`) are **Draft**, unapproved laboratory SOP examples written for
+autosomal dominant scenes only: simulation only, not enabled by default.
+Naming one in `formal` mode, at another version or for another inheritance
+mode returns `frequency_policy_scope_mismatch`.
 
 **3b. ClinVar submissions are someone else's assertion.** Call
 `ClinVar_get_submitted_records` with the bare numeric variation ID, or an
@@ -371,9 +408,13 @@ criterion, and a somatic or oncogenicity row is routed to the somatic
 workflow, not averaged into this one.
 
 Use `data.requested_accession`, `data.returned_accession`,
-`data.current_accession` and `data.record_status` to label the version returned by ClinVar_get_variant_details. A request with no version prefers the verified current
-record. An explicitly versioned request returns that version, with its
-own review status and last evaluation date. A versioned record is
+`data.current_accession` and `data.record_status` to label the version
+returned by `ClinVar_get_variant_details`. A request with no version prefers
+the verified current record. An explicitly versioned request returns that
+version, with its own review status and last evaluation date; it leaves
+`genes`, `obj_type`, `chromosome`, `location` and `condition_xrefs` blank on
+purpose (`snapshot_note`), so read those from the current record, never from
+the snapshot. A versioned record is
 `historical` when ClinVar independently confirms a higher current version.
 When the current version cannot be verified, use `unknown` and cite the
 returned accession. A response that disagrees with the requested version
@@ -725,7 +766,10 @@ Report the population-frequency basis from what the calculator returned in
 `population_frequency`: a receipt, with its authority and the `policy_id` and
 `version` when a laboratory policy was used, or `manual`, with the source,
 dataset release, measure, observation IDs and frequency interpretation you
-cited. Report a `frequency_criteria_conflict` warning beside the frequency
+cited. A `needs_review` assessment is reported by its `review_reasons`, and an
+observation served again is reported with its reuse age (`observed_at`,
+`checked_at`), including a failed refresh. Report a
+`frequency_criteria_conflict` warning beside the frequency
 criteria it names, and say whether it warned on the manual path or paused on a
 receipt. Report a simulation only as a labelled sensitivity comparison, naming
 the policy and version, never as the basis of the classification. A preflight
@@ -752,7 +796,7 @@ not performing this workflow's classification.
 | CSpec | `ClinGen_resolve_cspec` (current or explicitly historical snapshot), `ClinGen_search_cspec` (inspect candidates only; never a substitute for the resolver receipt), `get_webpage_text_from_url` (same-version official page/attachments) |
 | Gene–disease–inheritance scene | `ACMG_check_gene_disease_scene` after the step-2 resolution and before any generic route; only its `conflict` reaches `blocking_issues` |
 | Worksheet | `ACMG_prepare_evidence` from the step-2 receipt; `applicable_rules_complete` set only after the review |
-| Frequency | `gnomad_get_variant_populations(include_frequency_evidence=true)`, `gnomad_get_site_allele_number` (per-callset site allele number; interpretability, not frequency), `gnomad_search_variants`, `gnomad_get_variant`, `gnomad_get_gene_constraints`, `MyVariant_query_variants` |
+| Frequency | `gnomad_get_variant_populations(include_frequency_evidence=true)` (a stored observation is reused by `observation_id` and fetched again only with `refresh=true`), `gnomad_get_site_allele_number` (per-callset site allele number; interpretability, not frequency), `gnomad_search_variants`, `gnomad_get_variant`, `gnomad_get_gene_constraints`, `MyVariant_query_variants` |
 | Population frequency assessment | `ACMG_assess_population_frequency` once the observations are stored, with the same observation IDs the calculator will check; only a formal receipt is carried |
 | Predictions | `MyVariant_query_variants` (REVEL/CADD/AlphaMissense/SpliceAI), `EnsemblVEP_annotate_hgvs` |
 | Clinical DBs | `ClinVar_search_variants`, `ClinVar_get_variant_details`, `ClinVar_get_submitted_records` (per-submitter rows, typed), `civic_get_variants_by_gene`, `ClinGen_get_variant_classifications` (VCEP-classified variants) |

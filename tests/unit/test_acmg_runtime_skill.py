@@ -644,3 +644,169 @@ def test_report_template_and_reporting_carry_the_scene_check():
         "never appears as a blocker or as a confirmation",
     ):
         assert marker in _flat_skill(), marker
+
+
+# --------------------------------------------------------------------------- #
+# DSH3 fields and failure handling: the assessor's outcomes, the calculator's
+# refusals and the reuse record are all read by name, so the skill names the
+# codes the runtime issues and none that it does not.
+# --------------------------------------------------------------------------- #
+def _flat_svi():
+    return " ".join((SPECIALIST / "SVI_REFERENCE.md").read_text().split())
+
+
+# Every reason the skill hands to a reader, each explained where it is named.
+DOCUMENTED_REVIEW_REASONS = (
+    "cspec_scene_binding_mismatch",
+    "cspec_applicability_unresolved",
+    "frequency_evidence_incomplete",
+    "frequency_criteria_conflict",
+    "frequency_policy_unavailable",
+    "frequency_policy_invalid",
+    "frequency_policy_scope_mismatch",
+    "frequency_assessment_unavailable",
+    "frequency_receipt_invalid",
+    "frequency_receipt_evidence_mismatch",
+)
+
+
+def test_every_reason_the_skill_names_is_one_the_runtime_issues():
+    """A reason no tool emits would send a reader after a failure that cannot
+    happen, and past the one that did."""
+    from tooluniverse.acmg_population_frequency import REVIEW_REASONS
+
+    text, svi = _flat_skill(), _flat_svi()
+    for code in DOCUMENTED_REVIEW_REASONS:
+        assert code in REVIEW_REASONS, code
+        assert code in text, code
+    # The calculator's own pause for a Released rule that cannot be executed.
+    assert "pauses with `frequency_rule_unresolved`" in text
+    assert "`frequency_rule_unresolved`" in svi
+
+
+def test_skill_reads_the_three_assessment_outcomes():
+    """`assessed`, `needs_review` and `manual` each have one stated action."""
+    from tooluniverse.acmg_population_frequency import ASSESSMENT_STATUSES
+
+    text = _flat_skill()
+    for status in ASSESSMENT_STATUSES:
+        assert f"**`{status}`**" in text, status
+    for marker in (
+        # assessed: the row a met record is copied from, and the receipt.
+        "(`status`, `strength`, `frequency_observation_ids`, `measurements`, "
+        "`rule`) and `data.receipt` is issued",
+        # needs_review: nothing scored, no receipt, the reasons to read.
+        "**`needs_review`**: nothing is scored and no receipt exists; read "
+        "`data.review_reasons`",
+        # manual: scored on the generic path instead.
+        "**`manual`**: no Released CSpec applies and no policy was named, so "
+        "the criteria are not scored here",
+        "the `frequency_observation_ids` and `strength` of their `evaluation` "
+        "rows",
+        "A simulation receipt or an altered one is `frequency_receipt_invalid`",
+        "the generic observation and source-fact gates still run with a receipt",
+        "Only an `assessed` formal result carries a receipt.",
+    ):
+        assert marker in text, marker
+
+
+def test_skill_states_when_a_policy_is_consulted_and_how_a_draft_is_refused():
+    """An approved policy acts only where no specification applies, and the
+    bundled drafts never act; the skill names the answer that says so."""
+    from tooluniverse.acmg_population_frequency import (
+        DRAFT_POLICIES,
+        POLICY_DIR_ENV,
+    )
+
+    text = _flat_skill()
+    for marker in (
+        "a `policy_ref` sent there is not applied (the result says so in `note`)",
+        (
+            "a laboratory policy given in `policy_ref` is consulted only when "
+            "the resolver found `no_applicable_spec`"
+        ),
+        f"(`{POLICY_DIR_ENV}`; none is configured by default)",
+        "a recorded clinical review and approval",
+        "the result is marked `simulation: true` with a `disclosure`",
+        "written for autosomal dominant scenes only",
+        (
+            "Naming one in `formal` mode, at another version or for another "
+            "inheritance mode returns `frequency_policy_scope_mismatch`"
+        ),
+        "Name only codes the applicable rule defines",
+        "(when both are passed they must name the same resolution)",
+    ):
+        assert marker in text, marker
+    for draft in DRAFT_POLICIES:
+        assert f"`{draft}`" in text, draft
+
+
+def test_skill_reads_the_reuse_record_and_the_pinned_release():
+    """`observation_reuse` is read by its fields, and the one reusable dataset
+    is the one the runtime pins."""
+    from tooluniverse.gnomad_tool import PINNED_DATASET_RELEASES
+
+    text = _flat_skill()
+    ((dataset, release),) = PINNED_DATASET_RELEASES.items()
+    assert f"(today {dataset}, release {release})" in text
+    for marker in (
+        "`outcome` is `unchanged`, `changed` (the new observation is under "
+        "`superseded_by`) or `not_returned` (the prior is kept) after a refresh",
+        (
+            "`observed_at` is when the observation was stored (`null` when the "
+            "store cannot say — it is reported, never estimated) and "
+            "`checked_at` is when it was checked"
+        ),
+        "reused by `observation_id` and fetched again only with `refresh=true`",
+        "reported with its reuse age (`observed_at`, `checked_at`), including a "
+        "failed refresh",
+    ):
+        assert marker in text, marker
+
+
+def test_skill_says_which_fields_a_pinned_clinvar_snapshot_leaves_blank():
+    """The blank legacy fields are the ones the tool's own `snapshot_note` names."""
+    from tooluniverse.clinvar_tool import _PINNED_VIEW_NOTE
+
+    text = _flat_skill()
+    assert (
+        "blank on purpose (`snapshot_note`), so read those from the current "
+        "record, never from the snapshot"
+    ) in text
+    for field in ("genes", "obj_type", "chromosome", "location", "condition_xrefs"):
+        assert f"`{field}`" in text, field
+        assert field in _PINNED_VIEW_NOTE, field
+
+
+def test_tool_info_is_shown_as_the_single_tool_string_call():
+    """One name per `get_tool_info` call, as a string: the form the acceptance
+    verifier exercises against the live compact MCP server."""
+    text = _flat_skill()
+    assert '`get_tool_info(tool_names="ACMG_get_workflow_info")`' in text
+    assert 'get_tool_info(tool_names="ACMG_calculate_classification")' in text
+    assert "one tool name per `get_tool_info` call" in text
+    assert "tool_names=[" not in text
+
+
+def test_svi_reference_agrees_with_the_skill_on_receipts_and_refusals():
+    """The reference and the skill say the same thing about when a receipt
+    exists and which answer refuses it."""
+    for marker in (
+        "consulted only when no specification applies",
+        "returns a receipt only when the assessment is `assessed`",
+        "the calculator refuses (`frequency_receipt_invalid`)",
+        (
+            "naming one in `formal` mode or for another inheritance mode "
+            "returns `frequency_policy_scope_mismatch`"
+        ),
+        (
+            "a bound the released wording does not make machine-readable leaves "
+            "the criterion at `needs_review`, and it is not scored by hand"
+        ),
+        "the receipt of an `assessed` formal `ACMG_assess_population_frequency` call",
+        (
+            "(`frequency_receipt_invalid`, `frequency_receipt_evidence_mismatch`, "
+            "`frequency_criteria_conflict`)"
+        ),
+    ):
+        assert marker in _flat_svi(), marker
