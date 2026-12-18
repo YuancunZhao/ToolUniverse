@@ -33,7 +33,10 @@ pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# Independent non-KMT2D, non-P3EGS JATS fixture (BRCA1/PARP inhibitor phase-3 trial).
+# Independent non-KMT2D, non-P3EGS JATS fixture (BRCA1/PARP inhibitor phase-3
+# trial). The article is invented. ``INDEPENDENT_PMCID`` is only the key the
+# mocked HTTP layer answers for: it is a real, unrelated PMC article, and nothing
+# below describes it. No request leaves the process.
 INDEPENDENT_PMCID = "PMC9999001"
 INDEPENDENT_JATS_XML = (
     """<?xml version="1.0" encoding="UTF-8"?>
