@@ -2389,6 +2389,81 @@ def test_a_released_rule_binds_one_exact_observation_or_stops(
     assert "strength" not in row or row["strength"] is None
 
 
+@pytest.mark.parametrize(
+    "fields, reason",
+    [
+        ({"genome": "GRCh37"}, "frequency_observation_assembly_mismatch"),
+        (
+            {"source": {"api_url": "https://populations.example.org/api"}},
+            "frequency_observation_provider_unsupported",
+        ),
+        ({"source": None}, "frequency_observation_provider_unsupported"),
+    ],
+)
+def test_an_observation_of_another_assembly_or_provider_is_refused_before_any_rule(
+    tmp_path, fields, reason
+):
+    # A provider this assessor cannot interpret is indeterminate: it is never
+    # read as the absence of the variant.
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", PM2_RARE, None)]
+    )
+    observation_id = _observation(variant="1-1000000-A-G", **dict(COMMON, **fields))
+    result = assess_population_frequency(
+        _request(GN900, resolution_id, [observation_id])
+    )
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "evaluation" not in result["data"] and "receipt" not in result["data"]
+    assert _reasons(result) == [reason]
+    assert result["data"]["review_reasons"][0]["affected_criteria"] == ["PM2"]
+
+
+def test_an_unsupported_observation_kind_is_refused(tmp_path):
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", PM2_RARE, None)]
+    )
+    other = _observation(
+        ac=0, an=1_000_000, variant="1-1000000-A-G", observation_kind="carrier_screen"
+    )
+    result = assess_population_frequency(_request(GN900, resolution_id, [other]))
+    assert _reasons(result) == ["frequency_observation_provider_unsupported"]
+
+
+def test_legacy_frequency_rule_material_is_used_when_no_page_is_stored(tmp_path):
+    def legacy_rules(material):
+        material.pop("official_page")
+        text = "gnomAD v4.1 joint AF <= 0.00001"
+        material["frequency_rules"] = {
+            "PM2": {
+                "spec_id": GN905[0],
+                "version": GN905[1],
+                "rule_set_id": GN905[2],
+                "strength": "Supporting",
+                "text": text,
+                "source_location": f"{GN905_PAGE_URL}#ruleSet-{GN905[2]}-PM2",
+                "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            }
+        }
+
+    rule = [("PM2", "Supporting", PM2_RARE, None)]
+    observation_id = _observation(ac=1, an=1_000_000, variant="1-1000000-A-G")
+    resolution_id = _released_resolution(tmp_path, rule, edit=legacy_rules)
+    result = assess_population_frequency(
+        _request(GN900, resolution_id, [observation_id])
+    )
+    assert _row(result, "PM2")["status"] == "met"
+
+    def other_identity(material):
+        legacy_rules(material)
+        material["frequency_rules"]["PM2"]["spec_id"] = "GN999"
+
+    drifted = _released_resolution(tmp_path, rule, edit=other_identity)
+    result = assess_population_frequency(_request(GN900, drifted, [observation_id]))
+    row = _row(result, "PM2")
+    assert row["status"] == "needs_review"
+    assert row["rule"]["resolution_status"] == "unresolved"
+
+
 def test_two_observations_for_one_rule_are_ambiguous_not_a_choice(tmp_path):
     resolution_id = _released_resolution(
         tmp_path, [("PM2", "Supporting", PM2_RARE, None)]
@@ -2759,6 +2834,41 @@ def test_a_not_met_row_tolerates_unscored_evidence_but_not_a_met_record(tmp_path
     assert _codes(_validate(issued, claimed)) == [
         "frequency_criteria_conflict",
         "frequency_receipt_evidence_mismatch",
+    ]
+
+
+def test_the_site_receipt_that_verified_absence_is_bound_into_the_evidence(tmp_path):
+    absent = _observation(
+        ac=None,
+        an=None,
+        lookup_status="not_found",
+        filters=None,
+        callset="genome",
+        coverage=_coverage(31, callset="genome"),
+    )
+    covered = _site_receipt(an=800000, callset="genome")
+    resolution_id = _write_snapshot(tmp_path, CDH1)
+    result = assess_population_frequency(
+        _request(CDH1, resolution_id, [absent, covered])
+    )
+    issued = {
+        "result": result,
+        "context": CDH1,
+        "observation_id": absent,
+        "snapshot": load_cspec_snapshot(resolution_id),
+    }
+    row = _row(result, "PM2")
+    assert row["status"] == "met"
+    assert row["frequency_observation_ids"] == sorted([absent, covered])
+    assert _validate(issued, _evidence_for(result)) == []
+    # Citing the frequency observation without the receipt that proved absence
+    # disagrees with the verified assessment, and the legacy gate agrees: a bare
+    # not_found cannot prove absence.
+    assert _codes(
+        _validate(issued, [_record("PM2", "met", "Supporting", [absent])])
+    ) == [
+        "frequency_receipt_evidence_mismatch",
+        "frequency_observation_unverified_absence",
     ]
 
 
