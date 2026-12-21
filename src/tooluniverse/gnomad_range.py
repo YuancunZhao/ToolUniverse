@@ -330,9 +330,7 @@ class RangeSource:
             with path.open("rb") as f:
                 index = f.read(8 * 1024 * 1024 + 1)
         except (FileNotFoundError, TimeoutError) as exc:
-            raise AlleleNumberSourceError(
-                "range_index_unavailable", outcome="unavailable"
-            ) from exc
+            return self._fallback(callset, label, pos, read, exc)
         digest = hashlib.sha256(index).hexdigest()
         if (
             not index
@@ -346,6 +344,28 @@ class RangeSource:
             integrity="pinned generation, index and group SHA-256, BGZF CRC",
         )
         return _indexed_row(read, index, size, columns, label, pos)
+
+    def _fallback(self, callset, label, pos, read, exc):
+        from .gnomad_bisection import lookup_by_bisection
+
+        info = self.attempts[callset]
+        info.update(
+            path="C",
+            fallback_reason="index_missing"
+            if isinstance(exc, FileNotFoundError)
+            else "index_timeout",
+        )
+        spec = OBJECTS[callset]
+        self.provenance[callset].update(
+            method="bgzf_bisection",
+            integrity="pinned generation, object ETag and BGZF CRC; no independent group digest",
+        )
+        row = lookup_by_bisection(
+            read, spec["official_size_bytes"], spec["columns"], LABELS, label, pos
+        )
+        if row is None or row["an"] <= 0:
+            info["needs_review"] = True
+        return row
 
 
 def valid_remote_receipt(observation):
@@ -371,7 +391,7 @@ def valid_remote_receipt(observation):
             "index_sha256"
         ] != INDEX_DIGESTS.get(callset):
             return False
-    else:
+    elif source.get("method") != "bgzf_bisection" or "index_sha256" in source:
         return False
     try:
         chrom, pos, ref, alt = parse_variant_id(observation.get("variant_id") or "")
