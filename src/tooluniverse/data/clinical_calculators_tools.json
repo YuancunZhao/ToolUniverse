@@ -3631,15 +3631,30 @@
     "parameter": {
       "type": "object",
       "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Pass the ACMG_calculate_classification request either wrapped as {\"request\": {...}} or as the calculator's own four top-level fields. Supplied together, the two shapes must carry the same content: a field that differs is rejected with conflicting_request_forms and neither shape is preflighted.",
       "properties": {
         "request": {
           "type": "object",
           "description": "Full ACMG_calculate_classification request to preflight. Nested errors are collected in the response."
+        },
+        "variant_context": {
+          "type": "object",
+          "description": "Calculator-shaped alternative to request: the same variant_context ACMG_calculate_classification takes."
+        },
+        "rule_context": {
+          "type": "object",
+          "description": "Calculator-shaped alternative to request: the same rule_context ACMG_calculate_classification takes."
+        },
+        "evidence": {
+          "type": "array",
+          "description": "Calculator-shaped alternative to request: the same evidence list ACMG_calculate_classification takes. Its problems are collected in the response, not refused here."
+        },
+        "blocking_issues": {
+          "type": "array",
+          "description": "Calculator-shaped alternative to request: the same blocking_issues list ACMG_calculate_classification takes."
         }
-      },
-      "required": [
-        "request"
-      ]
+      }
     },
     "fields": {
       "calculator": "acmg_validate_evidence"
@@ -3662,6 +3677,14 @@
         },
         "error": {
           "type": "string"
+        },
+        "error_code": {
+          "type": "string",
+          "description": "With status error: invalid_request when no request shape was passed, or conflicting_request_forms when request and the top-level fields disagree."
+        },
+        "error_details": {
+          "type": "object",
+          "description": "With status error: the refusal's fields and next_steps."
         }
       }
     }

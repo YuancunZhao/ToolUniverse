@@ -9,7 +9,11 @@ from ._shared_client import get_shared_client
 
 
 def ACMG_validate_evidence(
-    request: dict[str, Any],
+    request: Optional[dict[str, Any]] = None,
+    variant_context: Optional[dict[str, Any]] = None,
+    rule_context: Optional[dict[str, Any]] = None,
+    evidence: Optional[list[Any]] = None,
+    blocking_issues: Optional[list[Any]] = None,
     *,
     stream_callback: Optional[Callable[[str], None]] = None,
     use_cache: bool = False,
@@ -22,6 +26,14 @@ def ACMG_validate_evidence(
     ----------
     request : dict[str, Any]
         Full ACMG_calculate_classification request to preflight. Nested errors are co...
+    variant_context : dict[str, Any]
+        Calculator-shaped alternative to request: the same variant_context ACMG_calcu...
+    rule_context : dict[str, Any]
+        Calculator-shaped alternative to request: the same rule_context ACMG_calculat...
+    evidence : list[Any]
+        Calculator-shaped alternative to request: the same evidence list ACMG_calcula...
+    blocking_issues : list[Any]
+        Calculator-shaped alternative to request: the same blocking_issues list ACMG_...
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False
@@ -36,7 +48,17 @@ def ACMG_validate_evidence(
     # Handle mutable defaults to avoid B006 linting error
 
     # Strip None values so optional parameters don't trigger schema validation errors
-    _args = {k: v for k, v in {"request": request}.items() if v is not None}
+    _args = {
+        k: v
+        for k, v in {
+            "request": request,
+            "variant_context": variant_context,
+            "rule_context": rule_context,
+            "evidence": evidence,
+            "blocking_issues": blocking_issues,
+        }.items()
+        if v is not None
+    }
     return get_shared_client().run_one_function(
         {
             "name": "ACMG_validate_evidence",
