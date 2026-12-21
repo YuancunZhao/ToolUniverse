@@ -33,9 +33,11 @@ from tooluniverse.cspec_runtime import (
 )
 from tooluniverse.frequency_evidence import (
     build_allele_number_observation,
+    load_frequency_observation,
     store_frequency_observation,
 )
 from tooluniverse.gnomad_allele_number import OFFICIAL_ALL_SITES_RELEASES, detectability
+from tooluniverse.gnomad_tool import GNOMAD_SELF_TEST_CACHE, gnomADGetVariantPopulations
 
 pytestmark = pytest.mark.unit
 
@@ -619,6 +621,15 @@ def _isolated(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(requests.Session, "request", _no_network)
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _control_cache():
+    """The miss receipts below are written by the real populations tool, whose
+    positive-control cache is module level; keep its state out of other tests."""
+    GNOMAD_SELF_TEST_CACHE.clear()
+    yield
+    GNOMAD_SELF_TEST_CACHE.clear()
 
 
 CDH1_PAGE_URL = f"{REGISTRY}/GN007?version=3.1"
@@ -2995,6 +3006,395 @@ def test_a_receipt_reproduces_and_reissues_identically_in_another_process(tmp_pa
     assert out["reasons"] == []
     assert out["same"] is True
     assert out["reissued"] == issued["result"]["data"]["receipt"]
+
+
+# --- Miss receipts as the populations tool writes them, paired per observation
+#
+# `gnomad_get_variant_populations(include_frequency_evidence=true)` writes a
+# typed `not_found` observation per applicable callset on a verified miss. The
+# tests below cite those receipts exactly as the public tool writes them --
+# through its `run`, with HTTP scripted -- so producer and consumer are held
+# together by one regression. Pairing is strict and per observation: a miss is
+# verified only by a site receipt of the same allele, dataset, release,
+# assembly and callset, from the official all-sites source.
+
+GN900_VARIANT = "1-1000000-A-G"
+EXOME_PM2 = "gnomAD v4.1 exome AF \u2264 0.00001"
+GENOME_PM2 = "gnomAD v4.1 genome AF \u2264 0.00001"
+MISS_BODY = {"errors": [{"message": "Variant not found"}], "data": {"variant": None}}
+_NO_SOURCE = object()
+
+
+class _Reply:
+    def __init__(self, payload, status_code=200):
+        self.payload = payload
+        self.status_code = status_code
+        self.url = GNOMAD
+        self.text = ""
+        self.headers = {}
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.payload
+
+
+def _miss_receipts(variant=GN900_VARIANT, callset=None, dataset="gnomad_r4"):
+    """The miss receipts `gnomad_get_variant_populations` writes, by callset."""
+    tool = gnomADGetVariantPopulations(
+        {
+            "type": "gnomADGetVariantPopulations",
+            "name": "gnomad_get_variant_populations",
+            "parameter": {
+                "type": "object",
+                "properties": {"variant_id": {"type": "string"}},
+                "required": ["variant_id"],
+            },
+        }
+    )
+    # A passed control is remembered, so the one scripted reply is the
+    # business call: gnomAD's explicit, unaccompanied miss.
+    GNOMAD_SELF_TEST_CACHE.store((GNOMAD, dataset, "GRCh38"), {"passed": True})
+    tool.session.post = lambda *_args, **_kwargs: _Reply(MISS_BODY)
+    tool.session.request = lambda *_args, **_kwargs: _Reply(MISS_BODY)
+    arguments = {
+        "variant_id": variant,
+        "dataset": dataset,
+        "include_frequency_evidence": True,
+    }
+    if callset is not None:
+        arguments["callset"] = callset
+    result = tool.run(arguments)
+    assert result["status"] == "error", result
+    assert result["lookup_status"] == "not_found", result
+    return {o["callset"]: o["observation_id"] for o in result["frequency_evidence"]}
+
+
+def _official_source(callset, **overrides):
+    """The `source` block gnomad_get_site_allele_number writes for a callset
+    read from an official all-sites copy."""
+    official = OFFICIAL_ALL_SITES_RELEASES["4.1"]["callsets"][callset]
+    source = {
+        "kind": "preindexed_all_sites",
+        "provider": "gnomAD",
+        "manifest_kind": "official",
+        "release": "4.1",
+        "dataset": "gnomad_r4",
+        "callset": callset,
+        "reference_genome": "GRCh38",
+        "source_url": official["source_url"],
+    }
+    source.update(overrides)
+    return source
+
+
+def _site(
+    *,
+    an=800000,
+    callset="genome",
+    variant=GN900_VARIANT,
+    alt_status="not_found",
+    source=_NO_SOURCE,
+    **overrides,
+):
+    """Persist a site allele-number receipt; ``overrides`` edit the stored record.
+
+    From the official all-sites release unless ``source`` gives the block to
+    write instead (``None`` for none at all).
+    """
+    chrom, pos, ref, alt = variant.split("-")
+    if source is _NO_SOURCE:
+        source = _official_source(callset)
+    observation = build_allele_number_observation(
+        locus=f"chr{chrom}:{pos}",
+        chrom=chrom,
+        pos=int(pos),
+        dataset="gnomad_r4",
+        dataset_release="4.1",
+        reference_genome="GRCh38",
+        callset=callset,
+        an=an,
+        an_status="positive" if an else "zero",
+        alternate_status=alt_status,
+        variant_id=variant,
+        detectability=detectability(ref, alt),
+        source=source,
+    )
+    observation.update(overrides)
+    return store_frequency_observation(observation)
+
+
+@pytest.mark.parametrize(
+    "callset, other, words",
+    [("exome", "genome", EXOME_PM2), ("genome", "exome", GENOME_PM2)],
+)
+def test_a_tool_written_miss_verifies_pm2_only_beside_its_own_callsets_site_receipt(
+    tmp_path, callset, other, words
+):
+    """Producer to consumer: the miss receipt the tool writes, cited with the
+    site receipt of the same callset, verifies PM2. Cited with the other
+    callset's receipt -- in either direction -- it verifies nothing."""
+    resolution_id = _released_resolution(tmp_path, [("PM2", "Supporting", words, None)])
+    miss = _miss_receipts(callset=callset)[callset]
+    stored = load_frequency_observation(miss)
+    assert stored["lookup_status"] == "not_found"
+    assert (stored["ac"], stored["an"], stored["af"]) == (None, None, None)
+
+    same = _site(callset=callset)
+    result = assess_population_frequency(_request(GN900, resolution_id, [miss, same]))
+    row = _row(result, "PM2")
+    assert result["data"]["assessment_status"] == "assessed"
+    assert row["status"] == "met"
+    assert row["measurements"][0]["basis"] == "verified_absence"
+    assert row["frequency_observation_ids"] == sorted([miss, same])
+
+    # The receipt of the other callset does not fill in.
+    elsewhere = _site(callset=other)
+    result = assess_population_frequency(
+        _request(GN900, resolution_id, [miss, elsewhere])
+    )
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert "receipt" not in result["data"]
+    row = _row(result, "PM2")
+    assert row["status"] == "needs_review"
+    assert row["measurements"][0]["reason"] == "absence_unverified"
+
+    # Both receipts cited: the one that pairs verifies, the other is not cited.
+    result = assess_population_frequency(
+        _request(GN900, resolution_id, [miss, same, elsewhere])
+    )
+    row = _row(result, "PM2")
+    assert row["status"] == "met"
+    assert row["frequency_observation_ids"] == sorted([miss, same])
+
+    # The other direction: a miss of the other callset is not the callset the
+    # rule asks for, whatever receipt is cited beside it.
+    other_miss = _miss_receipts(callset=other)[other]
+    result = assess_population_frequency(
+        _request(GN900, resolution_id, [other_miss, same])
+    )
+    row = _row(result, "PM2")
+    assert row["status"] == "needs_review"
+    assert row["measurements"][0]["reason"] == "required_frequency_missing_or_ambiguous"
+
+
+def test_a_tool_written_joint_miss_is_verified_by_no_site_receipt(tmp_path):
+    """The joint callset has no all-sites file. Its miss, cited with an exome
+    and a genome receipt both, stays unverified: receipts do not add up across
+    callsets. The caller asks for the miss of the callset whose receipt they hold."""
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", PM2_RARE, None)]
+    )
+    receipts = _miss_receipts()
+    assert sorted(receipts) == ["exome", "genome", "joint"]
+    exome, genome = _site(callset="exome"), _site(callset="genome")
+
+    result = assess_population_frequency(
+        _request(GN900, resolution_id, [receipts["joint"], exome, genome])
+    )
+    row = _row(result, "PM2")
+    assert row["status"] == "needs_review"
+    assert row["measurements"][0]["reason"] == "absence_unverified"
+
+    # A bare miss, and a site receipt with no miss at all, score nothing.
+    bare = assess_population_frequency(_request(GN900, resolution_id, [receipts["joint"]]))
+    assert _row(bare, "PM2")["measurements"][0]["reason"] == "absence_unverified"
+    alone = assess_population_frequency(_request(GN900, resolution_id, [exome]))
+    assert _row(alone, "PM2")["measurements"][0]["reason"] == (
+        "required_frequency_missing_or_ambiguous"
+    )
+
+
+@pytest.mark.parametrize(
+    "label, overrides",
+    [
+        ("a zero AN under a positive status", {"an": 0}),
+        ("a missing AN under a positive status", {"an": None}),
+        ("an unverified absence", {"alternate_status": "unavailable"}),
+        ("a non-positive status", {"an_status": "zero"}),
+        ("an allele the per-base number cannot speak for", {"detectability": detectability("A", "AG")}),
+    ],
+)
+def test_a_site_receipt_that_is_not_a_positive_covered_absence_of_this_allele_verifies_nothing(
+    tmp_path, label, overrides
+):
+    """Whatever else it says, a receipt verifies the miss only by being a
+    positive, covered, verified absence of the same allele and callset."""
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", GENOME_PM2, None)]
+    )
+    miss = _miss_receipts(callset="genome")["genome"]
+    site = _site(callset="genome", **overrides)
+
+    result = assess_population_frequency(_request(GN900, resolution_id, [miss, site]))
+
+    row = _row(result, "PM2")
+    assert row["status"] == "needs_review", label
+    assert row["measurements"][0]["reason"] == "absence_unverified", label
+
+
+def test_a_site_receipt_of_another_allele_is_refused_before_any_rule_runs(tmp_path):
+    """A receipt about another allele is not an unverified absence of this one;
+    it is not evidence for this variant at all."""
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", GENOME_PM2, None)]
+    )
+    miss = _miss_receipts(callset="genome")["genome"]
+
+    result = assess_population_frequency(
+        _request(
+            GN900,
+            resolution_id,
+            [miss, _site(callset="genome", variant_id="1-2000000-A-G")],
+        )
+    )
+
+    assert result["data"]["assessment_status"] == "needs_review"
+    assert _reasons(result) == ["frequency_observation_variant_mismatch"]
+    assert "evaluation" not in result["data"]
+
+
+@pytest.mark.parametrize(
+    "label, source",
+    [
+        ("no source at all", None),
+        ("a fixture source", _official_source("genome", manifest_kind="fixture")),
+        (
+            "a fabricated object url",
+            _official_source("genome", source_url="https://example.invalid/sites.tsv.bgz"),
+        ),
+        ("another release", _official_source("genome", release="4.0")),
+        ("another dataset", _official_source("genome", dataset="gnomad_r3")),
+        ("another assembly", _official_source("genome", reference_genome="GRCh37")),
+        ("another callset", _official_source("exome")),
+        ("another kind of source", _official_source("genome", kind="http_range_remote")),
+        ("an empty source", {}),
+    ],
+)
+def test_a_site_receipt_of_an_untrusted_source_refuses_the_assessment(
+    tmp_path, label, source
+):
+    """A fixture, a fabricated or mismatched source, or none at all: the
+    receipt is indeterminate, never an absence, and nothing is scored."""
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", GENOME_PM2, None)]
+    )
+    miss = _miss_receipts(callset="genome")["genome"]
+
+    result = assess_population_frequency(
+        _request(
+            GN900,
+            resolution_id,
+            [miss, _site(callset="genome", source=source)],
+        )
+    )
+
+    assert result["data"]["assessment_status"] == "needs_review", label
+    assert _reasons(result) == ["frequency_observation_provider_unsupported"], label
+    assert "receipt" not in result["data"]
+
+
+@pytest.mark.parametrize(
+    "label, overrides, source, reason",
+    [
+        (
+            "another release",
+            {"dataset_release": "4.0"},
+            _official_source("genome", release="4.0"),
+            "frequency_observation_provider_unsupported",
+        ),
+        (
+            "another dataset",
+            {"dataset": "gnomad_r3"},
+            _official_source("genome", dataset="gnomad_r3"),
+            "frequency_observation_provider_unsupported",
+        ),
+        (
+            "another assembly",
+            {"reference_genome": "GRCh37"},
+            _official_source("genome", reference_genome="GRCh37"),
+            "frequency_observation_assembly_mismatch",
+        ),
+    ],
+)
+def test_a_site_receipt_whose_record_names_another_release_dataset_or_assembly_is_refused(
+    tmp_path, label, overrides, source, reason
+):
+    """Even a source consistent with the record is refused when the record
+    itself is not the official release: 4.0 has no all-sites file, and the
+    4.1 files are gnomad_r4 on GRCh38."""
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", GENOME_PM2, None)]
+    )
+    miss = _miss_receipts(callset="genome")["genome"]
+
+    result = assess_population_frequency(
+        _request(
+            GN900,
+            resolution_id,
+            [miss, _site(callset="genome", source=source, **overrides)],
+        )
+    )
+
+    assert result["data"]["assessment_status"] == "needs_review", label
+    assert _reasons(result) == [reason], label
+
+
+def test_an_indel_miss_from_the_tool_pauses_pm2_even_beside_an_indel_site_receipt(
+    tmp_path,
+):
+    """The miss receipt carries the tool's own detectability, and a per-base
+    allele number cannot show an indel was callable."""
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", GENOME_PM2, None)]
+    )
+    indel = "1-1000000-A-AG"
+    miss = _miss_receipts(variant=indel, callset="genome")["genome"]
+    assert load_frequency_observation(miss)["detectability"]["allele_specific"] is False
+    context = dict(GN900, genomic_id=indel)
+
+    result = assess_population_frequency(_request(context, resolution_id, [miss]))
+    assert _row(result, "PM2")["measurements"][0]["reason"] == "uncertain_detectability"
+
+    site = _site(callset="genome", variant=indel)
+    result = assess_population_frequency(_request(context, resolution_id, [miss, site]))
+    row = _row(result, "PM2")
+    assert row["status"] == "needs_review"
+    assert row["measurements"][0]["reason"] == "uncertain_detectability"
+
+
+def test_a_receipt_over_a_tool_written_miss_replays_through_the_calculator_gates(
+    tmp_path,
+):
+    """The receipt the assessor issues over a tool-written miss is accepted by
+    the calculator's own review, whose legacy gate pairs just as strictly."""
+    resolution_id = _released_resolution(
+        tmp_path, [("PM2", "Supporting", GENOME_PM2, None)]
+    )
+    miss = _miss_receipts(callset="genome")["genome"]
+    site = _site(callset="genome")
+    issued = assess_population_frequency(_request(GN900, resolution_id, [miss, site]))
+    receipt = issued["data"]["receipt"]
+    snapshot = load_cspec_snapshot(resolution_id)
+
+    review = review_population_frequency_receipt(
+        receipt, snapshot, GN900, _evidence_for(issued)
+    )
+    assert review["review_reasons"] == []
+    assert review["frequency_validations"][0]["verification"] == "verified_absence"
+
+    # Evidence citing the other callset's receipt disagrees with the receipt
+    # and, on its own, fails the generic gate too.
+    wrong = _site(callset="exome")
+    edited = _evidence_for(issued)
+    next(r for r in edited if r["criterion"] == "PM2")["frequency_observation_ids"] = sorted(
+        [miss, wrong]
+    )
+    review = review_population_frequency_receipt(receipt, snapshot, GN900, edited)
+    codes = _codes(review["review_reasons"])
+    assert "frequency_receipt_evidence_mismatch" in codes
+    assert "frequency_observation_unverified_absence" in codes
 
 
 # --- The rendezvous with the calculator ----------------------------------------

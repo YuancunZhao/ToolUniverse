@@ -20,6 +20,8 @@ from tooluniverse.acmg_semantic_validation import (
 from tooluniverse.clinical_calculators_tool import ClinicalCalculatorTool
 from tooluniverse.cspec_combination import build_combination_material
 from tooluniverse.frequency_evidence import store_frequency_observation
+from tooluniverse.gnomad_allele_number import OFFICIAL_ALL_SITES_RELEASES
+from tooluniverse.gnomad_tool import GNOMAD_SELF_TEST_CACHE, gnomADGetVariantPopulations
 
 pytestmark = pytest.mark.unit
 
@@ -354,9 +356,39 @@ def _store_freq(tmp_path, monkeypatch, **overrides):
     return store_frequency_observation(obs)
 
 
+def _official_site_source(callset="exome", release="4.1"):
+    """The `source` block gnomad_get_site_allele_number writes for a callset read
+    from an official all-sites copy (AllSitesSource.source_block)."""
+    official = OFFICIAL_ALL_SITES_RELEASES[release]["callsets"][callset]
+    return {
+        "kind": "preindexed_all_sites",
+        "provider": "gnomAD",
+        "provider_url": "https://gnomad.broadinstitute.org",
+        "manifest_kind": "official",
+        "release": release,
+        "dataset": "gnomad_r4",
+        "callset": callset,
+        "reference_genome": "GRCh38",
+        "source_url": official["source_url"],
+        "file": official["file"],
+        "official_md5_base64": official["official_md5_base64"],
+        "official_size_bytes": official["official_size_bytes"],
+    }
+
+
 def _store_site_an(
-    tmp_path, monkeypatch, *, allele_specific=True, status=None, **overrides
+    tmp_path,
+    monkeypatch,
+    *,
+    allele_specific=True,
+    status=None,
+    callset="exome",
+    source="official",
+    **overrides,
 ):
+    """A site-AN receipt as the site-AN tool stores it: from the official
+    all-sites release unless ``source`` says otherwise (``None`` for no
+    source block at all, or a block to write verbatim)."""
     monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
     obs = {
         "observation_kind": "allele_number",
@@ -364,7 +396,7 @@ def _store_site_an(
         "reference_genome": "GRCh38",
         "dataset": "gnomad_r4",
         "dataset_release": "4.1",
-        "callset": "exome",
+        "callset": callset,
         "an": 150000,
         "an_status": "positive",
         "alternate_status": "not_found",
@@ -373,6 +405,10 @@ def _store_site_an(
         if status is not None
         else ("covered_no_alternate" if allele_specific else "verified_positive_an"),
     }
+    if source == "official":
+        obs["source"] = _official_site_source(callset)
+    elif source is not None:
+        obs["source"] = source
     obs.update(overrides)
     return store_frequency_observation(obs)
 
@@ -1257,8 +1293,10 @@ def test_generic_frequency_rejects_mismatches_and_invalid_sources(
         == "frequency_observation_uncertain_detectability"
     )
 
-    # not_found paired with covered_no_alternate site-AN -> verified absence accepted
-    res_covered = _calc_tool().run(
+    # not_found paired with covered_no_alternate site-AN of ANOTHER callset ->
+    # a joint miss is verified by no receipt (no joint all-sites file exists),
+    # and an exome receipt does not fill in.
+    res_cross = _calc_tool().run(
         _request(
             resolution_id=res_id,
             evidence=_evidence(
@@ -1271,8 +1309,90 @@ def test_generic_frequency_rejects_mismatches_and_invalid_sources(
             ),
         )
     )["data"]
+    assert res_cross["classification_status"] == "needs_review"
+    assert (
+        res_cross["review_reasons"][0]["reason"]
+        == "frequency_observation_unverified_absence"
+    )
+
+    # An exome miss paired with the exome covered_no_alternate site-AN, both
+    # from the official source -> verified absence accepted.
+    exome_nf = _store_freq(
+        tmp_path, monkeypatch, lookup_status="not_found", ac=None, an=None, af=None,
+        callset="exome",
+    )
+    res_covered = _calc_tool().run(
+        _request(
+            resolution_id=res_id,
+            evidence=_evidence(
+                _ev(
+                    "PM2",
+                    "met",
+                    "Supporting",
+                    frequency_observation_ids=[exome_nf, an_only],
+                )
+            ),
+        )
+    )["data"]
     assert res_covered["classification_status"] == "computed"
     assert res_covered["total_score"] == 1
+
+    # The same pair with a site-AN receipt of no recorded source, a fixture
+    # source, or a positive status over a zero AN -> refused, never scored.
+    untrusted = _store_site_an(tmp_path, monkeypatch, source=None)
+    res_untrusted = _calc_tool().run(
+        _request(
+            resolution_id=res_id,
+            evidence=_evidence(
+                _ev(
+                    "PM2",
+                    "met",
+                    "Supporting",
+                    frequency_observation_ids=[exome_nf, untrusted],
+                )
+            ),
+        )
+    )["data"]
+    assert res_untrusted["classification_status"] == "needs_review"
+    assert (
+        res_untrusted["review_reasons"][0]["reason"] == "frequency_observation_mismatch"
+    )
+    assert "official gnomAD all-sites" in res_untrusted["review_reasons"][0]["detail"]
+    fixture = _store_site_an(
+        tmp_path,
+        monkeypatch,
+        source=dict(_official_site_source("exome"), manifest_kind="fixture"),
+    )
+    res_fixture = _calc_tool().run(
+        _request(
+            resolution_id=res_id,
+            evidence=_evidence(
+                _ev(
+                    "PM2",
+                    "met",
+                    "Supporting",
+                    frequency_observation_ids=[exome_nf, fixture],
+                )
+            ),
+        )
+    )["data"]
+    assert res_fixture["classification_status"] == "needs_review"
+    zero_an = _store_site_an(tmp_path, monkeypatch, an=0)
+    res_zero = _calc_tool().run(
+        _request(
+            resolution_id=res_id,
+            evidence=_evidence(
+                _ev(
+                    "PM2",
+                    "met",
+                    "Supporting",
+                    frequency_observation_ids=[exome_nf, zero_an],
+                )
+            ),
+        )
+    )["data"]
+    assert res_zero["classification_status"] == "needs_review"
+    assert res_zero["review_reasons"][0]["reason"] == "frequency_observation_mismatch"
 
     # A FAF-only legacy record has no verified count, denominator or source.
     monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
@@ -1853,3 +1973,271 @@ def test_scene_binding_mismatch_pause_and_generic_format_error_details(
             "inheritance_id": "HP:0000006",
         },
     }
+
+
+# =========================================================================== #
+# Miss receipts from the public tool, through validate, recalculate, calculate
+# =========================================================================== #
+#
+# `gnomad_get_variant_populations(include_frequency_evidence=true)` writes a
+# typed `not_found` observation per applicable callset on a verified miss. The
+# tests below cite those receipts exactly as the public tool writes them --
+# through its `run`, with HTTP scripted -- at the three public entry points
+# that share the generic gate, so producer and consumer are held together by
+# one regression. Pairing is strict and per observation: a miss is verified
+# only by a site receipt of the same allele, dataset, release, assembly and
+# callset, from the official all-sites source.
+
+ENDPOINT = "https://gnomad.broadinstitute.org/api"
+MISS_BODY = {"errors": [{"message": "Variant not found"}], "data": {"variant": None}}
+
+
+class _Reply:
+    def __init__(self, payload, status_code=200):
+        self.payload = payload
+        self.status_code = status_code
+        self.url = ENDPOINT
+        self.text = ""
+        self.headers = {}
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.payload
+
+
+def _validate_tool():
+    return ClinicalCalculatorTool(
+        {
+            "name": "ACMG_validate_evidence",
+            "fields": {"calculator": "acmg_validate_evidence"},
+        }
+    )
+
+
+@pytest.fixture(autouse=True)
+def _control_cache():
+    """The miss receipts below are written by the real populations tool, whose
+    positive-control cache is module level; keep its state out of other tests."""
+    GNOMAD_SELF_TEST_CACHE.clear()
+    yield
+    GNOMAD_SELF_TEST_CACHE.clear()
+
+
+def _tool_miss_receipts(variant="1-100-A-G", callset=None, body=MISS_BODY):
+    """The miss receipts `gnomad_get_variant_populations` writes, by callset,
+    into whatever store this test has pointed the observation directory at."""
+    tool = gnomADGetVariantPopulations(
+        {
+            "type": "gnomADGetVariantPopulations",
+            "name": "gnomad_get_variant_populations",
+            "parameter": {
+                "type": "object",
+                "properties": {"variant_id": {"type": "string"}},
+                "required": ["variant_id"],
+            },
+        }
+    )
+    # A passed control is remembered, so the one scripted reply is the
+    # business call.
+    GNOMAD_SELF_TEST_CACHE.store((ENDPOINT, "gnomad_r4", "GRCh38"), {"passed": True})
+    reply = _Reply(body)
+    tool.session.post = lambda *_args, **_kwargs: reply
+    tool.session.request = lambda *_args, **_kwargs: reply
+    arguments = {"variant_id": variant, "include_frequency_evidence": True}
+    if callset is not None:
+        arguments["callset"] = callset
+    return tool.run(arguments)
+
+
+def _pm2_request(res_id, ids, **context):
+    return _request(
+        resolution_id=res_id,
+        variant_context=_variant_context("GENERIC", **context),
+        evidence=_evidence(
+            _ev("PM2", "met", "Supporting", frequency_observation_ids=list(ids))
+        ),
+    )
+
+
+def _reason_codes(data):
+    return [reason["reason"] for reason in data["review_reasons"]]
+
+
+@pytest.mark.parametrize("callset, other", [("exome", "genome"), ("genome", "exome")])
+def test_validate_accepts_a_tool_written_miss_only_beside_its_own_callsets_receipt(
+    tmp_path, monkeypatch, callset, other
+):
+    """ACMG_validate_evidence: the miss receipt and the site receipt of the same
+    callset pass; the other callset's receipt, in either direction, does not."""
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+    res_id, _ = _write_snapshot(tmp_path)
+    result = _tool_miss_receipts(callset=callset)
+    assert result["lookup_status"] == "not_found"
+    miss = result["frequency_evidence"][0]["observation_id"]
+    same = _store_site_an(tmp_path, monkeypatch, callset=callset)
+    elsewhere = _store_site_an(tmp_path, monkeypatch, callset=other)
+
+    paired = _validate_tool().run({"request": _pm2_request(res_id, [miss, same])})["data"]
+    assert paired["ready"] is True, paired["review_reasons"]
+    assert paired["classification"] is None
+
+    crossed = _validate_tool().run(
+        {"request": _pm2_request(res_id, [miss, elsewhere])}
+    )["data"]
+    assert crossed["ready"] is False
+    assert _reason_codes(crossed) == ["frequency_observation_unverified_absence"]
+
+    # The other direction: the other callset's miss is not verified by this
+    # callset's receipt either.
+    other_miss = _tool_miss_receipts(callset=other)["frequency_evidence"][0][
+        "observation_id"
+    ]
+    reversed_ = _validate_tool().run(
+        {"request": _pm2_request(res_id, [other_miss, same])}
+    )["data"]
+    assert reversed_["ready"] is False
+    assert _reason_codes(reversed_) == ["frequency_observation_unverified_absence"]
+
+
+def test_validate_refuses_a_tool_written_joint_miss_beside_both_site_receipts(
+    tmp_path, monkeypatch
+):
+    """The joint callset has no all-sites file: an exome and a genome receipt
+    together still do not verify its miss."""
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+    res_id, _ = _write_snapshot(tmp_path)
+    receipts = {
+        o["callset"]: o["observation_id"]
+        for o in _tool_miss_receipts()["frequency_evidence"]
+    }
+    assert sorted(receipts) == ["exome", "genome", "joint"]
+    exome = _store_site_an(tmp_path, monkeypatch, callset="exome")
+    genome = _store_site_an(tmp_path, monkeypatch, callset="genome")
+
+    data = _validate_tool().run(
+        {"request": _pm2_request(res_id, [receipts["joint"], exome, genome])}
+    )["data"]
+
+    assert data["ready"] is False
+    assert _reason_codes(data) == ["frequency_observation_unverified_absence"]
+
+
+def test_calculate_and_recalculate_pair_a_tool_written_miss_per_observation(
+    tmp_path, monkeypatch
+):
+    """ACMG_calculate_classification scores the paired miss one point;
+    ACMG_recalculate_classification, given the cross-callset pair instead,
+    pauses after the replacement and reports the point withdrawn."""
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+    res_id, _ = _write_snapshot(tmp_path)
+    miss = _tool_miss_receipts(callset="exome")["frequency_evidence"][0]["observation_id"]
+    same = _store_site_an(tmp_path, monkeypatch, callset="exome")
+    elsewhere = _store_site_an(tmp_path, monkeypatch, callset="genome")
+
+    computed = _calc_tool().run(_pm2_request(res_id, [miss, same]))["data"]
+    assert computed["classification_status"] == "computed"
+    assert computed["total_score"] == 1
+
+    recalc = _recalc_tool().run(
+        {
+            "original_request": _pm2_request(res_id, [miss, same]),
+            "replacements": [
+                _ev("PM2", "met", "Supporting", frequency_observation_ids=[miss, elsewhere])
+            ],
+        }
+    )["data"]
+
+    assert recalc["before"]["classification_status"] == "computed"
+    assert recalc["before"]["total_score"] == 1
+    assert recalc["after"]["classification_status"] == "needs_review"
+    assert recalc["after"]["classification"] is None
+    # A paused classification reports no total, so no delta either; the
+    # pause names the pair that was not verified.
+    assert recalc["point_delta"] is None
+    assert recalc["after"]["total_score"] is None
+    assert _reason_codes(recalc["after"]) == ["frequency_observation_unverified_absence"]
+    change = recalc["changes"][0]
+    assert change["criterion"] == "PM2" and change["changed"] is True
+    assert change["before_contribution"]["points"] == 1
+
+
+def test_validate_refuses_a_tool_written_indel_miss_even_beside_an_indel_receipt(
+    tmp_path, monkeypatch
+):
+    """The miss receipt carries the tool's own detectability; a per-base allele
+    number cannot show an indel was callable, so nothing verifies it."""
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+    res_id, _ = _write_snapshot(tmp_path)
+    indel = "1-100-A-AG"
+    miss = _tool_miss_receipts(variant=indel)["frequency_evidence"][0]["observation_id"]
+    receipt = _store_site_an(
+        tmp_path, monkeypatch, allele_specific=False, variant_id=indel
+    )
+
+    bare = _validate_tool().run(
+        {"request": _pm2_request(res_id, [miss], genomic_id=indel)}
+    )["data"]
+    assert bare["ready"] is False
+    assert _reason_codes(bare) == ["frequency_observation_uncertain_detectability"]
+
+    paired = _validate_tool().run(
+        {"request": _pm2_request(res_id, [miss, receipt], genomic_id=indel)}
+    )["data"]
+    assert paired["ready"] is False
+    assert "frequency_observation_uncertain_detectability" in _reason_codes(paired)
+
+
+def test_validate_refuses_site_receipts_of_an_untrusted_or_mismatched_origin(
+    tmp_path, monkeypatch
+):
+    """No source, a fixture source, another release, another dataset or
+    another allele: each is refused by name and never read as coverage."""
+    monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
+    res_id, _ = _write_snapshot(tmp_path)
+    miss = _tool_miss_receipts(callset="exome")["frequency_evidence"][0]["observation_id"]
+
+    def codes(**kwargs):
+        receipt = _store_site_an(tmp_path, monkeypatch, callset="exome", **kwargs)
+        return _reason_codes(
+            _validate_tool().run({"request": _pm2_request(res_id, [miss, receipt])})["data"]
+        )
+
+    # No source at all.
+    assert codes(source=None) == ["frequency_observation_mismatch"]
+    # A fixture file: labelled so on every receipt it produces.
+    assert codes(
+        source=dict(_official_site_source("exome"), manifest_kind="fixture")
+    ) == ["frequency_observation_mismatch"]
+    # A fabricated object url.
+    assert codes(
+        source=dict(
+            _official_site_source("exome"),
+            source_url="https://example.invalid/sites.tsv.bgz",
+        )
+    ) == ["frequency_observation_mismatch"]
+    # A record of a release with no official all-sites file, even one whose
+    # source agrees with it.
+    assert codes(
+        dataset_release="4.0",
+        source=dict(_official_site_source("exome"), release="4.0"),
+    ) == ["frequency_observation_mismatch"]
+    # Another dataset, with a source that agrees with the record.
+    assert codes(
+        dataset="gnomad_r3",
+        source=dict(_official_site_source("exome"), dataset="gnomad_r3"),
+    ) == ["frequency_observation_mismatch"]
+    # Another allele is not evidence for this variant at all, so it is named
+    # as such before any pairing is attempted.
+    assert codes(variant_id="1-999-C-T") == ["frequency_observation_variant_mismatch"]
+    # A positive status over a zero AN, and a receipt that is merely a
+    # positive AN without a verified absence.
+    assert codes(an=0) == ["frequency_observation_mismatch"]
+    assert codes(an=None) == ["frequency_observation_mismatch"]
+    assert codes(alternate_status="unavailable") == ["frequency_observation_mismatch"]

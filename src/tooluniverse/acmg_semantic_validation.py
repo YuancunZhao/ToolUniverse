@@ -14,7 +14,11 @@ import json
 import unicodedata
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
-from .frequency_evidence import ALLELE_NUMBER_KIND, load_frequency_observation
+from .frequency_evidence import (
+    ALLELE_NUMBER_KIND,
+    evaluate_allele_number_observation,
+    load_frequency_observation,
+)
 
 SOURCE_FACT_KEYS = ("source_id", "subject_id", "observation_type", "observation_id")
 
@@ -478,24 +482,187 @@ def strength_violations(
 
 
 # --------------------------------------------------------------------------- #
-# frequency observations on the generic path
+# site allele-number receipts: origin, pairing, and the generic path
 # --------------------------------------------------------------------------- #
+#
+# A site allele number says how many alleles were callable at one base in one
+# callset. It turns a lookup miss (or a zero) into a verified absence only
+# when it is about the very observation it is cited beside, and only when it
+# comes from the official all-sites release. The predicates here are that one
+# judgement, made wherever a receipt is cited: by the calculator's generic gate
+# below (which `ACMG_validate_evidence` and `ACMG_recalculate_classification`
+# reach as well) and by the independent assessor in
+# `acmg_population_frequency`, so the two paths cannot drift apart.
+#
+# Pairing is strict and per observation. A receipt verifies the miss of one
+# frequency observation when allele, dataset, release, assembly and callset all
+# equal that observation's; a receipt of another callset, release, dataset or
+# allele fills nothing in, however many are cited. Nothing is summed across
+# receipts either: the joint callset has no all-sites file, so a joint miss is
+# verified by no receipt at all, and a caller who wants a verified absence
+# asks for the miss of the callset whose receipt they hold.
+
+#: The callsets a frequency observation can describe.
+FREQUENCY_CALLSETS = ("joint", "exome", "genome")
+
+
+def site_receipt_origin_problem(observation: Dict[str, Any]) -> Optional[str]:
+    """Why a stored site allele-number receipt is not from a trusted source.
+
+    Only the official gnomAD all-sites release is trusted, read from a
+    pre-indexed deployment copy: the receipt's ``source`` must name that
+    release's official object for the receipt's callset, a manifest the
+    preparation script marked ``official``, and the same release, dataset,
+    callset and assembly as the receipt itself. A fixture -- a file that is
+    not the official object -- is labelled ``fixture`` on every receipt it
+    produces and is refused here; so is a receipt with no source, one whose
+    release has no official all-sites file, and one whose source describes
+    another release, dataset, callset or assembly than the numbers beside it.
+    Nothing is inferred from the numbers: a positive AN is a fact about a
+    file, and this says whether the file can be believed.
+    """
+    from .gnomad_allele_number import OFFICIAL_ALL_SITES_RELEASES
+
+    if observation.get("observation_kind") != ALLELE_NUMBER_KIND:
+        return "not an allele_number observation"
+    source = observation.get("source")
+    if not isinstance(source, dict):
+        return "site allele-number receipt has no recorded source"
+    release = observation.get("dataset_release")
+    callset = observation.get("callset")
+    official = OFFICIAL_ALL_SITES_RELEASES.get(release) or {}
+    object_ = (official.get("callsets") or {}).get(callset) or {}
+    if not object_:
+        return f"no official all-sites file for release {release!r} callset {callset!r}"
+    dataset = observation.get("dataset")
+    assembly = observation.get("reference_genome")
+    if (
+        official.get("dataset") != dataset
+        or official.get("reference_genome") != assembly
+    ):
+        return (
+            f"release {release!r} is not built on dataset "
+            f"{observation.get('dataset')!r} / {observation.get('reference_genome')!r}"
+        )
+    if (
+        source.get("manifest_kind") != "official"
+        or source.get("source_url") != object_["source_url"]
+        or source.get("kind") != "preindexed_all_sites"
+        or source.get("dataset") != observation.get("dataset")
+        or source.get("release") != release
+        or source.get("callset") != callset
+        or source.get("reference_genome") != observation.get("reference_genome")
+    ):
+        return "site allele-number receipt is not from the official all-sites source"
+    return None
+
+
+def allele_specific(observation: Dict[str, Any]) -> Optional[bool]:
+    """Whether a per-base allele number speaks for this observation's allele.
+
+    An SNV yes; an indel or a multi-nucleotide allele no; ``None`` when the
+    allele cannot be read at all. The observation's own ``detectability``
+    decides when it carries one, as the miss receipts and the site-AN tool's
+    receipts do; otherwise it is read from the variant id.
+    """
+    from .gnomad_allele_number import detectability, parse_variant_id
+
+    detect = observation.get("detectability")
+    if isinstance(detect, dict) and "allele_specific" in detect:
+        return detect["allele_specific"] is True
+    try:
+        _, _, ref, alt = parse_variant_id(observation.get("variant_id"))
+    except (ValueError, TypeError):
+        return None
+    return detectability(ref, alt)["allele_specific"] is True
+
+
+def verifies_absence(
+    frequency_observation: Dict[str, Any], site_receipt: Dict[str, Any]
+) -> bool:
+    """True only when ``site_receipt`` verifies the absence ``frequency_observation`` reports.
+
+    Strictly per observation. The receipt must be about the same allele (its
+    variant id, exactly), dataset, release, assembly and callset as the
+    frequency observation; it must come from the official all-sites source
+    (:func:`site_receipt_origin_problem`); and it must report a positive
+    integer AN, a verified absence of the alternate, an allele the per-base
+    number can speak for, and the status ``covered_no_alternate`` that the
+    site-AN tool gives only to that combination. A receipt that fails any one
+    of these verifies nothing, and no number of receipts adds up to one that
+    does.
+    """
+    if site_receipt_origin_problem(site_receipt) is not None:
+        return False
+    verified = evaluate_allele_number_observation(frequency_observation, site_receipt)
+    return (
+        verified["status"] == "verified"
+        and verified.get("allele_number_status") == "covered_no_alternate"
+        and verified.get("an_status") == "positive"
+        and verified.get("alternate_status") in _VERIFIED_ABSENCES
+        and type(verified.get("an")) is int
+        and verified["an"] > 0
+        and (verified.get("detectability") or {}).get("allele_specific") is True
+    )
+
+
+def _not_found_observation_problem(observation: Dict[str, Any]) -> Optional[str]:
+    """The provenance checks on a stored miss, or None when it is a well-formed one.
+
+    A miss carries no counts, so the count checks of
+    ``generic_observation_problem`` do not apply; it is still the record of a
+    lookup and must say whose -- a source, a dataset whose assembly it names,
+    a release and a callset -- and it must carry no number: a miss with an
+    AC, AN or AF on it is not a miss, and is not a frequency either.
+    """
+    from .gnomad_tool import request_bound_assembly
+
+    source = observation.get("source")
+    if not isinstance(source, dict) or not source.get("api_url"):
+        return "missing frequency source"
+    dataset = observation.get("dataset")
+    bound = request_bound_assembly(dataset) if isinstance(dataset, str) else None
+    if not isinstance(dataset, str) or bound != observation.get("reference_genome"):
+        return "frequency dataset and assembly do not agree"
+    if (
+        not observation.get("dataset_release")
+        or observation.get("callset") not in FREQUENCY_CALLSETS
+    ):
+        return "frequency release or callset missing"
+    if any(observation.get(key) is not None for key in ("ac", "an", "af")):
+        return "a lookup miss carries no allele count or frequency"
+    return None
+
+
 def _site_an_issue(
     criterion: str, observation_id: str, observation: Dict[str, Any]
 ) -> Optional[Dict[str, Any]]:
-    """Apply site-AN tool semantics: only ``covered_no_alternate`` proves absence."""
+    """Why a cited site receipt is not a usable ``covered_no_alternate`` receipt.
+
+    Reads the receipt on its own, before any pairing: a status that is not a
+    positive AN with a verified absence (or an AN that is not a positive
+    integer, whatever the status says); an allele the per-base number cannot
+    speak for; or a source that is not the official all-sites release.
+    """
     an_status = observation.get("an_status")
     alt_status = observation.get("alternate_status")
     detectability = observation.get("detectability") or {}
     allele_specific = detectability.get("allele_specific") is True
     receipt_status = observation.get("status")
-    if an_status != "positive" or alt_status not in _VERIFIED_ABSENCES:
+    an = observation.get("an")
+    if (
+        an_status != "positive"
+        or alt_status not in _VERIFIED_ABSENCES
+        or type(an) is not int
+        or an <= 0
+    ):
         return {
             "reason": "frequency_observation_mismatch",
             "detail": (
                 f"{criterion}: allele_number observation {observation_id} does "
                 f"not establish positive AN with verified absence "
-                f"(an_status={an_status!r}, alternate_status={alt_status!r})"
+                f"(an_status={an_status!r}, alternate_status={alt_status!r}, "
+                f"an={an!r})"
             ),
             "affected_criteria": [criterion],
         }
@@ -509,6 +676,16 @@ def _site_an_issue(
             ),
             "affected_criteria": [criterion],
         }
+    origin = site_receipt_origin_problem(observation)
+    if origin is not None:
+        return {
+            "reason": "frequency_observation_mismatch",
+            "detail": (
+                f"{criterion}: allele_number observation {observation_id} is not "
+                f"from the official gnomAD all-sites source: {origin}"
+            ),
+            "affected_criteria": [criterion],
+        }
     return None
 
 
@@ -519,9 +696,13 @@ def generic_frequency_reasons(
 
     Does not require newer fields on otherwise valid existing gnomAD
     observations. Enforces variant and assembly matching and rejects:
-    - bare ``not_found`` for PM2 without verified site-AN coverage,
+    - bare ``not_found`` for PM2 without a site-AN receipt of the *same*
+      callset, release, dataset and allele reporting ``covered_no_alternate``,
     - any ``allele_number`` observation alone,
-    - uncertain indel/allele detectability (keeping site-AN tool semantics).
+    - site-AN receipts from a source other than the official all-sites
+      release, with a non-positive AN, or not reporting ``covered_no_alternate``,
+    - uncertain indel/allele detectability, on a miss, a zero or a site-AN
+      receipt alike (keeping site-AN tool semantics).
     """
     reasons: List[Dict[str, Any]] = []
     genomic_id = variant_context.get("genomic_id")
@@ -619,10 +800,25 @@ def generic_frequency_reasons(
                 )
                 had_error = True
                 continue
-            if (
-                observation.get("observation_kind") in (None, "frequency")
-                and lookup_status != "not_found"
-            ):
+            is_frequency = observation.get("observation_kind") in (None, "frequency")
+            if is_frequency and lookup_status == "not_found":
+                # A miss is not checked for counts (it has none) but is still
+                # a record of a lookup, and must be a well-formed one.
+                problem = _not_found_observation_problem(observation)
+                if problem:
+                    reasons.append(
+                        {
+                            "reason": "frequency_observation_invalid_source",
+                            "detail": (
+                                f"{criterion}: not_found observation {observation_id}: "
+                                f"{problem}"
+                            ),
+                            "affected_criteria": [criterion],
+                        }
+                    )
+                    had_error = True
+                    continue
+            elif is_frequency:
                 from .frequency_evidence import generic_observation_problem
 
                 problem = generic_observation_problem(observation)
@@ -699,6 +895,21 @@ def generic_frequency_reasons(
                 )
                 continue
             for oid, obs in freq_obs:
+                detectability = obs.get("detectability")
+                if (
+                    isinstance(detectability, dict)
+                    and detectability.get("allele_specific") is False
+                ):
+                    reasons.append(
+                        {
+                            "reason": "frequency_observation_uncertain_detectability",
+                            "detail": (
+                                f"{criterion}: observation {oid} has uncertain indel/"
+                                "allele-specific detectability"
+                            ),
+                            "affected_criteria": [criterion],
+                        }
+                    )
                 if obs.get("lookup_status") == "not_found":
                     reasons.append(
                         {
@@ -712,17 +923,19 @@ def generic_frequency_reasons(
                     )
             continue
 
-        # PM2: check site-AN tool semantics on any paired allele_number receipts.
-        has_verified_coverage = False
-        an_failed = False
+        # PM2. A zero or a miss is an absence only where the allele was
+        # callable. Each cited site receipt is read on its own first -- an
+        # unusable one is reported, never quietly skipped -- and a miss or a
+        # zero is then verified only by a receipt that pairs with its own
+        # observation exactly (`verifies_absence`).
+        usable_sites = []
         for oid, obs in an_obs:
             issue = _site_an_issue(criterion, oid, obs)
             if issue is not None:
                 reasons.append(issue)
-                an_failed = True
             else:
-                has_verified_coverage = True
-        if an_failed:
+                usable_sites.append(obs)
+        if len(usable_sites) != len(an_obs):
             continue
 
         for oid, obs in freq_obs:
@@ -742,14 +955,33 @@ def generic_frequency_reasons(
                     }
                 )
                 continue
-            if obs.get("lookup_status") == "not_found" and not has_verified_coverage:
+            absent = obs.get("lookup_status") == "not_found"
+            zero = (obs.get("ac") or 0) == 0
+            if not zero or any(verifies_absence(obs, site) for site in usable_sites):
+                continue
+            if absent:
                 reasons.append(
                     {
                         "reason": "frequency_observation_unverified_absence",
                         "detail": (
-                            f"PM2: bare not_found observation {oid} without "
-                            "verified site-AN coverage (covered_no_alternate) "
-                            "cannot prove variant absence"
+                            f"PM2: not_found observation {oid} "
+                            f"({obs.get('dataset')} {obs.get('dataset_release')} "
+                            f"{obs.get('callset')}) has no site-AN receipt of the "
+                            "same allele, dataset, release, assembly and callset "
+                            "reporting covered_no_alternate; a lookup miss cannot "
+                            "prove variant absence"
+                        ),
+                        "affected_criteria": [criterion],
+                    }
+                )
+            elif allele_specific(obs) is not True:
+                reasons.append(
+                    {
+                        "reason": "frequency_observation_uncertain_detectability",
+                        "detail": (
+                            f"PM2: observation {oid} reports a zero for an allele "
+                            "the per-base site allele number cannot speak for "
+                            "(indel or multi-nucleotide); its callability is unverified"
                         ),
                         "affected_criteria": [criterion],
                     }

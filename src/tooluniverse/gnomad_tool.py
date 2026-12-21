@@ -12,7 +12,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -1035,6 +1035,17 @@ class gnomADGraphQLQueryTool(gnomADGraphQLTool):
 # the site allele number cannot show that either. So a miss is reported with
 # the allele-number module's own `detectability`, and `covered` is left to the
 # one tool that can earn it (`gnomad_get_site_allele_number`).
+#
+# A verified miss is still a fact worth a receipt, and a caller who asked for
+# observations gets one per applicable callset: a typed `not_found`
+# observation, stored like any other under its content id, with `ac`, `an`
+# and `af` null so that nothing downstream can read it as a zero. It is
+# written only for the one outcome that earns it -- the positive control
+# passed, and gnomAD's own answer to the business query was exactly "Variant
+# not found" (an explicit miss). A 429, a transport or service failure, a
+# query gnomAD refused, a failed control or an unreadable answer establishes
+# nothing about the allele and writes nothing. The envelope stays an error:
+# a miss is time-sensitive and must never be replayed from the result cache.
 
 FREQUENCY_CALLSETS = ("joint", "genome", "exome")
 
@@ -1085,6 +1096,19 @@ _REUSE_NOTE = (
 )
 
 
+def _requested_detectability(requested_locus: Any) -> Dict[str, Any]:
+    """The allele-number module's own assessment of the requested allele.
+
+    Shared by the `absence` block and the stored miss receipts, so the answer
+    and the observations it stores describe the allele the same way.
+    """
+    # Imported here because that module imports this one at its top.
+    from .gnomad_allele_number import detectability
+
+    ref, alt = requested_locus[2:] if requested_locus else (None, None)
+    return detectability(ref, alt)
+
+
 def _absence_block(dataset: Optional[str], requested_locus: Any) -> Dict[str, Any]:
     """What a verified lookup miss does and does not say about this allele.
 
@@ -1093,11 +1117,7 @@ def _absence_block(dataset: Optional[str], requested_locus: Any) -> Dict[str, An
     way. The status is never `covered` here: coverage is a fact that only the
     site allele number can establish.
     """
-    # Imported here because that module imports this one at its top.
-    from .gnomad_allele_number import detectability
-
-    ref, alt = requested_locus[2:] if requested_locus else (None, None)
-    detect = detectability(ref, alt)
+    detect = _requested_detectability(requested_locus)
     if detect.get("status") == "snv_site":
         status, reason, note = (
             "not_verified",
@@ -1116,6 +1136,23 @@ def _absence_block(dataset: Optional[str], requested_locus: Any) -> Dict[str, An
         "detectability": detect,
         "note": note.format(dataset=dataset),
     }
+
+
+def _miss_callsets(dataset: Optional[str]) -> Tuple[str, ...]:
+    """The callsets a miss receipt is written for when the caller named none.
+
+    `joint` plus every exome/genome callset the dataset carries, in the order
+    a found answer reports them. A dataset without an exome or genome
+    component (v3 has no exomes, ExAC has no genomes) gets no receipt for it:
+    there the block is null for every variant, which is "not present in this
+    callset", not "not observed" (see `_missing_callset_note`). A dataset
+    whose family is not known says nothing about what it carries, so nothing
+    is written for it.
+    """
+    carried = _dataset_family(dataset)[1]
+    if not carried:
+        return ()
+    return tuple(c for c in FREQUENCY_CALLSETS if c == "joint" or c in carried)
 
 
 def _stored_observation_time(observation_id: str) -> Optional[datetime]:
@@ -1154,12 +1191,25 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
     handed back by `observation_id` to be served again without a network call,
     and `refresh` asks for gnomAD to be asked regardless; see the block above
     this class.
+
+    A verified miss (`lookup_status` `not_found`) with observations asked for
+    carries them at the top level of the envelope, beside `absence`, since
+    its `data` is null like every error's: one typed `not_found` observation
+    per applicable callset, stored under its content id, with `ac`, `an` and
+    `af` null. Such an observation is a receipt of the lookup, never a
+    frequency; it is not served back by `observation_id`, and PM2 accepts it
+    only beside a site allele-number receipt of the same callset.
     """
 
     _SELF_TEST_QUERY = (
         "query($variantId: String!, $dataset: DatasetId!) { "
         "variant(variantId: $variantId, dataset: $dataset) { "
         "variant_id reference_genome chrom pos ref alt rsid } }"
+    )
+    # Where the shape of every stored observation, found or missed, is defined.
+    _SCHEMA_URL = (
+        "https://github.com/broadinstitute/gnomad-browser/blob/main/"
+        "graphql-api/src/graphql/types/variant.graphql"
     )
 
     def __init__(self, tool_config):
@@ -1355,15 +1405,85 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
             "populations": block.get("populations"),
             "source": {
                 "api_url": source_url,
-                "schema_url": (
-                    "https://github.com/broadinstitute/gnomad-browser/blob/main/"
-                    "graphql-api/src/graphql/types/variant.graphql"
-                ),
+                "schema_url": self._SCHEMA_URL,
             },
         }
         observation["observation_id"] = self._observation_id(observation)
         store_frequency_observation(observation)
         return observation
+
+    def _miss_observation(
+        self,
+        variant_id: str,
+        dataset: str,
+        callset: str,
+        detectability: Dict[str, Any],
+        source_url: Optional[str],
+    ) -> Dict[str, Any]:
+        """One typed ``not_found`` observation: a receipt of the lookup, not a frequency.
+
+        Shaped like a found observation so a consumer binds it the same way --
+        allele, dataset, release, assembly, callset and source -- and typed by
+        ``lookup_status`` so nothing reads it as one. Every count is null: a
+        miss is not AC=0, not AN=0 and not AF=0, and a consumer that finds a
+        number here is looking at something this tool did not write.
+        """
+        observation = {
+            "variant_id": variant_id,
+            "dataset": dataset,
+            "dataset_release": PINNED_DATASET_RELEASES.get(dataset),
+            "reference_genome": request_bound_assembly(dataset),
+            "callset": callset,
+            "lookup_status": LOOKUP_STATUS_NOT_FOUND,
+            "ac": None,
+            "an": None,
+            "af": None,
+            "faf95": None,
+            "faf99": None,
+            "fafmax": None,
+            "homozygote_count": None,
+            "filters": None,
+            "populations": None,
+            "detectability": detectability,
+            "source": {"api_url": source_url, "schema_url": self._SCHEMA_URL},
+        }
+        observation["observation_id"] = self._observation_id(observation)
+        try:
+            store_frequency_observation(observation)
+        except (OSError, ValueError) as exc:
+            # The store could not take it (a read-only directory, say). The
+            # miss is still verified and the content id is still the right
+            # one; it just cannot be loaded by that id, which is said here
+            # rather than by failing a lookup that gnomAD answered.
+            observation["observation_error"] = str(exc)
+        return observation
+
+    def _miss_observations(
+        self,
+        variant_id: str,
+        dataset: str,
+        callset: Any,
+        prior: Optional[Dict[str, Any]],
+        requested_locus: Any,
+        source_url: Optional[str],
+    ) -> List[Dict[str, Any]]:
+        """A miss receipt for every callset this request asked about.
+
+        The same selection a found answer uses: a prior observation's callset,
+        else the `callset` asked for, else every callset the dataset carries
+        plus `joint`. The same allele assessment as the `absence` block.
+        """
+        if prior is not None:
+            callsets: Tuple[str, ...] = (prior["callset"],)
+        elif callset is not None:
+            callsets = (callset,)
+        else:
+            callsets = _miss_callsets(dataset)
+        detect = _requested_detectability(requested_locus)
+        return [
+            self._miss_observation(variant_id, dataset, c, detect, source_url)
+            for c in callsets
+        ]
 
     @staticmethod
     def _compute_af(ac, an):
@@ -1531,6 +1651,15 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
             return refused("release_mismatch")
         if callset is not None and observation.get("callset") != callset:
             return refused("callset_mismatch")
+        # A stored miss is a fact about one lookup, not about the allele: the
+        # same allele can be present at the next one. It is never served back,
+        # so handing one in asks gnomAD again rather than quoting the miss.
+        if observation.get("lookup_status") == LOOKUP_STATUS_NOT_FOUND:
+            return refused(
+                "observation_not_found",
+                "The record is a stored lookup miss, not a frequency observation; "
+                "gnomAD is asked again.",
+            )
         # Provenance and counts, without selecting any threshold: a record from
         # an unsuccessful lookup, or without a verified AC and positive AN,
         # establishes no frequency.
@@ -1815,10 +1944,20 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
                 result["self_test"] = legacy
             result["diagnostics"] = diagnostics
             if result["lookup_status"] == LOOKUP_STATUS_NOT_FOUND:
-                # A verified miss: reported with what it does not say.
+                # A verified miss: reported with what it does not say, and,
+                # when observations were asked for, receipted per callset.
                 result["absence"] = _absence_block(
                     dataset, request.get("requested_locus")
                 )
+                if evidence:
+                    result["frequency_evidence"] = self._miss_observations(
+                        variant_id,
+                        dataset,
+                        callset,
+                        prior,
+                        request.get("requested_locus"),
+                        result.get("url"),
+                    )
                 return self._close_reuse(
                     result, prior, record, fresh_lookup="not_found", reason="not_found"
                 )
