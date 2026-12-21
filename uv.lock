@@ -6597,7 +6597,7 @@ wheels = [
 
 [[package]]
 name = "tooluniverse"
-version = "1.5.12+acmg.dsh3.1"
+version = "1.5.12+acmg.dsh3.2"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },

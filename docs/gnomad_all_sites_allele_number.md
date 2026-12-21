@@ -10,24 +10,87 @@ locus at all. gnomAD v4.1 publishes that denominator for every called site:
 > information on the browser"
 > — <https://gnomad.broadinstitute.org/news/2024-04-gnomad-v4-1/> (2024-04-19)
 
-This tool reads those files from an opt-in local copy and reports, per callset
-and separately for exomes and genomes, whether the locus was callable, with a
-receipt that binds variant, release, assembly and callset exactly.
+## Query a site online
 
-## What no remote route can do
+A new installation can query a GRCh38 site without downloading a whole
+callset. This example requests only the exome denominator.
 
-| route | what it proves | what it cannot prove |
+```sh
+tu run gnomad_get_site_allele_number --json '{"chrom":"1","pos":237773547,"callsets":["exome"]}'
+```
+
+Use `variant_id` to check a specific allele as well. GraphQL sends the variant
+identifier to the gnomAD API. The public storage provider receives byte-range
+requests. Use only identifiers you are allowed to submit. A site-only query
+using `chrom` and `pos` omits the GraphQL step.
+
+For a verified miss, keep the two IDs from these public calls. Use the same
+variant and callset throughout.
+
+```sh
+tu run gnomad_get_variant_populations --json '{"variant_id":"1-237773547-T-C","include_frequency_evidence":true,"callset":"exome"}'
+tu run gnomad_get_site_allele_number --json '{"variant_id":"1-237773547-T-C","callsets":["exome"]}'
+```
+
+On a successful, self-tested lookup miss, take the first ID from the top-level
+`frequency_evidence` array. The miss retains null counts. For a hit the array
+is under `data`. Select a matching `data.callsets[].observation_id` from
+the AN result only when the status is `covered_no_alternate`. Pass both IDs
+to the applicable assessment. A failed write, failed lookup or missing ID
+requires review. Never create your own observation to fill the gap.
+
+## How online lookup works
+
+| Path | Selection | Verification |
 |---|---|---|
-| browser GraphQL `variant { exome { an } genome { an } }` | AN at a **variant's** locus, for the callsets that carry the variant | anything about a non-variant locus; the browser does not display all-sites AN |
-| remote `tabix` on the per-chromosome sites or joint VCF (`.tbi` published) | AN at **variant sites** (`AN_joint`, `AN`) | anything about a locus with no variant record |
-| all-sites TSV `gnomad.{exomes,genomes}.v4.1.allele_number_all_sites.tsv.bgz` | AN at **every** called site | a per-call remote lookup: no `.tbi` is published (checked 2026-11-30 and 2026-12-01), and the files are 1,149,738,480 B and 12,012,641,029 B |
+| A | Default for new installations. The wheel includes a sparse index for each callset. | Index SHA-256, immutable object generation and ETag, exact HTTP 206 byte range, SHA-256 of each compressed group, and BGZF CRC and size. |
+| C | The selected index is missing or temporarily unreachable. Seek by bisection in the pinned object. | Check each HTTP response and BGZF member, then scan the entire bracket for a complete matching row. There is no independent group digest. Only exact positive rows are eligible to support a paired assessment. |
+| Local | A prepared directory is configured, or `source_mode=local` is explicit. | Check the local manifest, files and indexes as described below. |
 
-So there is no bounded upstream route for an arbitrary locus, and this tool
-does not download anything per call. A per-deployment prepared copy is the
-supported input. If a bounded upstream route is ever proven, record the exact
-commands and the verified release before adding it as an equivalent source.
+`source_mode=online` overrides a configured local directory. Local mode applies to
+the denominator only. A request with `variant_id` still uses GraphQL. A network
+failure cannot establish an alternate's absence. A missing row, ambiguous
+boundary, zero AN or uncertain indel detectability cannot establish PM2.
 
-## Setup (once per deployment)
+The tool never uses bisection to recover from a bad digest, an unexpected
+generation, a damaged block, HTTP 429 or an ignored Range. Each callset has
+its own result. Inspect `data.source.attempts` for the path, fallback reason
+and half-open byte ranges. The online response includes total requests,
+bytes, cache hits and elapsed seconds for the all-sites step. A query shares
+a limit of 64 requests and 12 MiB across the two callsets. The transfer budget
+is 60 seconds, checked before requests and while reading. A transport timeout
+or exhausted budget leaves the affected callset unanswered.
+
+Verified groups are cached by release, callset, generation and digest under
+`TOOLUNIVERSE_CACHE_DIR` or the platform cache. A warm read rechecks the
+digest. Set `refresh=true` to fetch again. A cache write failure is reported
+separately from a failure to persist evidence. Use a writable shared
+`TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR` across processes.
+
+## Maintainer checks
+
+Build each distributable index from an official file using the installed
+package or a checkout with `PYTHONPATH=src`. The builder verifies the full
+size and MD5 before writing, and reports object and index SHA-256 values.
+Compare them with the pinned release metadata. Publish the two index files
+together with the matching package. A new release requires new object
+identities, both indexes and separate comparison runs. Keep older receipts
+bound to their original release.
+
+```sh
+python scripts/gnomad_build_range_index.py exome "$EXOME" "$INDEX_DIR"
+python scripts/gnomad_build_range_index.py genome "$GENOME" "$INDEX_DIR"
+python scripts/verify_gnomad_online.py --exome "$EXOME" --genome "$GENOME" --reference-only > reference.jsonl
+python scripts/verify_gnomad_online.py --reference-jsonl reference.jsonl --repeat 2
+python scripts/verify_gnomad_online.py --reference-jsonl reference.jsonl --bisection
+```
+
+`TOOLUNIVERSE_GNOMAD_RANGE_INDEX_DIR` selects a separately distributed copy of
+the same digest-pinned files. The bisection check uses an empty directory.
+These commands are for maintainers. Routine users can run the online examples
+without setting any paths.
+
+## Optional local setup
 
 ```bash
 # 1. Download the official objects.
@@ -112,7 +175,7 @@ Two limits are written into the result rather than left to the reader:
 every response. Apply the applicable rule (Released CSpec or ACMG/AMP) to the
 verified observation.
 
-## When the deployment cannot answer
+## When a local deployment cannot answer
 
 `source_not_configured` used to be the reason both when the setting had never
 been made and when it pointed at a directory holding no manifest, and nothing
@@ -123,7 +186,7 @@ missing callset, one by re-running the preparation over a file that changed.
 
 | state of the deployment | per-callset `status` | `reason` | `data.diagnostics` | receipt |
 |---|---|---|---|---|
-| the setting is empty | `unavailable` | `source_not_configured` | a block | none |
+| local mode with empty setting | `unavailable` | `source_not_configured` | a block | none |
 | a path is configured and has no `manifest.json` (or does not exist) | `unavailable` | `manifest_missing` | a block | none |
 | the directory is prepared, but not for this callset | `unavailable` | `callset_not_prepared` or `source_file_missing` | a block | none |
 | the source is present but failed a check (integrity, provenance, identity) | `source_error` or `mismatch` | the check that failed | a block | none |
@@ -156,8 +219,7 @@ validated source. Otherwise it says why, and what the deployment needs:
 `actions` holds one line per distinct reason, naming the callsets it applies
 to. `configured_path` and `directory_exists` separate "the variable points at
 the wrong place" from "it was never set". The block carries no allele number
-and is not a receipt. Nothing in it downloads or writes anything: the tool
-reads only, at call time.
+and is not a receipt. The diagnostics do not trigger a download.
 
 A mismatch about the request itself — a `variant_id` that disagrees with the
 `chrom`/`pos` given beside it, or a gnomAD answer about another variant or
@@ -165,7 +227,7 @@ another assembly — is `mismatch` with its reason (`variant_locus_mismatch`,
 `variant_response_mismatch`, `variant_assembly_mismatch`) and **no**
 diagnostics block: there is nothing to redeploy.
 
-## Check the deployment before the first lookup
+## Check an optional local deployment
 
 ```bash
 python -c "import json; from tooluniverse.gnomad_allele_number import \

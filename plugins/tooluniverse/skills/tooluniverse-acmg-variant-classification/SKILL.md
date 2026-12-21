@@ -264,6 +264,19 @@ request in its top-level `query` on successes and errors: preserve
 variant, dataset, release and assembly; a null release never broadens it into
 absence from every release.
 
+For gnomAD v4.1 on GRCh38, select the same exome or genome callset for
+both public tools. With `include_frequency_evidence=true`, a verified miss
+returns top-level `frequency_evidence` with null counts. Keep its observation
+ID and the matching `covered_no_alternate` ID from the site tool. Never
+fabricate receipts or pair an exome miss with a genome denominator.
+
+New installations use a small bundled index to fetch verified byte ranges.
+If the index is absent or temporarily unreachable the tool can locate an
+exact row by bisection. Look at `data.source.attempts` for the path. Integrity
+failures, rate limits, ambiguous rows and missing evidence require review.
+A configured local directory remains optional. With `variant_id` the variant
+lookup may contact gnomAD even when AN comes from a local file.
+
 `gnomad_get_site_allele_number` answers a different question: whether the
 locus was callable. Its per-callset `status` is site interpretability —
 `verified_positive_an` (covered), `zero_denominator` or `no_row` (not
