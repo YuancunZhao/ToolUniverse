@@ -203,10 +203,101 @@ def _evidence_warnings(evidence):
     return warnings
 
 
+# The four fields ACMG_calculate_classification takes at its top level.
+_CALCULATOR_KEYS = ("variant_context", "rule_context", "evidence", "blocking_issues")
+# Marks a field the wrapped request does not carry at all; None is a legal value.
+_ABSENT = object()
+
+_FORMS = (
+    '{"request": {...}}',
+    "the calculator's four top-level fields variant_context, rule_context, "
+    "evidence and blocking_issues",
+)
+
+
+def _refuse(message, code, details):
+    return {
+        "status": "error",
+        "error": f"ACMG_validate_evidence: {message}",
+        "error_code": code,
+        "error_details": details,
+    }
+
+
+def _calculator_request(arguments):
+    """The calculator request inside *arguments*, or a refusal in its place.
+
+    `ACMG_calculate_classification` takes its four fields at the top level;
+    the preflight used to take only the same request wrapped as
+    ``{"request": {...}}``, so the calculator's own shape reached it as a
+    KeyError and both shapes together were answered from ``request`` alone,
+    with the top-level fields silently dropped. Either shape is accepted now.
+    Supplied together they must agree: a field that differs, or that one
+    shape has and the other lacks, is rejected by name, and neither shape is
+    preflighted. Anything else at the top level is carried into the request so
+    the calculator's schema reports it; nothing is dropped for being unknown.
+    A request supplied alone is preflighted as it is, as it always was.
+    """
+    request = arguments.get("request")
+    top_level = {key: value for key, value in arguments.items() if key != "request"}
+    if request is None:
+        if not top_level:
+            return None, _refuse(
+                f"pass the request either as {_FORMS[0]} or as {_FORMS[1]}.",
+                "invalid_request",
+                {
+                    "accepted_forms": list(_FORMS),
+                    "next_steps": [
+                        'Pass the whole request as {"request": {...}}, exactly '
+                        "as ACMG_calculate_classification would take it.",
+                        "Or pass variant_context, rule_context, evidence and "
+                        "blocking_issues at the top level.",
+                    ],
+                },
+            )
+        return top_level, None
+    if not isinstance(request, dict):
+        # A non-object cannot agree with anything it sits beside; alone, the
+        # schema check below reports it, as it always did.
+        fields = sorted(top_level)
+        return (None, _conflicting(fields)) if fields else (request, None)
+    fields = sorted(
+        key
+        for key, value in top_level.items()
+        if key in _CALCULATOR_KEYS and request.get(key, _ABSENT) != value
+    )
+    if fields:
+        return None, _conflicting(fields)
+    if not top_level:
+        return request, None
+    # A new object: the caller's request is not written into.
+    merged = dict(top_level)
+    merged.update(request)
+    return merged, None
+
+
+def _conflicting(fields):
+    listed = ", ".join(fields)
+    return _refuse(
+        "'request' and the top-level fields disagree on "
+        f"{listed}; pass the request in one shape.",
+        "conflicting_request_forms",
+        {
+            "fields": fields,
+            "next_steps": [
+                f"Pass the request once: either as {_FORMS[0]} or as {_FORMS[1]}.",
+                "Or make both copies of the field(s) identical.",
+            ],
+        },
+    )
+
+
 def validate_evidence(arguments):
     from .clinical_calculators_tool import _AcmgValidationError, _acmg_classification
 
-    request = arguments["request"]
+    request, refusal = _calculator_request(arguments)
+    if refusal is not None:
+        return refusal
     errors = [
         {
             "path": _field_path(error.absolute_path),
