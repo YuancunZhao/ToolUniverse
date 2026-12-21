@@ -330,7 +330,7 @@ def test_no_configured_source_is_unavailable_and_stores_no_receipt(monkeypatch):
     """The setting is absent or blank: there is nothing to read and nothing stored."""
     monkeypatch.delenv(ALL_SITES_ENV, raising=False)
     result = _tool([_Response(_variant_payload())]).run(
-        {"variant_id": "1-55039909-T-G"}
+        {"source_mode": "local", "variant_id": "1-55039909-T-G"}
     )
     entries = _by_callset(result)
 
@@ -348,7 +348,9 @@ def test_no_configured_source_is_unavailable_and_stores_no_receipt(monkeypatch):
     # A blank value is the same state as an unset one.
     for blank in ("", "   "):
         monkeypatch.setenv(ALL_SITES_ENV, blank)
-        entries = _by_callset(_tool().run({"chrom": "1", "pos": 55039909}))
+        entries = _by_callset(
+            _tool().run({"source_mode": "local", "chrom": "1", "pos": 55039909})
+        )
         assert {entry["reason"] for entry in entries.values()} == {
             "source_not_configured"
         }
@@ -563,7 +565,9 @@ class TestTheThreeDeploymentStatesStayThree:
 
     def test_nothing_configured(self, monkeypatch):
         monkeypatch.delenv(ALL_SITES_ENV, raising=False)
-        entries = _by_callset(_tool().run({"chrom": "1", "pos": 55039909}))
+        entries = _by_callset(
+            _tool().run({"source_mode": "local", "chrom": "1", "pos": 55039909})
+        )
 
         for entry in entries.values():
             assert (entry["status"], entry["reason"]) == (
@@ -615,7 +619,9 @@ class TestTheThreeDeploymentStatesStayThree:
 class TestDiagnosticsExplainTheDeployment:
     def test_nothing_configured_names_the_setting_and_the_step(self, monkeypatch):
         monkeypatch.delenv(ALL_SITES_ENV, raising=False)
-        diagnostics = _diagnostics(_tool().run({"chrom": "1", "pos": 55039909}))
+        diagnostics = _diagnostics(
+            _tool().run({"source_mode": "local", "chrom": "1", "pos": 55039909})
+        )
 
         assert diagnostics["ready"] is False
         assert diagnostics["setting"] == ALL_SITES_ENV
@@ -775,9 +781,16 @@ class TestAVariantLocusAnIsCorroborationOnly:
     ):
         monkeypatch.delenv(ALL_SITES_ENV, raising=False)
         payload = _variant_payload(
-            "2-128318254-G-A", chrom="2", pos=128318254, exome={"ac": 0, "an": 1423460}
+            "2-128318254-G-A",
+            chrom="2",
+            pos=128318254,
+            ref="G",
+            alt="A",
+            exome={"ac": 0, "an": 1423460},
         )
-        result = _tool([_Response(payload)]).run({"variant_id": "2-128318254-G-A"})
+        result = _tool([_Response(payload)]).run(
+            {"source_mode": "local", "variant_id": "2-128318254-G-A"}
+        )
         entries = _by_callset(result)
 
         assert entries["exome"]["alternate"] == {
@@ -792,9 +805,9 @@ class TestAVariantLocusAnIsCorroborationOnly:
 
     def test_the_note_forbids_the_sibling_shortcut(self, monkeypatch):
         monkeypatch.delenv(ALL_SITES_ENV, raising=False)
-        note = _diagnostics(_tool().run({"chrom": "2", "pos": 128318254}))[
-            "variant_locus_an_note"
-        ]
+        note = _diagnostics(
+            _tool().run({"source_mode": "local", "chrom": "2", "pos": 128318254})
+        )["variant_locus_an_note"]
 
         for phrase in (
             "other ALT's record at the same locus",
@@ -1263,7 +1276,7 @@ def test_every_response_shape_satisfies_the_catalog_schema(
     schema = _catalog_schema()
     shapes = {
         "nothing configured": (
-            {"chrom": "1", "pos": 55039909},
+            {"source_mode": "local", "chrom": "1", "pos": 55039909},
             None,
         ),
         "manifest missing": (
@@ -1433,3 +1446,23 @@ def test_site_control_failure_cannot_certify_absence(configured):
     assert not any(
         e["status"] == "covered_no_alternate" for e in result["data"]["callsets"]
     )
+
+
+@pytest.mark.parametrize("bad", ["missing", "malformed", "bool", "no_denominator"])
+def test_invalid_variant_block_never_proves_absence(configured, bad):
+    """Only explicit null or a valid zero count can establish an alternate state."""
+    payload = _variant_payload()
+    record = payload["data"]["variant"]
+    if bad == "missing":
+        del record["exome"]
+    else:
+        record["exome"] = {
+            "malformed": [],
+            "bool": {"ac": False, "an": 100},
+            "no_denominator": {"ac": 0, "an": 0},
+        }[bad]
+    entry = _by_callset(
+        _tool([_Response(payload)]).run({"variant_id": "1-55039909-T-G"})
+    )["exome"]
+    assert entry["alternate"]["status"] == "unavailable"
+    assert entry["observation_id"] is None

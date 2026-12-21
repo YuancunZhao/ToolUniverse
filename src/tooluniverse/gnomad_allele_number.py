@@ -7,23 +7,9 @@ call" (https://gnomad.broadinstitute.org/news/2024-04-gnomad-v4-1/). That is
 the denominator an ACMG frequency criterion implicitly relies on: an allele
 missing from gnomAD means something only where gnomAD could have called it.
 
-Three facts shape this module:
-
-1. The browser does not display these numbers and its GraphQL API cannot
-   answer for a non-variant locus, so no remote query proves a locus AN.
-2. The public files (1.15 GB exomes, 12.0 GB genomes) have no published tabix
-   index, so there is no bounded per-call remote lookup either. A per-call full
-   download is deliberately not implemented.
-3. The files are BGZF, which is byte-addressable: a one-time local index of
-   block offsets turns each lookup into a seek plus one or two blocks.
-
-The adapter therefore reads an opt-in, per-deployment copy prepared with
-:func:`prepare_all_sites_index`, validates its provenance against the official
-release (provider, release, dataset, assembly, callset, source URL, digests),
-and reports every state distinctly. A verified positive AN, an explicit zero, a
-missing row, an unconfigured or unreadable source, a mismatch and a transport
-failure are different outcomes and never substitute for one another, and none
-of them is PM2 evidence by itself.
+Remote lookups read authenticated BGZF groups using the packaged sparse
+index. Operators can still select a local all-sites directory. Neither a
+site denominator nor a failed lookup establishes an allele frequency.
 """
 
 import hashlib
@@ -543,6 +529,9 @@ class AllSitesSource:
             "index_format": ALLELE_NUMBER_INDEX_FORMAT,
         }
 
+    def lookup(self, callset, label, pos):
+        return self.callset(callset).lookup(label, pos)
+
     def source_block(self, callset: str) -> Dict[str, Any]:
         official = OFFICIAL_ALL_SITES_RELEASES[self.manifest["release"]]["callsets"][
             callset
@@ -820,7 +809,12 @@ _PROVENANCE_REASONS = frozenset(
 _REQUEST_MISMATCH_REASONS = frozenset(
     {"variant_locus_mismatch", "variant_response_mismatch", "variant_assembly_mismatch"}
 )
-_SOURCE_FAILURE_STATUSES = ("unavailable", "mismatch", "source_error")
+_SOURCE_FAILURE_STATUSES = (
+    "unavailable",
+    "mismatch",
+    "source_error",
+    "transport_error",
+)
 
 _VARIANT_LOCUS_AN_NOTE = (
     "An AN from gnomAD's variant API -- `alternate.an` here, or the `an` on any "
@@ -854,6 +848,8 @@ def all_sites_expectation(
             callset: (
                 {
                     "file": callsets_info[callset]["file"],
+                    "official_md5_hex": callsets_info[callset]["official_md5_hex"],
+                    "prepare": f"python {_PREPARE_SCRIPT} --callset {callset} --file {callsets_info[callset]['file']} --out-dir <directory> --keep-download",
                     "source_url": callsets_info[callset]["source_url"],
                     "official_size_bytes": callsets_info[callset][
                         "official_size_bytes"
@@ -870,12 +866,19 @@ def all_sites_expectation(
 def _remedy(reason: str, callsets: List[str]) -> str:
     """The one step that addresses `reason`, naming the callsets it applies to."""
     names = ", ".join(callsets) or "both callsets"
+    if reason == "rate_limited":
+        return "Respect Retry-After before retrying the affected callset."
+    if reason in (
+        "range_budget_exhausted",
+        "range_transport_error",
+        "unexpected_range_status",
+    ):
+        return f"Remote lookup for {names} was incomplete. Retry later or use a verified local file."
     if reason == "source_not_configured":
         return (
             f"Set {ALL_SITES_ENV} to a directory prepared with {_PREPARE_SCRIPT} "
             f"for each callset (see {_DOC}), then restart the server. This tool "
-            "downloads nothing at call time; until a prepared directory is "
-            "configured, every site allele number is unknown."
+            "local mode downloads nothing from all-sites. Use source_mode=online for remote AN."
         )
     if reason == "manifest_missing":
         return (
@@ -1160,16 +1163,7 @@ def _parse_pos(value: Any) -> int:
 
 @register_tool("gnomADGetSiteAlleleNumber")
 class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
-    """Per-callset site allele number from a preindexed gnomAD v4.1 all-sites copy.
-
-    Reads the deployment's prepared copy of the official v4.1 all-sites files
-    (``TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR``); nothing is downloaded per call.
-    When the deployment cannot answer, `data.diagnostics` says which of the
-    three deployment states it is -- nothing configured
-    (``source_not_configured``), a configured path with no manifest
-    (``manifest_missing``), or a source that failed a check -- and what to do.
-    A validated source's `no_row` is an answer, not a failure, and gets none.
-    """
+    """Per-callset site AN from the pinned v4.1 objects or a prepared local copy."""
 
     def run(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         arguments = arguments or {}
@@ -1228,12 +1222,20 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
             variant_lookup, alternates = None, {}
 
         try:
-            source = load_all_sites_source(
-                os.environ.get(ALL_SITES_ENV),
-                release=request["release"],
-                dataset=request["dataset"],
-                reference_genome=request["reference_genome"],
-            )
+            mode = arguments.get("source_mode", "auto")
+            if mode == "local" or (mode == "auto" and configured_all_sites_directory()):
+                source = load_all_sites_source(
+                    os.environ.get(ALL_SITES_ENV),
+                    release=request["release"],
+                    dataset=request["dataset"],
+                    reference_genome=request["reference_genome"],
+                )
+            else:
+                from .gnomad_range import RangeSource
+
+                source = RangeSource(
+                    self.session, refresh=arguments.get("refresh", False)
+                )
         except AlleleNumberSourceError as exc:
             return self._respond(
                 request,
@@ -1271,7 +1273,7 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
                 )
                 continue
             try:
-                row = source.callset(callset).lookup(label, request["pos"])
+                row = source.lookup(callset, label, request["pos"])
             except AlleleNumberSourceError as exc:
                 entries.append(
                     self._failed(
@@ -1308,7 +1310,10 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
                 "semantic_note": _AN_NOTES[an_status],
                 "observation_id": None,
             }
-            if request["include_observation"]:
+            if request["include_observation"] and alternate["status"] not in {
+                "transport_error",
+                "unavailable",
+            }:
                 observation = build_allele_number_observation(
                     locus=f"{label}:{request['pos']}",
                     chrom=request["chrom"],
@@ -1379,6 +1384,10 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
     def _request(
         arguments: Dict[str, Any],
     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        if arguments.get("source_mode", "auto") not in ("auto", "local", "online"):
+            return None, "source_mode must be auto, local or online"
+        if not isinstance(arguments.get("refresh", False), bool):
+            return None, "refresh must be a boolean"
         release = str(arguments.get("release") or "4.1").strip()
         dataset = str(arguments.get("dataset") or "gnomad_r4").strip()
         reference_genome = str(arguments.get("reference_genome") or "GRCh38").strip()
@@ -1452,10 +1461,9 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
                 query_schema=_VARIANT_QUERY,
             )
             control = GNOMAD_POSITIVE_CONTROLS[assembly]["variant_id"]
-            if (
-                result.get("error_code") == "not_found"
-                and request["variant_id"] == control
-            ):
+            if result.get("error_code") == "not_found" and parse_variant_id(
+                request["variant_id"]
+            ) == parse_variant_id(control):
                 result = {"status": "error", "error_code": "self_test_failed"}
         else:
             limited = probe.get("error_code") == "rate_limited"
@@ -1513,6 +1521,8 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
             variant.get("variant_id") != request["variant_id"]
             or str(variant.get("chrom")) != request["chrom"]
             or variant.get("pos") != request["pos"]
+            or variant.get("ref") != request["ref"]
+            or variant.get("alt") != request["alt"]
         ):
             reason = "variant_response_mismatch"
         else:
@@ -1525,7 +1535,7 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
             }
         by_callset = {}
         for callset in ALL_SITES_CALLSETS:
-            if not isinstance(variant.get(callset), dict):
+            if callset in variant and variant[callset] is None:
                 # gnomAD returns a null block when the callset does not carry
                 # the variant at all (e.g. seen in exomes only).
                 by_callset[callset] = {
@@ -1538,7 +1548,12 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
             ac = block.get("ac")
             if isinstance(ac, int) and not isinstance(ac, bool) and ac > 0:
                 status = "observed"
-            elif ac == 0:
+            elif (
+                type(ac) is int
+                and ac == 0
+                and type(block.get("an")) is int
+                and block["an"] > 0
+            ):
                 # An explicit AC=0 record: the site was called in this callset
                 # and this allele was not seen there.
                 status = "ac_zero"

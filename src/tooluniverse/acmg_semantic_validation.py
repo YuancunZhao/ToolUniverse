@@ -510,7 +510,7 @@ def site_receipt_origin_problem(observation: Dict[str, Any]) -> Optional[str]:
     """Why a stored site allele-number receipt is not from a trusted source.
 
     Only the official gnomAD all-sites release is trusted, read from a
-    pre-indexed deployment copy: the receipt's ``source`` must name that
+    verified remote object or a pre-indexed deployment copy: the receipt's ``source`` must name that
     release's official object for the receipt's callset, a manifest the
     preparation script marked ``official``, and the same release, dataset,
     callset and assembly as the receipt itself. A fixture -- a file that is
@@ -547,13 +547,19 @@ def site_receipt_origin_problem(observation: Dict[str, Any]) -> Optional[str]:
     if (
         source.get("manifest_kind") != "official"
         or source.get("source_url") != object_["source_url"]
-        or source.get("kind") != "preindexed_all_sites"
         or source.get("dataset") != observation.get("dataset")
         or source.get("release") != release
         or source.get("callset") != callset
         or source.get("reference_genome") != observation.get("reference_genome")
     ):
         return "site allele-number receipt is not from the official all-sites source"
+    if source.get("kind") == "remote_all_sites":
+        from .gnomad_range import valid_remote_receipt
+
+        if not valid_remote_receipt(observation):
+            return "site receipt does not match the pinned remote object and row"
+    elif source.get("kind") != "preindexed_all_sites":
+        return "unknown all-sites source"
     return None
 
 

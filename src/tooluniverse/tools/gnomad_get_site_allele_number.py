@@ -18,6 +18,8 @@ def gnomad_get_site_allele_number(
     callsets: Optional[list[str]] = None,
     include_observation: Optional[bool] = True,
     *,
+    source_mode: str = "auto",
+    refresh: bool = False,
     stream_callback: Optional[Callable[[str], None]] = None,
     use_cache: bool = False,
     validate: bool = True,
@@ -43,6 +45,10 @@ def gnomad_get_site_allele_number(
         Callsets to report. There is no joint all-sites file; 'joint' is rejected.
     include_observation : bool
         Store a content-addressed allele_number receipt in the frequency-observation ...
+    source_mode : str
+        Use configured local data or online (auto), force online, or require local AN.
+    refresh : bool
+        Bypass cached remote groups.
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False
@@ -69,6 +75,8 @@ def gnomad_get_site_allele_number(
             "reference_genome": reference_genome,
             "callsets": callsets,
             "include_observation": include_observation,
+            "source_mode": source_mode,
+            "refresh": refresh,
         }.items()
         if v is not None
     }

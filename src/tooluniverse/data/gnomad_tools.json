@@ -791,7 +791,7 @@
         "include_frequency_evidence": {
           "type": "boolean",
           "default": false,
-          "description": "Opt in to content-addressed frequency_evidence observations with official joint/exome/genome FAF, ancestry AC/AN, homozygote_count, filters and dataset provenance. False preserves the legacy response shape. Implied by `callset` or `observation_id`."
+          "description": "Opt in to content-addressed frequency_evidence observations with official joint/exome/genome FAF, ancestry AC/AN, homozygote_count, filters and dataset provenance. Verified v4.1 not_found responses carry top-level frequency_evidence for each applicable callset with null AC, AN and AF. Pair with a matching gnomad_get_site_allele_number observation for review. False preserves the legacy response shape. Implied by `callset` or `observation_id`."
         },
         "callset": {
           "type": "string",
@@ -1829,7 +1829,7 @@
   {
     "type": "gnomADGetSiteAlleleNumber",
     "name": "gnomad_get_site_allele_number",
-    "description": "Auditable per-callset site allele number (AN) for a GRCh38 locus from the official gnomAD v4.1 all-sites files (https://gnomad.broadinstitute.org/news/2024-04-gnomad-v4-1/), reported separately for `exome` and `genome`. The browser does not display these numbers and the GraphQL API cannot answer for a non-variant locus, and the public files (1.15 GB / 12.0 GB) have no tabix index, so this tool reads an opt-in per-deployment preindexed copy: set `TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR` to a directory prepared with `scripts/gnomad_prepare_all_sites_index.py` (see docs/gnomad_all_sites_allele_number.md). Nothing is downloaded per call. Without the source every callset is `unavailable`, never `no_row`, and no receipt is stored; the `reason` says which deployment state it is -- `source_not_configured` (the setting is absent or blank) or `manifest_missing` (a path is configured and holds no manifest.json) -- while a source that fails a check is `source_error` with its own reason (e.g. `data_size_mismatch`). Whenever a callset is `unavailable`, `mismatch` or `source_error` for a reason about the deployment, `diagnostics` says what a ready source for that exact request must contain and the step that gets there; it is text for the operator and downloads nothing. `diagnostics` is null when every requested callset answered from a validated source: a `no_row` is such an answer (an authoritative absence, stored as a receipt), not a failure. An AN from gnomAD's variant API -- `alternate.an`, or the `an` on any other ALT's record at the same locus such as a sibling allele looked up through gnomad_get_variant -- only corroborates that the locus had called genotypes in that callset. It is never the target allele's AC, it says nothing about whether the target allele is absent, and it is never a substitute for the all-sites receipt. Give `chrom`+`pos` (1-based; `chr` prefix optional) and/or a gnomAD `variant_id` (chrom-pos-ref-alt) whose chrom/pos/ref must agree. Each callset reports `an_status` (positive | zero | no_row | unavailable | mismatch | transport_error | source_error), `alternate.status` when a variant is given (observed | ac_zero | absent_from_callset | not_found | transport_error | unavailable | mismatch) and a summary `status`: `verified_positive_an` (row with AN > 0), `covered_no_alternate` (SNV only: positive AN and the allele verified absent from that callset), `alternate_observed`, `zero_denominator` (explicit AN=0 row), `no_row` (locus absent from the file: per the release note zero gnomAD samples had any genotype call there), or the failure states. `no_row` and `zero_denominator` are coverage facts, not zero frequencies; a rate limit (429) or network failure is `transport_error`, never a not-found; a source for another release/dataset/assembly is `mismatch`; an indel's site AN does not establish indel detectability (`detectability.status=uncertain`). AN status is not PM2 evidence by itself. Receipts are stored in the frequency-observation store (`observation_kind=allele_number`) and bind variant, release, assembly and callset exactly; `evaluate_allele_number_observation` refuses any substitution.",
+    "description": "Auditable per-callset site allele number (AN) for a GRCh38 locus from the official gnomAD v4.1 all-sites files (https://gnomad.broadinstitute.org/news/2024-04-gnomad-v4-1/), reported separately for `exome` and `genome`. Use source_mode=auto (default) to read pinned, digest-checked HTTP ranges using the bundled sparse index unless TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR selects a prepared directory. Use online to force remote AN or local to require files prepared by scripts/gnomad_prepare_all_sites_index.py. With variant_id, GraphQL is queried even in local mode. Missing local settings or manifests give `source_not_configured` or `manifest_missing` in `diagnostics`. See docs/gnomad_all_sites_allele_number.md. An AN from gnomAD's variant API -- `alternate.an`, or the `an` on any other ALT's record at the same locus such as a sibling allele looked up through gnomad_get_variant -- only corroborates that the locus had called genotypes in that callset. It is never the target allele's AC, it says nothing about whether the target allele is absent, and it is never a substitute for the all-sites receipt. Give `chrom`+`pos` (1-based; `chr` prefix optional) and/or a gnomAD `variant_id` (chrom-pos-ref-alt) whose chrom/pos/ref must agree. Each callset reports `an_status` (positive | zero | no_row | unavailable | mismatch | transport_error | source_error), `alternate.status` when a variant is given (observed | ac_zero | absent_from_callset | not_found | transport_error | unavailable | mismatch) and a summary `status`: `verified_positive_an` (row with AN > 0), `covered_no_alternate` (SNV only: positive AN and the allele verified absent from that callset), `alternate_observed`, `zero_denominator` (explicit AN=0 row), `no_row` (locus absent from the file: per the release note zero gnomAD samples had any genotype call there), or the failure states. `no_row` and `zero_denominator` are coverage facts, not zero frequencies; a rate limit (429) or network failure is `transport_error`, never a not-found; a source for another release/dataset/assembly is `mismatch`; an indel's site AN does not establish indel detectability (`detectability.status=uncertain`). AN status is not PM2 evidence by itself. Receipts are stored in the frequency-observation store (`observation_kind=allele_number`) and bind variant, release, assembly and callset exactly; `evaluate_allele_number_observation` refuses any substitution.",
     "parameter": {
       "type": "object",
       "properties": {
@@ -1883,6 +1883,17 @@
             "genome"
           ],
           "description": "Callsets to report. There is no joint all-sites file; 'joint' is rejected."
+        },
+        "source_mode": {
+          "type": "string",
+          "enum": ["auto", "online", "local"],
+          "default": "auto",
+          "description": "auto uses a configured local directory or online Range lookup. local applies only to site AN, not GraphQL."
+        },
+        "refresh": {
+          "type": "boolean",
+          "default": false,
+          "description": "Bypass cached remote all-sites groups."
         },
         "include_observation": {
           "type": "boolean",
@@ -1954,7 +1965,7 @@
                 "kind": {
                   "type": "string",
                   "enum": [
-                    "preindexed_all_sites"
+                    "preindexed_all_sites", "remote_all_sites"
                   ]
                 },
                 "provider": {
@@ -2041,7 +2052,7 @@
               "type": "null"
             }
           ],
-          "description": "The validated preindexed source, or null when none is configured or it mismatches."
+          "description": "The local source or online transfer diagnostics, including ranges, request count and bytes read."
         },
         "variant_lookup": {
           "type": [
@@ -2135,7 +2146,7 @@
                       "kind": {
                         "type": "string",
                         "enum": [
-                          "preindexed_all_sites"
+                          "preindexed_all_sites", "remote_all_sites"
                         ]
                       },
                       "provider": {
