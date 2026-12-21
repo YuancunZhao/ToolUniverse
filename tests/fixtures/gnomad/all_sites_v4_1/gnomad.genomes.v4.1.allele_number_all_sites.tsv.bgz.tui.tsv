@@ -8,8 +8,8 @@
 # official_md5_base64	cQFRbdedSNEMKPpUiyKISg==
 # data_file	gnomad.genomes.v4.1.allele_number_all_sites.tsv.bgz
 # data_size	270
-# data_sha256	22afa1125acdf06292921e836c2c49a5ceda83cff8bd0c84ee40d69d57b59208
-# data_md5	04673afa81cc640da52ea0376e8cb5df
+# data_sha256	035d059cf98316b9583f6a1f3f8d0386a9e515022f55ded61640be40751e910f
+# data_md5	7f0e8df72612d38715c8b187636efe60
 # data_head_sha256	035d059cf98316b9583f6a1f3f8d0386a9e515022f55ded61640be40751e910f
 # data_tail_sha256	035d059cf98316b9583f6a1f3f8d0386a9e515022f55ded61640be40751e910f
 # columns	locus,AN

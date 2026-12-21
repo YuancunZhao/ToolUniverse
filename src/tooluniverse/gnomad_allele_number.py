@@ -41,7 +41,11 @@ from .frequency_evidence import (
     classify_allele_number,
     store_frequency_observation,
 )
-from .gnomad_tool import gnomADGraphQLTool
+from .gnomad_tool import (
+    GNOMAD_POSITIVE_CONTROLS,
+    gnomADGetVariantPopulations,
+    gnomADGraphQLTool,
+)
 from .tool_registry import register_tool
 
 ALL_SITES_ENV = "TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR"
@@ -155,15 +159,16 @@ class AlleleNumberSourceError(Exception):
 # --- BGZF (stdlib only) -------------------------------------------------------
 
 
-def _read_bgzf_block(handle) -> Tuple[int, bytes]:
+def _read_bgzf_block(handle, head=None) -> Tuple[int, bytes]:
     """Read the BGZF block at the handle's position → (compressed size, data).
 
     Layout (htslib): 10 gzip header bytes with FLG=FEXTRA, ``XLEN`` (2), the
     extra subfields -- ``BC`` carries ``BSIZE``, the block size minus one --
     then the deflate stream, CRC32 and ISIZE.
     """
-    start = handle.tell()
-    head = handle.read(12)
+    start = handle.tell() if head is None else handle.tell() - len(head)
+    if head is None:
+        head = handle.read(12)
     if len(head) < 12 or head[:4] != _BGZF_MAGIC:
         raise AlleleNumberSourceError("not_bgzf", f"offset {start}")
     xlen = int.from_bytes(head[10:12], "little")
@@ -175,6 +180,8 @@ def _read_bgzf_block(handle) -> Tuple[int, bytes]:
     while cursor + 4 <= xlen:
         subfield = extra[cursor : cursor + 2]
         sublen = int.from_bytes(extra[cursor + 2 : cursor + 4], "little")
+        if cursor + 4 + sublen > xlen:
+            raise AlleleNumberSourceError("truncated_bgzf", f"offset {start}")
         if subfield == b"BC" and sublen == 2:
             block_size = int.from_bytes(extra[cursor + 4 : cursor + 6], "little")
             break
@@ -183,12 +190,17 @@ def _read_bgzf_block(handle) -> Tuple[int, bytes]:
         raise AlleleNumberSourceError("not_bgzf", f"no BC subfield at offset {start}")
     header_size = 12 + xlen
     total = block_size + 1
+    if total < header_size + 10:
+        raise AlleleNumberSourceError("corrupt_bgzf_block", f"offset {start}")
     body = handle.read(total - header_size)
     if len(body) < total - header_size:
         raise AlleleNumberSourceError("truncated_bgzf", f"offset {start}")
     deflate, checksum, isize = body[:-8], body[-8:-4], body[-4:]
     try:
-        data = zlib.decompressobj(-15).decompress(deflate)
+        decoder = zlib.decompressobj(-15)
+        data = decoder.decompress(deflate, 65537)
+        if not decoder.eof or decoder.unused_data or len(data) > 65536:
+            raise AlleleNumberSourceError("corrupt_bgzf_block", f"offset {start}")
     except zlib.error as exc:  # pragma: no cover - corrupt input
         raise AlleleNumberSourceError("corrupt_bgzf_block", str(exc)) from exc
     if len(data) != int.from_bytes(isize, "little") or zlib.crc32(
@@ -206,10 +218,10 @@ def iter_bgzf_blocks(
         handle.seek(coffset)
     while True:
         start = handle.tell()
-        if handle.read(4) != _BGZF_MAGIC:
+        head = handle.read(12)
+        if not head:
             return
-        handle.seek(start)
-        total, data = _read_bgzf_block(handle)
+        _, data = _read_bgzf_block(handle, head)
         yield start, data
 
 
@@ -1425,14 +1437,36 @@ class gnomADGetSiteAlleleNumber(gnomADGraphQLTool):
             "include_observation": include_observation,
         }, None
 
+    _SELF_TEST_QUERY = gnomADGetVariantPopulations._SELF_TEST_QUERY
+
     def _lookup_variant(self, request: Dict[str, Any]):
-        """Bind the allele through gnomAD's variant API; the AN still comes from the local file."""
-        result = gnomADGraphQLTool.run(
-            self,
-            {"variantId": request["variant_id"], "dataset": request["dataset"]},
-            query_schema=_VARIANT_QUERY,
+        """Require the same healthy catalog as the populations lookup."""
+        dataset, assembly = request["dataset"], request["reference_genome"]
+        probe = gnomADGetVariantPopulations._run_positive_self_test(
+            self, dataset, assembly
         )
+        if probe.get("passed"):
+            result = gnomADGraphQLTool.run(
+                self,
+                {"variantId": request["variant_id"], "dataset": dataset},
+                query_schema=_VARIANT_QUERY,
+            )
+            control = GNOMAD_POSITIVE_CONTROLS[assembly]["variant_id"]
+            if (
+                result.get("error_code") == "not_found"
+                and request["variant_id"] == control
+            ):
+                result = {"status": "error", "error_code": "self_test_failed"}
+        else:
+            limited = probe.get("error_code") == "rate_limited"
+            result = {
+                "status": "error",
+                "error_code": "rate_limited" if limited else "self_test_failed",
+                "error": probe.get("error"),
+                "retryable": True,
+            }
         lookup: Dict[str, Any] = {
+            "self_test": probe,
             "variant_id": request["variant_id"],
             "url": result.get("url"),
         }

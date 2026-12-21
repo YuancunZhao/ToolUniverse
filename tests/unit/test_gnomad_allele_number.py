@@ -1408,3 +1408,28 @@ def test_prepare_index_binds_release_and_callset(tmp_path):
         prepare_all_sites_index(
             data, tmp_path / "g.tui.tsv", callset="genome"
         )  # wrong columns
+
+
+@pytest.mark.parametrize("callset", ["exome", "genome"])
+def test_preparation_hashes_physical_bytes_once(tmp_path, callset):
+    import hashlib
+
+    data = tmp_path / "sample.bgz"
+    raw = write_bgzf(fixture_lines(callset), data)
+    info = prepare_all_sites_index(data, tmp_path / "sample.tui", callset=callset)
+    assert info["data_md5_hex"] == hashlib.md5(raw, usedforsecurity=False).hexdigest()
+    assert info["data_sha256"] == hashlib.sha256(raw).hexdigest()
+    data.write_bytes(raw + b"broken")
+    with pytest.raises(AlleleNumberSourceError):
+        prepare_all_sites_index(data, tmp_path / "bad.tui", callset=callset)
+
+
+def test_site_control_failure_cannot_certify_absence(configured):
+    from tooluniverse.gnomad_tool import GNOMAD_SELF_TEST_CACHE
+
+    GNOMAD_SELF_TEST_CACHE.clear()
+    result = _tool([_Response(NOT_FOUND)]).run({"variant_id": "1-55039909-T-C"})
+    assert result["data"]["variant_lookup"]["error_code"] == "self_test_failed"
+    assert not any(
+        e["status"] == "covered_no_alternate" for e in result["data"]["callsets"]
+    )
