@@ -211,8 +211,11 @@ def generic_observation_problem(observation: Dict[str, Any]) -> Optional[str]:
     from .gnomad_tool import request_bound_assembly
 
     source = observation.get("source")
-    if not isinstance(source, dict) or not source.get("api_url"):
-        return "missing frequency source"
+    if (
+        not isinstance(source, dict)
+        or source.get("api_url") != "https://gnomad.broadinstitute.org/api"
+    ):
+        return "missing or untrusted frequency source"
     if any(
         block.get("degraded")
         or block.get("error")

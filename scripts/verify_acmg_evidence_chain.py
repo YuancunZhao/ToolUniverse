@@ -281,11 +281,16 @@ def synthetic_request(case, resolution):
             dataset="gnomad_r4",
             dataset_release="4.1",
             callset="joint",
-            ac=0,
-            an=100000,
-            af=0.0,
+            # A synthetic rare detection exercises scoring without inferring
+            # indel callability from a zero. Absence has its own paired tests.
+            ac=1,
+            an=1600000,
+            af=1 / 1600000,
             filters=[],
-            source={"api_url": "https://fixture.invalid/", "synthetic": True},
+            source={
+                "api_url": "https://gnomad.broadinstitute.org/api",
+                "synthetic": True,
+            },
         )
     )
     for code, level, kind, obs in [
@@ -408,7 +413,18 @@ def dsh3_tools(tu, info):
         ),
         schema[PREPARE],
     )
-    check(required[VALIDATE] == {"request"}, schema[VALIDATE])
+    check(
+        not required[VALIDATE]
+        and {
+            "request",
+            "variant_context",
+            "rule_context",
+            "evidence",
+            "blocking_issues",
+        }
+        <= props[VALIDATE],
+        schema[VALIDATE],
+    )
     check(
         {"variant_context", "frequency_observation_ids"} <= required[ASSESS]
         and {
@@ -956,6 +972,7 @@ def cli_run(cli, name, arguments):
 def mcp_session(server, local, names, calls):
     """One real compact stdio session: the contract of ``names``, then ``calls``."""
     import asyncio
+    from time import perf_counter
 
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -1011,6 +1028,7 @@ def mcp_session(server, local, names, calls):
                 )
             results = {}
             for label, (tool, arguments) in calls:
+                started = perf_counter()
                 call = await client.call_tool(
                     "execute_tool", {"tool_name": tool, "arguments": arguments}
                 )
@@ -1019,7 +1037,19 @@ def mcp_session(server, local, names, calls):
                 data = json.loads(text)
                 if isinstance(data, dict) and data.get("_truncated"):
                     data = json.loads(Path(data["_full_result_file"]).read_text())
-                results[label] = data
+                if label == "offline_scene":
+                    scene = data.get("data") or data
+                    sources = scene.get("sources", {})
+                    check(scene.get("status") == "unverified", data)
+                    results[label] = {
+                        "mcp_seconds": round(perf_counter() - started, 4),
+                        **{
+                            f"{k}_seconds": sources[k]["elapsed_seconds"]
+                            for k in ("gencc", "clingen_gene_validity")
+                        },
+                    }
+                else:
+                    results[label] = data
             return results
 
     return asyncio.run(asyncio.wait_for(session(), 120))
@@ -1067,13 +1097,31 @@ def entrypoints(tu, info):
             DSH3_TOOLS <= set(local), f"Unregistered: {sorted(DSH3_TOOLS - set(local))}"
         )
         names = sorted(REQUIRED | DSH3_TOOLS)
-        # Both are offline by construction: one reads package metadata, the
-        # other fails schema validation before any resolution is loaded.
+        # These are offline by construction: one reads package metadata, the
+        # others fail schema validation before any resolution is loaded.
         calls = [
             ("workflow_info", (WORKFLOW_INFO, {})),
             ("validate_evidence", (VALIDATE, {"request": schema_error_request()})),
+            ("validate_direct", (VALIDATE, schema_error_request())),
         ]
-    remote = mcp_session(server, local, names, calls)
+    scene = "ACMG_check_gene_disease_scene"
+    probes = calls.copy()
+    if scene in local:
+        names.append(scene)
+        probes.append(
+            (
+                "offline_scene",
+                (
+                    scene,
+                    {
+                        "gene": "RYR2",
+                        "mondo_id": "MONDO:0000001",
+                        "inheritance_id": "AD",
+                    },
+                ),
+            )
+        )
+    remote = mcp_session(server, local, names, probes)
     out = dict(
         runtime=manifest["runtime"]["tooluniverse_version"],
         module_file=manifest["runtime"]["module_file"],
@@ -1083,12 +1131,18 @@ def entrypoints(tu, info):
         manifest_sha256=manifest["manifest_sha256"],
         mcp_verified=names,
     )
+    if "offline_scene" in remote:
+        out["offline_scene"] = remote["offline_scene"]
     for label, (tool, arguments) in calls:
         sdk = run(tu, tool, **arguments)
         check(remote[label] == sdk, {"mcp_differs_from_sdk": label, "sdk": sdk})
         through_cli = cli_run(cli, tool, arguments)
         check(through_cli == sdk, {"cli_differs_from_sdk": label, "sdk": sdk})
     if calls:
+        check(
+            remote["validate_direct"] == remote["validate_evidence"],
+            "preflight forms differ",
+        )
         declared = remote["workflow_info"]["data"]
         runtime = manifest["runtime"]
         check(

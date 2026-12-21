@@ -30,6 +30,7 @@ from .acmg_semantic_validation import (
     allele_specific,
     generic_frequency_reasons,
     missing_source_facts_criteria,
+    not_found_observation_problem,
     site_receipt_origin_problem,
     verifies_absence,
 )
@@ -585,6 +586,10 @@ def _measurement(observation, measure, sites, criterion):
     if isinstance(detect, dict) and detect.get("allele_specific") is False:
         return None, dict(details, reason="uncertain_detectability")
     absent = observation.get("lookup_status") == "not_found"
+    if absent:
+        problem = not_found_observation_problem(observation)
+        if problem:
+            return None, dict(details, reason="invalid_observation", problem=problem)
     verified_absence = False
     if criterion == "PM2" and (observation.get("ac") or 0) == 0:
         # gnomAD counts alleles. A zero is an absence only where the allele was
@@ -608,7 +613,8 @@ def _measurement(observation, measure, sites, criterion):
     if absent:
         # Below every BA1/BS1 cutoff by construction; for PM2, verified above.
         basis = "verified_absence" if criterion == "PM2" else "not_found"
-        return Fraction(0), dict(details, observed=0, exact="0", basis=basis)
+        # The comparison uses the absence boundary, not a measured AF.
+        return Fraction(0), dict(details, observed=None, exact=None, basis=basis)
     try:
         if measure == "af":
             number = Fraction(observation["ac"], observation["an"])
@@ -936,7 +942,12 @@ def _cdh1_rule(observations):
             if group["condition_applies"]
         )
     return _decision(
-        "PM2", "met" if within_subpopulations else "not_met", "Supporting", [details], rule, ids
+        "PM2",
+        "met" if within_subpopulations else "not_met",
+        "Supporting",
+        [details],
+        rule,
+        ids,
     )
 
 
@@ -1252,7 +1263,9 @@ def _frequency_validations(rows):
     for row in rows:
         rule = row.get("rule") if isinstance(row.get("rule"), dict) else {}
         for item in row["measurements"]:
-            if item.get("observation_id") is None or item.get("exact") is None:
+            if item.get("observation_id") is None or (
+                item.get("exact") is None and item.get("basis") != "verified_absence"
+            ):
                 continue
             definition = item.get("clause")
             if not isinstance(definition, dict):

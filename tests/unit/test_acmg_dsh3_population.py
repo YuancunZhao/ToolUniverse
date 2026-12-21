@@ -2971,7 +2971,10 @@ print(
 
 def _fresh_process(payload_path):
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(REPO / "src")
+    if Path(assessor.__file__).resolve().is_relative_to(REPO / "src"):
+        env["PYTHONPATH"] = str(REPO / "src")
+    else:
+        env.pop("PYTHONPATH", None)
     env["TOOLUNIVERSE_LIGHT_IMPORT"] = "1"
     completed = subprocess.run(
         [sys.executable, "-c", _CROSS_PROCESS, str(payload_path)],
@@ -3001,7 +3004,7 @@ def test_a_receipt_reproduces_and_reissues_identically_in_another_process(tmp_pa
     )
     out = _fresh_process(payload_path)
 
-    # The fresh process reads this worktree's source, not an installed copy.
+    # Both processes must import the same build, whether a checkout or a wheel.
     assert Path(out["module"]).resolve() == Path(assessor.__file__).resolve()
     assert out["reasons"] == []
     assert out["same"] is True
@@ -3148,6 +3151,16 @@ def test_a_tool_written_miss_verifies_pm2_only_beside_its_own_callsets_site_rece
     assert row["status"] == "met"
     assert row["measurements"][0]["basis"] == "verified_absence"
     assert row["frequency_observation_ids"] == sorted([miss, same])
+    assert row["measurements"][0]["observed"] is None
+    assert row["measurements"][0]["exact"] is None
+
+    # Even a new, internally consistent ID cannot make a miss with counts valid.
+    altered = dict(stored, ac=0, an=100, af=0)
+    altered.pop("observation_id")
+    invalid = store_frequency_observation(altered)
+    blocked = assess_population_frequency(_request(GN900, resolution_id, [invalid, same]))
+    assert blocked["data"]["assessment_status"] == "needs_review"
+    assert "receipt" not in blocked["data"]
 
     # The receipt of the other callset does not fill in.
     elsewhere = _site(callset=other)

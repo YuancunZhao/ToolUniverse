@@ -612,7 +612,7 @@ def verifies_absence(
     )
 
 
-def _not_found_observation_problem(observation: Dict[str, Any]) -> Optional[str]:
+def not_found_observation_problem(observation: Dict[str, Any]) -> Optional[str]:
     """The provenance checks on a stored miss, or None when it is a well-formed one.
 
     A miss carries no counts, so the count checks of
@@ -639,7 +639,18 @@ def _not_found_observation_problem(observation: Dict[str, Any]) -> Optional[str]
         or observation.get("callset") not in FREQUENCY_CALLSETS
     ):
         return "frequency release or callset missing or unsupported"
-    if any(observation.get(key) is not None for key in ("ac", "an", "af")):
+    if any(
+        block.get("degraded")
+        or block.get("error")
+        or block.get("error_code")
+        or block.get("lookup_status", "not_found") != "not_found"
+        for block in (observation, source)
+    ):
+        return "unsuccessful lookup cannot establish a miss"
+    if any(
+        observation.get(key) is not None
+        for key in ("ac", "an", "af", "faf95", "faf99", "fafmax")
+    ):
         return "a lookup miss carries no allele count or frequency"
     return None
 
@@ -814,7 +825,7 @@ def generic_frequency_reasons(
             if is_frequency and lookup_status == "not_found":
                 # A miss is not checked for counts (it has none) but is still
                 # a record of a lookup, and must be a well-formed one.
-                problem = _not_found_observation_problem(observation)
+                problem = not_found_observation_problem(observation)
                 if problem:
                     reasons.append(
                         {

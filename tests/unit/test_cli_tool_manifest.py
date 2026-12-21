@@ -1154,7 +1154,11 @@ def test_local_runtime_manifest_carries_the_acmg_cspec_and_data_tools(real_tu, c
     assert runtime["module_file"] == tooluniverse.__file__
     assert runtime["python_executable"] == sys.executable
     assert runtime["python_version"] == platform.python_version()
-    assert runtime["pyproject_version"] is not None  # a checkout, not a wheel
+    if Path(tooluniverse.__file__).resolve().is_relative_to(_SRC):
+        assert runtime["pyproject_version"] is not None
+    else:
+        assert runtime["pyproject_version"] is None
+        assert runtime["tooluniverse_version"] == runtime["distribution"]["version"]
     # The distribution's origin is a fact and maybe a path -- never its URL.
     distribution = runtime["distribution"]
     assert distribution is not None

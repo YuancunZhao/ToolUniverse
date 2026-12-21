@@ -77,7 +77,7 @@ def bind_test_request(request):
                     an=10000,
                     af=ac / 10000,
                     filters=[],
-                    source={"synthetic": True, "api_url": "https://fixture.invalid/"},
+                    source={"synthetic": True, "api_url": "https://gnomad.broadinstitute.org/api"},
                 )
             )
             record.setdefault("frequency_observation_ids", [oid])

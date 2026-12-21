@@ -1256,7 +1256,7 @@ def test_generic_frequency_rejects_mismatches_and_invalid_sources(
 
     # Bare not_found on PM2 without verified coverage -> rejected
     bare_nf = _store_freq(
-        tmp_path, monkeypatch, lookup_status="not_found", ac=None, an=None, af=None
+        tmp_path, monkeypatch, lookup_status="not_found", ac=None, an=None, af=None, faf95=None
     )
     res_bare_nf = _calc_tool().run(
         _request(
@@ -1318,7 +1318,7 @@ def test_generic_frequency_rejects_mismatches_and_invalid_sources(
     # An exome miss paired with the exome covered_no_alternate site-AN, both
     # from the official source -> verified absence accepted.
     exome_nf = _store_freq(
-        tmp_path, monkeypatch, lookup_status="not_found", ac=None, an=None, af=None,
+        tmp_path, monkeypatch, lookup_status="not_found", ac=None, an=None, af=None, faf95=None,
         callset="exome",
     )
     res_covered = _calc_tool().run(
