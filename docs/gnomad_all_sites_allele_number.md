@@ -55,7 +55,9 @@ boundary, zero AN or uncertain indel detectability cannot establish PM2.
 The tool never uses bisection to recover from a bad digest, an unexpected
 generation, a damaged block, HTTP 429 or an ignored Range. Each callset has
 its own result. Inspect `data.source.attempts` for the path, fallback reason
-and half-open byte ranges. The online response includes total requests,
+and half-open byte ranges. Each attempt reports the pinned generation,
+cache hits and Range transport status (`not_requested`, `received`, `failed`).
+A received response still needs a valid digest and row. The online response includes total requests,
 bytes, cache hits and elapsed seconds for the all-sites step. A query shares
 a limit of 64 requests and 12 MiB across the two callsets. The transfer budget
 is 60 seconds, checked before requests and while reading. A transport timeout
@@ -66,6 +68,39 @@ Verified groups are cached by release, callset, generation and digest under
 digest. Set `refresh=true` to fetch again. A cache write failure is reported
 separately from a failure to persist evidence. Use a writable shared
 `TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR` across processes.
+
+## Acceptance checks
+
+On a clean installation with this checkout's scripts, run the following
+without a full download. Both commands compare ten loci against the
+independent v4.1 scan, including zero AN, no row and positive AN. Output is
+one JSON object per attempt. Require `ok=true` and the requested path on
+every line. Warm A attempts should have zero requests in a writable cache.
+
+```sh
+unset PYTHONPATH
+python scripts/verify_gnomad_online.py --repeat 2
+python scripts/verify_gnomad_online.py --bisection
+python scripts/verify_acmg_evidence_chain.py --entrypoints --require-dsh3
+```
+
+For the synthetic and injected failures use the development test environment.
+The paired RYR2 test calls public tools with recorded shapes. Its site-only
+and cross-callset inputs must need review. Its matched pair must clear the
+frequency check on A and C without assigning a clinical classification.
+
+```sh
+python -m pytest -o addopts= -q tests/unit/test_gnomad*.py tests/unit/test_verify_gnomad_online.py
+python -m pytest -o addopts= -q tests/unit/test_acmg*.py tests/unit/test_gencc*.py tests/unit/test_frequency_observation_store_dir.py tests/unit/test_cli*.py
+TU_TEST_PYTHON="$PWD/.venv/bin/python" python scripts/verify_acmg_evidence_chain.py --offline --all --sensitivity --require-dsh3
+```
+
+Expect synthetic scores 9, 2 and 9, and RELA simulation/manual scores
+5, 6 and 6. The three-variant scoring fixtures assume rare detections.
+They do not assert the absence or callability of real indels. Offline
+entrypoint output reports a separate MCP round trip and the two provider
+durations. Set `TOOLUNIVERSE_SCENE_PROVIDER_DEADLINE_SECONDS` below a shorter
+client timeout. An unavailable provider leaves the scene unverified.
 
 ## Maintainer checks
 

@@ -1884,6 +1884,11 @@
           ],
           "description": "Callsets to report. There is no joint all-sites file; 'joint' is rejected."
         },
+        "include_observation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Store a content-addressed allele_number receipt in the frequency-observation store for each callset with a row outcome (positive, zero, no_row)."
+        },
         "source_mode": {
           "type": "string",
           "enum": ["auto", "online", "local"],
@@ -1894,11 +1899,6 @@
           "type": "boolean",
           "default": false,
           "description": "Bypass cached remote all-sites groups."
-        },
-        "include_observation": {
-          "type": "boolean",
-          "default": true,
-          "description": "Store a content-addressed allele_number receipt in the frequency-observation store for each callset with a row outcome (positive, zero, no_row)."
         }
       },
       "required": []

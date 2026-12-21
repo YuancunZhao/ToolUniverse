@@ -263,7 +263,13 @@ class RangeSource:
         columns = spec["columns"]
         directory = Path(os.getenv("TOOLUNIVERSE_GNOMAD_RANGE_INDEX_DIR") or INDEX_DIR)
         path = directory / index_name(callset)
-        info = {"path": "A", "ranges": []}
+        info = {
+            "path": "A",
+            "generation": GENERATIONS[callset],
+            "ranges": [],
+            "network_status": "not_requested",
+            "cache_hits": 0,
+        }
         self.attempts[callset] = info
         # Do not put volatile timings or cache state in content-addressed receipts.
         source = {
@@ -292,10 +298,8 @@ class RangeSource:
 
         def read(start, stop, digest=None):
             info["ranges"].append([start, stop])
-            if not digest:
-                return self._get(callset, start, stop)
-            entry = cache / digest
-            if not self.refresh:
+            entry = cache / digest if digest else None
+            if entry and not self.refresh:
                 try:
                     with entry.open("rb") as saved:
                         data = saved.read(stop - start + 1)
@@ -308,8 +312,16 @@ class RangeSource:
                     ):
                         raise AlleleNumberSourceError("cache_digest_mismatch")
                     self.cache_hits += 1
+                    info["cache_hits"] += 1
                     return data
-            data = self._get(callset, start, stop)
+            try:
+                data = self._get(callset, start, stop)
+            except AlleleNumberSourceError:
+                info["network_status"] = "failed"
+                raise
+            info["network_status"] = "received"
+            if not entry:
+                return data
             if hashlib.sha256(data).hexdigest() != digest:
                 raise AlleleNumberSourceError("block_digest_mismatch")
             tmp_path = None

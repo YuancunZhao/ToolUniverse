@@ -617,8 +617,10 @@ PS3/BS3 validation framework — it may leave no qualifying evidence at all
 rather than automatically requiring review.
 
 **5b. Preflight the request; it is not a calculation.**
-Call `ACMG_validate_evidence(request={...})` with the complete four-key
-worksheet. It runs the calculator's own schema, resolution, observation and
+Pass the same four top-level fields to `ACMG_validate_evidence` and
+`ACMG_calculate_classification`. The wrapper `ACMG_validate_evidence(request={...})`
+also works. Choose one form. Conflicting fields return `conflicting_request_forms`.
+Preflight runs the calculator's own schema, resolution, observation and
 semantic checks and returns everything in one pass: `data.errors` (each with
 the `path` of the offending field, such as `variant_context.disease` or
 `rule_context.combination_method`, a `reason`, a `detail` and the `expected`

@@ -91,6 +91,10 @@ def test_cold_warm_and_refresh(catalog):
     assert data["source"]["requests"] == 2
     warm = query(catalog)
     assert warm["source"]["requests"] == 0 and warm["source"]["cache_hits"] == 2
+    for cs in ("exome", "genome"):
+        assert data["source"]["attempts"][cs]["network_status"] == "received"
+        assert warm["source"]["attempts"][cs]["network_status"] == "not_requested"
+        assert warm["source"]["attempts"][cs]["cache_hits"] == 1
     assert data["observations"] == warm["observations"]
     assert query(catalog, refresh=True)["source"]["requests"] == 2
     config = json.loads(

@@ -6,7 +6,7 @@
     python scripts/verify_gnomad_online.py --reference-jsonl reference.jsonl --bisection
 
 Supply trusted, complete, sorted official BGZF files for independent comparison.
-Without files, check both callsets for successful, consistent online responses.
+Without files, compare the default loci against pinned v4.1 reference values.
 """
 
 import argparse
@@ -26,6 +26,13 @@ _EXOME_AN = {
     "chr1:55039909": 1413216,
     "chr1:237773547": 1440012,
     "chrX:10001": None,
+}
+_GENOME_AN = {
+    "chr1:1": None,
+    "chr1:11719": 0,
+    "chr1:55039909": 152174,
+    "chr1:237773547": 152328,
+    "chrX:10001": 0,
 }
 _CHUNK = 4 * 1024 * 1024
 _CALLSETS = ("exome", "genome")
@@ -123,8 +130,10 @@ def _online(args, refs):
         record = {"callset": callset, "locus": locus, "module": module.__file__}
         if refs:
             record["reference_an"] = refs[callset, locus]
-        elif callset == "exome" and locus in _EXOME_AN:
-            record["reference_an"] = _EXOME_AN[locus]
+        elif locus in _EXOME_AN:
+            record["reference_an"] = (_EXOME_AN if callset == "exome" else _GENOME_AN)[
+                locus
+            ]
         previous = None
         for attempt in range(1, args.repeat + 1):
             started = perf_counter()
