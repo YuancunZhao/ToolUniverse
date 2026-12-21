@@ -568,8 +568,8 @@ def allele_specific(observation: Dict[str, Any]) -> Optional[bool]:
     from .gnomad_allele_number import detectability, parse_variant_id
 
     detect = observation.get("detectability")
-    if isinstance(detect, dict) and "allele_specific" in detect:
-        return detect["allele_specific"] is True
+    if isinstance(detect, dict) and detect.get("allele_specific", True) is not True:
+        return False
     try:
         _, _, ref, alt = parse_variant_id(observation.get("variant_id"))
     except (ValueError, TypeError):
@@ -615,20 +615,24 @@ def _not_found_observation_problem(observation: Dict[str, Any]) -> Optional[str]
     a release and a callset -- and it must carry no number: a miss with an
     AC, AN or AF on it is not a miss, and is not a frequency either.
     """
-    from .gnomad_tool import request_bound_assembly
+    from .gnomad_tool import PINNED_DATASET_RELEASES, request_bound_assembly
 
     source = observation.get("source")
-    if not isinstance(source, dict) or not source.get("api_url"):
-        return "missing frequency source"
+    if (
+        not isinstance(source, dict)
+        or source.get("api_url") != "https://gnomad.broadinstitute.org/api"
+    ):
+        return "missing or untrusted frequency source"
     dataset = observation.get("dataset")
     bound = request_bound_assembly(dataset) if isinstance(dataset, str) else None
     if not isinstance(dataset, str) or bound != observation.get("reference_genome"):
         return "frequency dataset and assembly do not agree"
     if (
         not observation.get("dataset_release")
+        or observation["dataset_release"] != PINNED_DATASET_RELEASES.get(dataset)
         or observation.get("callset") not in FREQUENCY_CALLSETS
     ):
-        return "frequency release or callset missing"
+        return "frequency release or callset missing or unsupported"
     if any(observation.get(key) is not None for key in ("ac", "an", "af")):
         return "a lookup miss carries no allele count or frequency"
     return None

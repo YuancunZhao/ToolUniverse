@@ -6,8 +6,6 @@ population genetics data, variant frequencies, and gene constraint metrics
 using GraphQL.
 """
 
-import hashlib
-import json
 import re
 import time
 import uuid
@@ -1377,9 +1375,12 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
         return GNOMAD_SELF_TEST_CACHE.ensure(cache_key, _probe)
 
     @staticmethod
-    def _observation_id(value):
-        canonical = json.dumps(value, sort_keys=True, separators=(",", ":"))
-        return "gnomad_" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    def _persist_observation(observation):
+        try:
+            observation["observation_id"] = store_frequency_observation(observation)
+        except (OSError, ValueError) as exc:
+            observation["observation_error"] = str(exc)
+        return observation
 
     def _frequency_observation(self, variant, dataset, callset, source_url):
         block = variant.get(callset)
@@ -1408,9 +1409,7 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
                 "schema_url": self._SCHEMA_URL,
             },
         }
-        observation["observation_id"] = self._observation_id(observation)
-        store_frequency_observation(observation)
-        return observation
+        return self._persist_observation(observation)
 
     def _miss_observation(
         self,
@@ -1447,16 +1446,7 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
             "detectability": detectability,
             "source": {"api_url": source_url, "schema_url": self._SCHEMA_URL},
         }
-        observation["observation_id"] = self._observation_id(observation)
-        try:
-            store_frequency_observation(observation)
-        except (OSError, ValueError) as exc:
-            # The store could not take it (a read-only directory, say). The
-            # miss is still verified and the content id is still the right
-            # one; it just cannot be loaded by that id, which is said here
-            # rather than by failing a lookup that gnomAD answered.
-            observation["observation_error"] = str(exc)
-        return observation
+        return self._persist_observation(observation)
 
     def _miss_observations(
         self,
@@ -2081,6 +2071,16 @@ class gnomADGetVariantPopulations(gnomADGraphQLQueryTool):
                     )
                 # Content ids are hashes, so an unchanged observation has the
                 # same id and a changed one cannot.
+                if "observation_id" not in fresh:
+                    record["outcome"] = "not_stored"
+                    return self._close_reuse(
+                        response,
+                        prior,
+                        record,
+                        fresh_lookup="found",
+                        reason="observation_storage_failed",
+                        retain=True,
+                    )
                 if fresh["observation_id"] == prior["observation_id"]:
                     record["outcome"] = "unchanged"
                 else:

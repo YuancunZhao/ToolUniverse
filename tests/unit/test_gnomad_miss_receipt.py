@@ -631,7 +631,7 @@ def test_an_unwritable_store_does_not_fail_a_verified_miss(
     tmp_path, monkeypatch, _observation_dir
 ):
     """A read-only store must not turn a verified miss into a crash: the
-    receipt is returned with its content id and the reason it was not stored."""
+    the reason is returned without an unusable observation id."""
     blocker = tmp_path / "not-a-directory"
     blocker.write_text("", encoding="utf-8")
     monkeypatch.setenv(
@@ -646,9 +646,29 @@ def test_an_unwritable_store_does_not_fail_a_verified_miss(
     assert result["lookup_status"] == "not_found"
     assert result["absence"]["status"] == "not_verified"
     for observation in result["frequency_evidence"]:
-        assert observation["observation_id"].startswith("gnomad_")
+        assert "observation_id" not in observation
         assert "observation_error" in observation
         assert observation["lookup_status"] == "not_found"
+
+
+def test_unwritable_store_does_not_issue_found_ids(
+    monkeypatch, tmp_path, _observation_dir
+):
+    _prime_control()
+    tool, _ = _scripted([_Response(_found())], monkeypatch)
+    request = {"variant_id": "1-100-A-G", "callset": "exome"}
+    (prior,) = tool.run(request)["data"]["frequency_evidence"]
+
+    def fail(_):
+        raise OSError("read only")
+
+    monkeypatch.setattr("tooluniverse.gnomad_tool.store_frequency_observation", fail)
+    result = tool.run(
+        dict(request, observation_id=prior["observation_id"], refresh=True)
+    )
+    (fresh,) = result["data"]["frequency_evidence"]
+    assert "observation_id" not in fresh and fresh["observation_error"] == "read only"
+    assert result["retained_observation"] == prior
 
 
 def test_a_miss_receipt_is_never_a_frequency(monkeypatch):

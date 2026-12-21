@@ -350,7 +350,7 @@ def _store_freq(tmp_path, monkeypatch, **overrides):
         "an": 1600000,
         "af": 0.0,
         "faf95": {"popmax": 0.0},
-        "source": {"api_url": "https://fixture.invalid/"},
+        "source": {"api_url": "https://gnomad.broadinstitute.org/api"},
     }
     obs.update(overrides)
     return store_frequency_observation(obs)
