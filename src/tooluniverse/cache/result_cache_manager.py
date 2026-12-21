@@ -19,6 +19,27 @@ from .sqlite_backend import CacheEntry, PersistentCache
 
 logger = logging.getLogger(__name__)
 
+
+def _degraded(path: Optional[str], exc: BaseException, what: str) -> str:
+    """The message for a cache layer that could not do its job.
+
+    A read-only ``TOOLUNIVERSE_CACHE_DIR`` is a normal deployment: shared data,
+    a venv, a sandbox. The warning it produced read like the tool call had
+    failed -- "Failed to initialize persistent cache; using memory only: unable
+    to open database file" -- naming neither the file nor the repair, beside a
+    result that was fine. ``what`` stays the first words the message always
+    had, which tests and log readers match on; what follows says what it is
+    not, what is affected, and how to repair or silence it.
+    """
+    return (
+        f"{what}: {exc}. Result cache notice, not a tool error: the cache at "
+        f"{path} cannot be used, so tool results are unaffected and are kept in "
+        "memory for this process only. Set TOOLUNIVERSE_CACHE_DIR or "
+        "TOOLUNIVERSE_CACHE_PATH to a writable location, or "
+        "TOOLUNIVERSE_CACHE_PERSIST=false to stop this notice."
+    )
+
+
 # Global registry for cleanup on exit
 _active_cache_managers: weakref.WeakSet["ResultCacheManager"] = weakref.WeakSet()
 
@@ -65,6 +86,8 @@ class ResultCacheManager:
 
         self.memory = LRUCache(max_size=memory_size)
         persistence_path = persistent_path
+        # Kept whether or not the layer opens, so a later failure can name it.
+        self.persistent_path: Optional[str] = persistence_path
         if persistence_path is None:
             cache_dir = os.environ.get("TOOLUNIVERSE_CACHE_DIR")
             if cache_dir:
@@ -75,7 +98,14 @@ class ResultCacheManager:
                 self.persistent = PersistentCache(persistence_path, enable=True)
             except Exception as exc:
                 log = logger.warning if warn_on_persistence_error else logger.debug
-                log("Failed to initialize persistent cache; using memory only: %s", exc)
+                log(
+                    "%s",
+                    _degraded(
+                        persistence_path,
+                        exc,
+                        "Failed to initialize persistent cache; using memory only",
+                    ),
+                )
                 self.persistent = None
 
         self.singleflight = SingleFlight() if singleflight else None
@@ -218,7 +248,12 @@ class ResultCacheManager:
             try:
                 self.persistent.delete(composed)
             except Exception as exc:
-                logger.warning("Persistent cache delete failed: %s", exc)
+                logger.warning(
+                    "%s",
+                    _degraded(
+                        self.persistent_path, exc, "Persistent cache delete failed"
+                    ),
+                )
 
     def clear(self, namespace: Optional[str] = None):
         if namespace:
@@ -238,7 +273,12 @@ class ResultCacheManager:
                 self.flush()
                 self.persistent.clear(namespace=namespace)
             except Exception as exc:
-                logger.warning("Persistent cache clear failed: %s", exc)
+                logger.warning(
+                    "%s",
+                    _degraded(
+                        self.persistent_path, exc, "Persistent cache clear failed"
+                    ),
+                )
 
     def bulk_get(self, requests: Sequence[Dict[str, str]]) -> Dict[str, Any]:
         """Fetch multiple cache entries at once.
@@ -308,7 +348,10 @@ class ResultCacheManager:
         try:
             return self.persistent.get(composed_key)
         except Exception as exc:
-            logger.warning("Persistent cache read failed: %s", exc)
+            logger.warning(
+                "%s",
+                _degraded(self.persistent_path, exc, "Persistent cache read failed"),
+            )
             self.persistent = None
             return None
 
@@ -318,7 +361,12 @@ class ResultCacheManager:
         try:
             return self.persistent.iter_entries(namespace=namespace)
         except Exception as exc:
-            logger.warning("Persistent cache iterator failed: %s", exc)
+            logger.warning(
+                "%s",
+                _degraded(
+                    self.persistent_path, exc, "Persistent cache iterator failed"
+                ),
+            )
             return iter([])
 
     # ------------------------------------------------------------------
@@ -337,7 +385,12 @@ class ResultCacheManager:
             try:
                 self.persistent.close()
             except Exception as exc:
-                logger.warning("Persistent cache close failed: %s", exc)
+                logger.warning(
+                    "%s",
+                    _degraded(
+                        self.persistent_path, exc, "Persistent cache close failed"
+                    ),
+                )
 
         # Remove from global registry
         _active_cache_managers.discard(self)
@@ -418,7 +471,12 @@ class ResultCacheManager:
                     else:
                         logger.warning("Unknown async cache operation: %s", op)
                 except Exception as exc:
-                    logger.warning("Async cache write failed: %s", exc)
+                    logger.warning(
+                        "%s",
+                        _degraded(
+                            self.persistent_path, exc, "Async cache write failed"
+                        ),
+                    )
                     # Disable async persistence to avoid repeated failures
                     self.async_persist = False
                 finally:
@@ -454,7 +512,10 @@ class ResultCacheManager:
                 expires_at=expires_at,
             )
         except Exception as exc:
-            logger.warning("Persistent cache write failed: %s", exc)
+            logger.warning(
+                "%s",
+                _degraded(self.persistent_path, exc, "Persistent cache write failed"),
+            )
             self.persistent = None
             raise
 

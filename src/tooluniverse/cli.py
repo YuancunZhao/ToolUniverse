@@ -773,7 +773,102 @@ def _render_run(d: dict) -> str:
             for step in cli_steps:
                 lines.append(f"  • {step}")
 
+    lines.extend(_lookup_disclosure(d))
     return "\n".join(lines)
+
+
+# Where the IDs a lookup result may carry live: (label, path into the envelope).
+# A path is walked through dicts; a list matches every element of a list.
+_LOOKUP_IDS = (
+    ("variant_id_as_requested", ("variant_id_as_requested",)),
+    ("variant_id", ("query", "variant_id")),
+    ("observation_id", ("observation_id",)),
+    ("observation_id", ("observation_reuse", "observation_id")),
+    ("observation_id", ("retained_observation", "observation_id")),
+    ("observation_id", ("data", "frequency_evidence", "observation_id")),
+)
+
+
+def _at(value, path):
+    """Every value found at *path* under *value*; a list step fans out."""
+    found = [value]
+    for step in path:
+        next_found = []
+        for item in found:
+            if isinstance(item, dict):
+                next_found.append(item.get(step))
+            elif isinstance(item, list):
+                next_found.extend(
+                    element.get(step) for element in item if isinstance(element, dict)
+                )
+        found = next_found
+    return found
+
+
+def _lookup_disclosure(d: dict) -> list[str]:
+    """What a lookup result says about itself, for a person to read.
+
+    `lookup_status` is the standardized word for how a data-source lookup went,
+    and only `not_found` may feed later verification. A verified gnomAD miss
+    carries it with an `absence` block (a miss is not AC=0 and not a zero
+    frequency), a `self_test` (the control that makes the miss a verified one)
+    and the IDs to cite. The error summary above printed the first line only;
+    these were visible only with --json. Whatever the envelope carries is
+    repeated here and nothing is added: the status, absence and control are
+    the tool's own words.
+    """
+    lines = []
+    status = d.get("lookup_status")
+    if isinstance(status, str) and status:
+        lines.append(f"Lookup status: {status}")
+    absence = d.get("absence")
+    if isinstance(absence, dict) and absence.get("status") is not None:
+        reason = f" — {absence['reason']}" if absence.get("reason") else ""
+        lines.append(f"Absence: {absence['status']}{reason}")
+        note = absence.get("note")
+        if isinstance(note, str) and note.strip():
+            lines.append(f"  {note.strip()}")
+    control = d.get("self_test")
+    if isinstance(control, dict):
+        if control.get("passed") is True:
+            shown = "passed"
+        else:
+            shown = f"failed ({control.get('error_code') or 'self_test_failed'})"
+        if control.get("cached"):
+            shown += " (cached)"
+        lines.append(f"Positive control: {shown}")
+    ids = []
+    for label, path in _LOOKUP_IDS:
+        for value in _at(d, path):
+            if isinstance(value, str) and value and value not in ids:
+                ids.append(f"{label}={value}")
+    if ids:
+        lines.append(f"IDs: {', '.join(ids)}")
+    return lines
+
+
+def _observation_line(cache: dict) -> str | None:
+    """The frequency observation directory, where it was set, and whether it is usable.
+
+    A gnomAD receipt is refused when this directory cannot be written to, so a
+    person reads here which setting placed it before any call is made.
+    """
+    directory = cache.get("frequency_observation_dir")
+    if not directory:
+        return None
+    source = cache.get("frequency_observation_dir_source")
+    notes = [
+        f"(from {source})" if source and source != "default" else f"({source})",
+        "(absent)" if cache.get("frequency_observation_dir_exists") is False else "",
+        (
+            "(not writable)"
+            if cache.get("frequency_observation_dir_access_writable") is False
+            else ""
+        ),
+    ]
+    return f"{'observations:':<18}{directory}" + "".join(
+        f"  {note}" for note in notes if note
+    )
 
 
 def _render_tools(d: dict) -> str:
@@ -796,6 +891,8 @@ def _render_tools(d: dict) -> str:
     cspec_dir = cache.get("cspec_runtime_dir", "?")
     if not cache.get("cspec_runtime_dir_exists"):
         cspec_dir += "  (absent)"
+    # None for a manifest written before the observation store was reported.
+    observation = _observation_line(cache)
 
     tools = d.get("tools") or []
     name_w = max((len(str(t.get("name", ""))) for t in tools), default=4)
@@ -810,6 +907,7 @@ def _render_tools(d: dict) -> str:
         f"workspace:        {(d.get('load') or {}).get('workspace') or '-'}",
         f"result cache:     {cache.get('result_cache_path') or '-'}",
         f"cspec runtime:    {cspec_dir}",
+        *([observation] if observation else []),
         f"tools:            {summary.get('total_tools', 0)} loaded · "
         f"{counts.get('available', 0)} available · "
         f"{counts.get('unavailable', 0)} unavailable · "
@@ -1224,6 +1322,7 @@ _MANIFEST_ENV_VARS = (
     "TOOLUNIVERSE_CACHE_ENABLED",
     "TOOLUNIVERSE_CACHE_PERSIST",
     "TOOLUNIVERSE_CSPEC_RUNTIME_DIR",
+    "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR",
     "TOOLUNIVERSE_LIGHT_IMPORT",
     "TOOLUNIVERSE_LAZY_LOADING",
     "TOOLUNIVERSE_STRICT_VALIDATION",
@@ -1483,15 +1582,31 @@ def _manifest_load(tu) -> dict:
     }
 
 
+def _access_writable(path: Path) -> bool | None:
+    """What access() says about *path* or its nearest existing parent.
+
+    It is not a write test: a sandbox can deny a write that access() allows.
+    ``None`` when nothing on the way to the root exists, so there is nothing
+    to ask.
+    """
+    nearest = path
+    while not nearest.exists() and nearest != nearest.parent:
+        nearest = nearest.parent
+    return os.access(nearest, os.W_OK) if nearest.exists() else None
+
+
 def _manifest_cache(tu) -> dict:
     """Where this process writes cached state.
 
     ``cspec_runtime_dir`` comes from the resolver ``ClinGen_resolve_cspec``
     itself uses rather than from a restatement of its rule here, so the two
-    cannot drift apart. Nothing is created to answer: a write probe would make
-    an inspection command leave a directory behind.
+    cannot drift apart. ``frequency_observation_dir`` likewise comes from the
+    gnomAD observation store's own resolver, with the setting that chose it: a
+    receipt is refused when that directory cannot be written to, and nothing
+    reported where it was. Nothing is created to answer: a write probe would
+    make an inspection command leave a directory behind.
     """
-    from tooluniverse import cspec_runtime
+    from tooluniverse import cspec_runtime, frequency_evidence
 
     persistent = getattr(getattr(tu, "cache_manager", None), "persistent", None)
     cspec_dir = cspec_runtime._cache_dir()
@@ -1508,6 +1623,7 @@ def _manifest_cache(tu) -> dict:
             )
         except OSError:
             snapshots = None
+    observation_dir, observation_source = frequency_evidence.observation_location()
     return {
         "result_cache_dir": os.environ.get("TOOLUNIVERSE_CACHE_DIR"),
         "result_cache_path": str(getattr(persistent, "path", "") or "") or None,
@@ -1520,6 +1636,10 @@ def _manifest_cache(tu) -> dict:
             os.access(nearest, os.W_OK) if nearest.exists() else None
         ),
         "cspec_snapshots": snapshots,
+        "frequency_observation_dir": str(observation_dir),
+        "frequency_observation_dir_source": observation_source,
+        "frequency_observation_dir_exists": observation_dir.is_dir(),
+        "frequency_observation_dir_access_writable": _access_writable(observation_dir),
     }
 
 

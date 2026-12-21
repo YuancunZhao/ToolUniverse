@@ -554,8 +554,12 @@ def test_cache_block_reports_the_cspec_dir_without_creating_it(
 ):
     """The CSpec directory is reported as it stands; an inspection creates nothing."""
     cspec = tmp_path / "cspec_runtime"
+    observations = tmp_path / "results" / "frequency_observations"
     monkeypatch.setenv("TOOLUNIVERSE_CACHE_DIR", str(tmp_path / "results"))
     monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(cspec))
+    monkeypatch.delenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     tu = _FakeTU({"t": _config("t")})
     tu.cache_manager = SimpleNamespace(
         persistent=SimpleNamespace(path=tmp_path / "results" / "cache.sqlite")
@@ -571,6 +575,11 @@ def test_cache_block_reports_the_cspec_dir_without_creating_it(
         "cspec_runtime_dir_exists": False,
         "cspec_runtime_dir_access_writable": True,
         "cspec_snapshots": None,
+        # The observation store rides on the cache dir when nothing else is set.
+        "frequency_observation_dir": str(observations),
+        "frequency_observation_dir_source": "TOOLUNIVERSE_CACHE_DIR",
+        "frequency_observation_dir_exists": False,
+        "frequency_observation_dir_access_writable": True,
     }
     assert not cspec.exists()
     assert not (tmp_path / "results").exists()
@@ -584,12 +593,129 @@ def test_cache_block_reports_the_cspec_dir_without_creating_it(
     assert d2["cache"]["cspec_runtime_dir_exists"] is True
     assert d2["cache"]["cspec_snapshots"] == 2
 
-    # No persistent result cache configured: reported as null, not invented.
+    # No persistent result cache configured: reported as null, not invented. The
+    # observation store then falls back to the home directory, and says so.
     tu.cache_manager = None
     monkeypatch.delenv("TOOLUNIVERSE_CACHE_DIR")
     d3 = _manifest(monkeypatch, capsys, tu)
     assert d3["cache"]["result_cache_dir"] is None
     assert d3["cache"]["result_cache_path"] is None
+    assert d3["cache"]["frequency_observation_dir"] == str(
+        tmp_path / "home" / ".tooluniverse" / "frequency_observations"
+    )
+    assert d3["cache"]["frequency_observation_dir_source"] == "default"
+
+
+@pytest.mark.unit
+def test_cache_block_reports_the_observation_dir_the_store_will_use(
+    monkeypatch, capsys, tmp_path
+):
+    """One resolver for the store and for the report, so the two cannot drift.
+
+    A gnomAD receipt is refused when this directory cannot be written to, and
+    before this the manifest said nothing about where it was.
+    """
+    import tooluniverse.cli as m
+    from tooluniverse.frequency_evidence import observation_location
+
+    explicit = tmp_path / "shared" / "observations"
+    monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(explicit))
+    monkeypatch.setenv("TOOLUNIVERSE_CACHE_DIR", str(tmp_path / "elsewhere"))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    tu = _FakeTU({"t": _config("t")})
+
+    cache = _manifest(monkeypatch, capsys, tu)["cache"]
+
+    assert (
+        Path(cache["frequency_observation_dir"]),
+        cache["frequency_observation_dir_source"],
+    ) == (observation_location())
+    assert cache["frequency_observation_dir"] == str(explicit)
+    assert (
+        cache["frequency_observation_dir_source"]
+        == "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR"
+    )
+    # The explicit setting wins over the cache dir for the store, and for the report.
+    assert cache["result_cache_dir"] == str(tmp_path / "elsewhere")
+    assert not explicit.exists()
+    assert set(m._MANIFEST_ENV_VARS) >= {"TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR"}
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root writes into a read-only directory",
+)
+@pytest.mark.unit
+def test_cache_block_says_when_the_observation_dir_cannot_be_written(
+    monkeypatch, capsys, tmp_path
+):
+    """What access() says about the directory; not a write test, as for CSpec."""
+    directory = tmp_path / "observations"
+    directory.mkdir()
+    directory.chmod(0o500)
+    try:
+        monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(directory))
+        monkeypatch.delenv("TOOLUNIVERSE_CACHE_DIR", raising=False)
+        cache = _manifest(monkeypatch, capsys, _FakeTU({"t": _config("t")}))["cache"]
+    finally:
+        directory.chmod(0o700)
+
+    assert cache["frequency_observation_dir_exists"] is True
+    assert cache["frequency_observation_dir_access_writable"] is False
+    assert list(directory.iterdir()) == []
+
+
+@pytest.mark.unit
+def test_human_rendering_shows_where_observations_go_and_when_that_is_a_problem():
+    """A person reads the directory, where it came from, and whether it is usable."""
+    from tooluniverse.cli import _render_tools
+
+    def render(cache):
+        return _render_tools(
+            {
+                "runtime": {"tooluniverse_version": "1.0.0"},
+                "cache": cache,
+                "summary": {},
+            }
+        )
+
+    def line(rendered):
+        return next(
+            text for text in rendered.splitlines() if text.startswith("observations:")
+        )
+
+    writable = line(
+        render(
+            {
+                "frequency_observation_dir": "/shared/observations",
+                "frequency_observation_dir_source": "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR",
+                "frequency_observation_dir_exists": True,
+                "frequency_observation_dir_access_writable": True,
+            }
+        )
+    )
+    assert writable == (
+        "observations:     /shared/observations  "
+        "(from TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR)"
+    )
+
+    absent_and_blocked = line(
+        render(
+            {
+                "frequency_observation_dir": "/home/u/.tooluniverse/frequency_observations",
+                "frequency_observation_dir_source": "default",
+                "frequency_observation_dir_exists": False,
+                "frequency_observation_dir_access_writable": False,
+            }
+        )
+    )
+    assert absent_and_blocked == (
+        "observations:     /home/u/.tooluniverse/frequency_observations  "
+        "(default)  (absent)  (not writable)"
+    )
+
+    # A manifest from before this field existed still renders.
+    assert "observations:" not in _render_tools({"runtime": {}, "summary": {}})
 
 
 @pytest.mark.unit
