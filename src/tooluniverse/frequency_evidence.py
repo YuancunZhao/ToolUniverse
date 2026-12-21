@@ -13,17 +13,113 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 
-def _observation_dir() -> Path:
-    configured = os.environ.get("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR")
+def observation_location() -> tuple[Path, str]:
+    """The directory observations are stored in, and the setting that chose it.
+
+    One order in every entry point: ``TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR``,
+    ``TOOLUNIVERSE_CACHE_DIR/frequency_observations``,
+    ``XDG_CACHE_HOME/tooluniverse/frequency_observations``, then
+    ``~/.tooluniverse/frequency_observations``. A blank setting is no setting
+    and falls through, as it does for the CSpec snapshot directory; taken
+    literally, ``"   "`` was a relative directory of that name in the working
+    directory. The explicit setting is what lets a process with a read-only
+    home directory, or read-only shared cache data, still store observations.
+    """
+    configured = (
+        os.environ.get("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR") or ""
+    ).strip()
     if configured:
-        return Path(configured).expanduser()
-    cache = os.environ.get("TOOLUNIVERSE_CACHE_DIR")
+        return (
+            Path(configured).expanduser(),
+            "TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR",
+        )
+    cache = (os.environ.get("TOOLUNIVERSE_CACHE_DIR") or "").strip()
     if cache:
-        return Path(cache).expanduser() / "frequency_observations"
-    xdg = os.environ.get("XDG_CACHE_HOME")
+        return (
+            Path(cache).expanduser() / "frequency_observations",
+            "TOOLUNIVERSE_CACHE_DIR",
+        )
+    xdg = (os.environ.get("XDG_CACHE_HOME") or "").strip()
     if xdg:
-        return Path(xdg).expanduser() / "tooluniverse" / "frequency_observations"
-    return Path.home() / ".tooluniverse" / "frequency_observations"
+        return (
+            Path(xdg).expanduser() / "tooluniverse" / "frequency_observations",
+            "XDG_CACHE_HOME",
+        )
+    return Path.home() / ".tooluniverse" / "frequency_observations", "default"
+
+
+def _observation_dir() -> Path:
+    return observation_location()[0]
+
+
+OBSERVATION_STORE_ERROR_CODE = "frequency_observation_store_unwritable"
+
+_REPAIR = (
+    "Set TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR to a directory this process can "
+    "write to, or point TOOLUNIVERSE_CACHE_DIR or XDG_CACHE_HOME at one."
+)
+
+
+class FrequencyObservationStorageError(OSError):
+    """The store could not take a record: where, why, and what to do.
+
+    A directory that cannot be written used to surface as a bare
+    ``PermissionError`` naming a temporary file, which the engine reported as a
+    retriable server error ("Retry the request"). This carries the directory,
+    the setting that chose it and the repair. It is an ``OSError``, so callers
+    that already catch one keep catching it, and the whole guidance is in
+    ``str()`` because that is what those callers record. Nothing is stored and
+    no ``observation_id`` is issued: an id handed out here would not resolve.
+    """
+
+    error_code = OBSERVATION_STORE_ERROR_CODE
+
+    def __init__(
+        self, directory: Path, source: str, operation: str, exc: OSError
+    ) -> None:
+        reason = exc.strerror or str(exc)
+        chosen = (
+            "the default location" if source == "default" else f"chosen by {source}"
+        )
+        message = (
+            f"Cannot store the frequency observation in {directory} "
+            f"({chosen}): {reason}. This is a storage "
+            "configuration problem on this machine, not a failed lookup. No "
+            "observation was stored and no observation_id was issued. "
+            f"{_REPAIR}"
+        )
+        super().__init__(message)
+        self.message = message
+        self.directory = str(directory)
+        self.path_source = source
+        self.operation = operation
+        # OSError.__init__ resets both from its arguments, so they follow it.
+        self.errno = exc.errno
+        self.strerror = reason
+        self.guidance = [
+            _REPAIR,
+            (
+                "A read-only store can still serve the observations already in "
+                "it; only storing a new one needs a writable directory."
+            ),
+        ]
+
+    def __str__(self) -> str:
+        # An OSError with an errno prints "[Errno N] <strerror>" and drops
+        # everything else; the message is the part a caller can act on.
+        return self.message
+
+    @property
+    def details(self) -> Dict[str, Any]:
+        """The failure as a caller can report it: the same facts as the message."""
+        return {
+            "error_code": self.error_code,
+            "operation": self.operation,
+            "directory": self.directory,
+            "path_source": self.path_source,
+            "errno": self.errno,
+            "guidance": list(self.guidance),
+        }
 
 
 def _canonical(value):
@@ -38,20 +134,36 @@ def _content_id(observation: Dict[str, Any]) -> str:
 
 
 def store_frequency_observation(observation: Dict[str, Any]) -> str:
-    """Persist one public gnomAD observation and return its content id."""
+    """Persist one public gnomAD observation and return its content id.
+
+    The id is returned only once the record is in the store, or was already
+    there. A directory that cannot take it raises
+    :class:`FrequencyObservationStorageError`; an observation that is already
+    stored needs no write, so a read-only directory still serves it.
+    """
     observation_id = _content_id(observation)
     if observation.get("observation_id") not in {None, observation_id}:
         raise ValueError("frequency observation_id does not match its content")
     observation = dict(observation, observation_id=observation_id)
-    directory = _observation_dir()
-    directory.mkdir(parents=True, exist_ok=True)
+    directory, source = observation_location()
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise FrequencyObservationStorageError(
+            directory, source, "create_directory", exc
+        ) from exc
     path = directory / f"{observation_id}.json"
     if path.is_symlink():
         raise ValueError("frequency observation symlinks are not allowed")
     if not path.is_file():
         # The bytes and the content id are unchanged, so observations stored
         # before this landed keep validating and are never rewritten.
-        _write_atomically(path, json.dumps(observation, sort_keys=True))
+        try:
+            _write_atomically(path, json.dumps(observation, sort_keys=True))
+        except OSError as exc:
+            raise FrequencyObservationStorageError(
+                directory, source, "write", exc
+            ) from exc
     return observation_id
 
 
