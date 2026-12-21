@@ -54,7 +54,7 @@ def test_reference_extraction_and_replay(tmp_path, monkeypatch, capsys):
             "data": {
                 "request": {"normalized_position": locus},
                 "callsets": [{"callset": "exome", "an": an, "status": status}],
-                "source": {"requests": 1},
+                "source": {"requests": 1, "attempts": {"exome": {"path": "C"}}},
             },
         }
 
@@ -65,7 +65,11 @@ def test_reference_extraction_and_replay(tmp_path, monkeypatch, capsys):
     assert os.environ["TOOLUNIVERSE_GNOMAD_ALL_SITES_DIR"] == "keep"
     rows = list(map(json.loads, capsys.readouterr().out.splitlines()))
     assert len(rows) == 2 * len(expected)
-    assert all(row["ok"] and row["source"] == {"requests": 1} for row in rows)
+    assert all(
+        row["ok"]
+        and row["source"] == {"requests": 1, "attempts": {"exome": {"path": "C"}}}
+        for row in rows
+    )
     expected["chr1:11719"] = None
     assert verify.main(args) == 1
 

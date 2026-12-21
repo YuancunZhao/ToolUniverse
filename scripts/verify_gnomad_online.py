@@ -151,8 +151,16 @@ def _online(args, refs):
                 and "an" in entry
                 and (an is None or (type(an) is int and an >= 0))
             )
+            path = (
+                (data.get("source") or {})
+                .get("attempts", {})
+                .get(callset, {})
+                .get("path")
+            )
             if not ok:
                 reason = reason or "invalid_response"
+            elif path != ("C" if args.bisection else "A"):
+                reason = "unexpected_lookup_path"
             elif "reference_an" in record and an != record["reference_an"]:
                 reason = "reference_mismatch"
             elif attempt > 1 and an != previous:

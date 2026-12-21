@@ -27,8 +27,15 @@ def _ryr2_catalog(monkeypatch):
     monkeypatch.setattr(ranges, "fixture_lines", lines)
 
 
-def test_ryr2_pm2_requires_both_public_receipts_in_one_callset(catalog, monkeypatch):
+@pytest.mark.parametrize("method", ["indexed_range", "bgzf_bisection"])
+def test_ryr2_pm2_requires_both_public_receipts_in_one_callset(
+    catalog, monkeypatch, tmp_path, method
+):
     """Only the matching verified miss and positive exome site AN pass preflight."""
+    if method == "bgzf_bisection":
+        monkeypatch.setenv(
+            "TOOLUNIVERSE_GNOMAD_RANGE_INDEX_DIR", str(tmp_path / "missing")
+        )
     populations = gnomADGetVariantPopulations(
         {"name": "gnomad_get_variant_populations"}
     )
@@ -58,7 +65,7 @@ def test_ryr2_pm2_requires_both_public_receipts_in_one_callset(catalog, monkeypa
     data = catalog.run({"variant_id": VARIANT, "callsets": ["exome"]})["data"]
     (entry,) = data["callsets"]
     assert data["variant_lookup"]["self_test"]["passed"]
-    assert entry["source"]["method"] == "indexed_range"
+    assert entry["source"]["method"] == method
     assert entry["status"] == "covered_no_alternate" and entry["an"] == 1440012
     site = entry["observation_id"]
 
