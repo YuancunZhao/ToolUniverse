@@ -8,13 +8,15 @@ pairing that the bundled curated subtype map cites. No test reaches the network.
 
 import hashlib
 import json
+import threading
+import time
 from pathlib import Path
 
 import jsonschema
 import pytest
 import requests
 
-from tooluniverse import acmg_scene_preflight
+from tooluniverse import acmg_scene_preflight, gencc_tool
 from tooluniverse.acmg_scene_preflight import (
     CLINGEN_GENE_VALIDITY_URL,
     GENCC_TSV_URL,
@@ -30,6 +32,20 @@ from tooluniverse.clinical_calculators_tool import (
 from tooluniverse.gencc_tool import GenCCTool, _gencc_cache
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def own_shared_gencc_cache(monkeypatch, tmp_path):
+    """Each test's shared GenCC cache is a directory of its own.
+
+    A test that goes through the real loader publishes what it downloads.
+    Pointed at a directory of the test's own, nothing it publishes reaches
+    another test, whatever TOOLUNIVERSE_CACHE_DIR the environment names, and
+    nothing reaches the cache a real user's calls read. A test that wants a
+    different directory sets it itself.
+    """
+    monkeypatch.setenv("TOOLUNIVERSE_GENCC_CACHE_DIR", str(tmp_path / "gencc"))
+
 
 ROOT = Path(__file__).resolve().parents[2]
 HH15 = "MONDO:0013946"  # hypogonadotropic hypogonadism 15, curated gene HS6ST1
@@ -623,10 +639,7 @@ def test_provider_failure_is_unverified_and_never_evidence():
         "provider_unavailable",
         "provider_unavailable",
     ]
-    assert both["sources"]["gencc"] == {
-        "status": "unavailable",
-        "error": "Timeout: 120s",
-    }
+    assert_unavailable(both["sources"]["gencc"], "Timeout: 120s")
     assert "never yields a conflict" in both["reasons"][-1]["message"]
 
 
@@ -659,10 +672,10 @@ def test_an_unexpected_adapter_error_is_reported_not_raised():
     )
 
     assert result["status"] == "unverified"
-    assert result["sources"]["gencc"] == {
-        "status": "unavailable",
-        "error": "KeyError: 'rows'",
-    }
+    # The failure is reported, not raised, and it names no retry advice it cannot know.
+    assert_unavailable(result["sources"]["gencc"], "KeyError: 'rows'")
+    assert "error_code" not in result["sources"]["gencc"]
+    assert "retryable" not in result["sources"]["gencc"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1230,14 +1243,29 @@ def test_one_mondo_term_is_mapped_once():
 # The live adapters are the existing GenCC and ClinGen adapters
 # --------------------------------------------------------------------------- #
 class _Response:
-    def __init__(self, text, url, content=None, headers=None):
+    """A streamed HTTP response: the body is served chunk by chunk, as live."""
+
+    def __init__(self, text, url, content=None, headers=None, status=200):
         self.text = text
         self.url = url
         self.content = content if content is not None else text.encode("utf-8")
         self.headers = headers or {}
+        self.status_code = status
+        self.encoding = "utf-8"
+        self.closed = False
+
+    def iter_content(self, chunk_size=65536):
+        for start in range(0, len(self.content), chunk_size):
+            yield self.content[start : start + chunk_size]
 
     def raise_for_status(self):
-        return None
+        if self.status_code >= 400:
+            raise requests.exceptions.HTTPError(
+                f"{self.status_code} Error for url: {self.url}", response=self
+            )
+
+    def close(self):
+        self.closed = True
 
 
 def _gencc_tsv(*rows):
@@ -1262,10 +1290,22 @@ def _validity_csv(*rows):
 def clear_caches():
     """Both adapter caches start empty: a read cached by one test never leaks."""
     _gencc_cache.update(data=None, provenance=None, timestamp=0)
+    gencc_tool._gencc_inflight.clear()
     acmg_scene_preflight._CLINGEN_CACHE.clear()
     yield
     _gencc_cache.update(data=None, provenance=None, timestamp=0)
+    gencc_tool._gencc_inflight.clear()
     acmg_scene_preflight._CLINGEN_CACHE.clear()
+
+
+def assert_unavailable(source, error, **diagnostics):
+    """An unread source keeps its two original fields and gains its diagnostics."""
+    assert source["status"] == "unavailable"
+    assert source["error"] == error
+    assert source["elapsed_seconds"] >= 0
+    assert source["deadline_seconds"] > 0
+    for key, value in diagnostics.items():
+        assert source[key] == value, key
 
 
 def test_live_gencc_adapter_reports_how_the_export_was_identified(
@@ -1397,10 +1437,8 @@ def test_live_clingen_adapter_failure_is_reported_as_unread(monkeypatch, clear_c
         {"gene": "TCF12", "mondo_id": HH26, "inheritance_id": AD}
     )
 
-    assert result["sources"]["clingen_gene_validity"] == {
-        "status": "unavailable",
-        "error": "Timeout after 60s",
-    }
+    assert_unavailable(result["sources"]["clingen_gene_validity"], "Timeout after 60s")
+    assert codes(result) == ["no_exact_scene_record", "provider_unavailable"]
 
 
 def test_live_gencc_download_failure_is_unread_and_never_cached(
@@ -1477,6 +1515,8 @@ def test_existing_gencc_tools_read_the_same_cached_export(monkeypatch, clear_cac
 def test_gencc_search_still_reports_a_failed_download_as_an_error(
     monkeypatch, clear_caches
 ):
+    """The GenCC operations' failure message is unchanged; its kind is now named."""
+
     def refuse(url, **_kwargs):
         raise requests.exceptions.HTTPError("503 Service Unavailable")
 
@@ -1489,10 +1529,321 @@ def test_gencc_search_still_reports_a_failed_download_as_an_error(
     }
     result = GenCCTool(config).run({"gene_symbol": "TCF12"})
 
+    # The message is the one these operations always returned; the failure is now
+    # also named and its retryability stated.
     assert result == {
         "status": "error",
         "error": "Failed to download GenCC data: 503 Service Unavailable",
+        "error_code": "http_error",
+        "retryable": False,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Provider deadlines: each source is read on its own clock
+# --------------------------------------------------------------------------- #
+SCENE_DEADLINE_ENV = "TOOLUNIVERSE_SCENE_PROVIDER_DEADLINE_SECONDS"
+SCENE_ARGUMENTS = {"gene": "TCF12", "mondo_id": HH26, "inheritance_id": AD}
+
+
+def set_deadline(monkeypatch, seconds):
+    monkeypatch.setenv(SCENE_DEADLINE_ENV, str(seconds))
+
+
+def slow_source(seconds, rows):
+    """A source that takes ``seconds`` to answer, then returns ``rows``."""
+
+    def read(*_args):
+        time.sleep(seconds)
+        return {"rows": list(rows), "provenance": {}}
+
+    return read
+
+
+def quick_source(rows):
+    return lambda *_args: {"rows": list(rows), "provenance": {}}
+
+
+def test_each_provider_has_its_own_deadline_and_reports_its_own_time():
+    result = check(
+        "TCF12",
+        HH26,
+        AD,
+        gencc_rows=[gencc_row("TCF12", HH26)],
+        clingen_rows=[clingen_row("TCF12", HH26)],
+    )
+
+    assert result["status"] == "consistent"
+    for name, default in (("gencc", 20.0), ("clingen_gene_validity", 15.0)):
+        source = result["sources"][name]
+        assert source["status"] == "ok"
+        assert source["deadline_seconds"] == default
+        assert source["elapsed_seconds"] >= 0.0
+    # The bundled map is not a network read and carries no deadline.
+    assert "elapsed_seconds" not in result["sources"]["curated_subtype_mapping"]
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("0.5", 0.5),
+        ("garbage", "default"),
+        ("", "default"),
+        ("0", 0.05),  # never zero: a read gets at least a moment
+        ("-4", 0.05),
+        ("9999", 300.0),  # and never longer than five minutes
+    ],
+)
+def test_a_deadline_override_is_parsed_and_bounded(monkeypatch, raw, expected):
+    set_deadline(monkeypatch, raw)
+    result = check("TCF12", HH26, AD, gencc_rows=[gencc_row("TCF12", HH26)])
+
+    defaults = {"gencc": 20.0, "clingen_gene_validity": 15.0}
+    for name, default in defaults.items():
+        applied = default if expected == "default" else expected
+        assert result["sources"][name]["deadline_seconds"] == applied, name
+
+
+def test_both_providers_are_read_at_the_same_time():
+    """Neither read waits for the other to finish, so neither hides the other."""
+    gencc_started, clingen_started = threading.Event(), threading.Event()
+
+    def gencc():
+        gencc_started.set()
+        assert clingen_started.wait(2), "ClinGen was not read while GenCC was"
+        return {"rows": [gencc_row("TCF12", HH26)], "provenance": {}}
+
+    def clingen(_gene):
+        clingen_started.set()
+        assert gencc_started.wait(2), "GenCC was not read while ClinGen was"
+        return {"rows": [clingen_row("TCF12", HH26)], "provenance": {}}
+
+    result = check_gene_disease_scene(
+        SCENE_ARGUMENTS, gencc=gencc, clingen_gene_validity=clingen
+    )
+
+    assert result["status"] == "consistent"
+
+
+def test_a_provider_that_misses_its_deadline_is_unavailable_and_retryable(monkeypatch):
+    set_deadline(monkeypatch, 0.2)
+
+    result = check_gene_disease_scene(
+        SCENE_ARGUMENTS,
+        gencc=slow_source(1.0, [gencc_row("TCF12", HH26)]),
+        clingen_gene_validity=quick_source([clingen_row("TCF12", HH26)]),
+    )
+
+    # One source read is not every source read: supporting records from ClinGen
+    # alone do not make the scene consistent.
+    assert result["status"] == "unverified"
+    assert result["rule"] is None
+    assert codes(result) == ["provider_unavailable"]
+    gencc = result["sources"]["gencc"]
+    assert gencc["status"] == "unavailable"
+    assert gencc["error_code"] == "deadline_exceeded"
+    assert gencc["retryable"] is True
+    assert gencc["deadline_seconds"] == 0.2
+    assert gencc["elapsed_seconds"] >= 0.2
+    assert "0.2 s" in gencc["error"]
+    assert "deadline" in gencc["error"]
+    assert result["sources"]["clingen_gene_validity"]["status"] == "ok"
+
+
+def test_one_slow_provider_costs_only_its_deadline_and_hides_nothing(monkeypatch):
+    set_deadline(monkeypatch, 0.3)
+    started = time.monotonic()
+
+    result = check_gene_disease_scene(
+        SCENE_ARGUMENTS,
+        gencc=slow_source(1.5, [gencc_row("TCF12", HH26)]),  # will miss
+        clingen_gene_validity=slow_source(  # answers well inside its deadline
+            0.05, [clingen_row("TCF12", HH26, "Definitive", AD)]
+        ),
+    )
+    wall = time.monotonic() - started
+    clingen = result["sources"]["clingen_gene_validity"]
+
+    # The check returns at the deadline, not after the sum of both reads.
+    assert wall < 1.0
+    assert clingen["status"] == "ok"
+    # Its time is its own read's, not the wall time of the whole check.
+    assert clingen["elapsed_seconds"] < 0.3
+    assert result["exact_scene_total"] == 1
+    assert result["exact_scene_records"][0]["source"] == "clingen_gene_validity"
+    assert result["sources"]["gencc"]["error_code"] == "deadline_exceeded"
+
+
+def test_a_deadline_failure_stays_apart_from_no_exact_scene_record(monkeypatch):
+    set_deadline(monkeypatch, 0.2)
+
+    result = check_gene_disease_scene(
+        SCENE_ARGUMENTS,
+        gencc=slow_source(1.0, []),
+        clingen_gene_validity=quick_source([]),
+    )
+
+    assert result["status"] == "unverified"
+    assert result["rule"] is None
+    # Two different statements, as before: nothing was found in what was read,
+    # and one source could not be read at all. Neither is a conflict.
+    assert codes(result) == ["no_exact_scene_record", "provider_unavailable"]
+    assert result["sources"]["gencc"]["error_code"] == "deadline_exceeded"
+    assert result["sources"]["clingen_gene_validity"]["status"] == "ok"
+
+
+def test_conflict_rules_still_apply_when_a_provider_misses_its_deadline(monkeypatch):
+    set_deadline(monkeypatch, 0.2)
+
+    # An explicit refutation from the source that did answer is still a conflict.
+    refuted = check_gene_disease_scene(
+        SCENE_ARGUMENTS,
+        gencc=slow_source(1.0, []),
+        clingen_gene_validity=quick_source(
+            [clingen_row("TCF12", HH26, "Refuted", "AD")]
+        ),
+    )
+    assert (refuted["status"], refuted["rule"]) == ("conflict", "scene_refuted")
+    assert refuted["sources"]["gencc"]["error_code"] == "deadline_exceeded"
+    assert refuted["sources"]["clingen_gene_validity"]["status"] == "ok"
+
+    # The subtype rule needs no provider at all.
+    subtype = check_gene_disease_scene(
+        {"gene": "HS6ST1", "mondo_id": HH26, "inheritance_id": AD},
+        gencc=slow_source(1.0, []),
+        clingen_gene_validity=slow_source(1.0, []),
+    )
+    assert (subtype["status"], subtype["rule"]) == (
+        "conflict",
+        "curated_subtype_gene_mismatch",
+    )
+    assert [
+        subtype["sources"][name]["error_code"]
+        for name in ("gencc", "clingen_gene_validity")
+    ] == ["deadline_exceeded", "deadline_exceeded"]
+    jsonschema.validate(subtype, catalog_entry()["return_schema"])
+
+
+def test_a_rate_limited_gencc_leaves_the_scene_unverified_with_retry_advice(
+    monkeypatch, tmp_path, clear_caches
+):
+    monkeypatch.setenv("TOOLUNIVERSE_GENCC_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        "tooluniverse.gencc_tool.requests.get",
+        lambda url, **_kwargs: _Response(
+            "", url, headers={"Retry-After": "120"}, status=429
+        ),
+    )
+    monkeypatch.setattr(
+        "tooluniverse.acmg_scene_preflight._default_clingen_gene_validity",
+        lambda gene: {
+            "rows": [clingen_row("TCF12", HH26, "Definitive", AD)],
+            "provenance": {},
+        },
+    )
+
+    result = check_gene_disease_scene(SCENE_ARGUMENTS)
+
+    gencc = result["sources"]["gencc"]
+    # ClinGen's support does not make the scene consistent while GenCC is unread,
+    # and a provider failure is still never a conflict.
+    assert result["status"] == "unverified"
+    assert result["rule"] is None
+    assert codes(result) == ["provider_unavailable"]
+    assert gencc["status"] == "unavailable"
+    assert "429" in gencc["error"]
+    assert gencc["error_code"] == "rate_limited"
+    assert gencc["retryable"] is True
+    assert gencc["retry_after_seconds"] == 120.0
+    assert gencc["status_code"] == 429
+    # The reason tells a caller when to come back, not only that it failed.
+    assert "retry" in result["reasons"][0]["message"].lower()
+    assert gencc["next_allowed_time"] in result["reasons"][0]["message"]
+    jsonschema.validate(result, catalog_entry()["return_schema"])
+
+
+def test_an_invalid_gencc_export_is_unavailable_not_an_empty_read(
+    monkeypatch, tmp_path, clear_caches
+):
+    monkeypatch.setenv("TOOLUNIVERSE_GENCC_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        "tooluniverse.gencc_tool.requests.get",
+        lambda url, **_kwargs: _Response("<html>Maintenance</html>", url),
+    )
+    monkeypatch.setattr(
+        "tooluniverse.acmg_scene_preflight._default_clingen_gene_validity",
+        lambda gene: {"rows": [], "provenance": {}},
+    )
+
+    result = check_gene_disease_scene(SCENE_ARGUMENTS)
+
+    gencc = result["sources"]["gencc"]
+    assert result["status"] == "unverified"
+    assert gencc["status"] == "unavailable"
+    assert gencc["error_code"] == "invalid_response"
+    assert gencc["retryable"] is True
+    assert codes(result) == ["no_exact_scene_record", "provider_unavailable"]
+    jsonschema.validate(result, catalog_entry()["return_schema"])
+
+
+def test_the_gencc_source_says_whether_its_export_came_from_a_cache(
+    monkeypatch, tmp_path, clear_caches
+):
+    monkeypatch.setenv("TOOLUNIVERSE_GENCC_CACHE_DIR", str(tmp_path))
+    calls = []
+    tsv = _gencc_tsv(gencc_row("TCF12", HH26, "Strong", AD, "PanelApp Australia"))
+
+    def fake_get(url, **_kwargs):
+        calls.append(url)
+        return _Response(tsv, url, headers={"ETag": '"current"'})
+
+    monkeypatch.setattr("tooluniverse.gencc_tool.requests.get", fake_get)
+    monkeypatch.setattr(
+        "tooluniverse.acmg_scene_preflight._default_clingen_gene_validity",
+        lambda gene: {"rows": [], "provenance": {}},
+    )
+
+    first = check_gene_disease_scene(SCENE_ARGUMENTS)
+    second = check_gene_disease_scene(SCENE_ARGUMENTS)
+
+    assert calls == [GENCC_TSV_URL]
+    assert first["sources"]["gencc"]["cache"] is None
+    assert first["sources"]["gencc"]["cached"] is False
+    assert second["sources"]["gencc"]["cache"] == "process"
+    assert second["sources"]["gencc"]["cached"] is True
+    assert first["sources"]["gencc"]["sha256"] == second["sources"]["gencc"]["sha256"]
+    # A cache write that is refused is disclosed on the read it could not serve.
+    assert "cache_error" not in first["sources"]["gencc"]
+
+
+def test_a_refused_cache_write_is_disclosed_and_changes_nothing_else(
+    monkeypatch, tmp_path, clear_caches
+):
+    monkeypatch.setenv("TOOLUNIVERSE_GENCC_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        "tooluniverse.gencc_tool.requests.get",
+        lambda url, **_kwargs: _Response(
+            _gencc_tsv(gencc_row("TCF12", HH26, "Strong", AD)), url
+        ),
+    )
+    monkeypatch.setattr(
+        "tooluniverse.acmg_scene_preflight._default_clingen_gene_validity",
+        lambda gene: {"rows": [], "provenance": {}},
+    )
+
+    def refused(*_args, **_kwargs):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr("os.replace", refused)
+
+    result = check_gene_disease_scene(SCENE_ARGUMENTS)
+
+    gencc = result["sources"]["gencc"]
+    assert result["status"] == "consistent"
+    assert gencc["status"] == "ok"
+    assert "Operation not permitted" in gencc["cache_error"]
+    assert gencc["cache"] is None
+    jsonschema.validate(result, catalog_entry()["return_schema"])
 
 
 # --------------------------------------------------------------------------- #

@@ -259,6 +259,10 @@ def install(state_dir: str, root: str) -> EvidenceTransport:
     )
     transport = EvidenceTransport(routes, state / "route_log.jsonl").install()
     os.environ["TOOLUNIVERSE_MCR_CACHE_DIR"] = str(state / "mcr")
+    # The GenCC export is a shared on-disk cache too. This process answers the
+    # real GenCC URL with a synthetic export; without this it would publish
+    # those rows to the cache a real user's later scene checks read.
+    os.environ["TOOLUNIVERSE_GENCC_CACHE_DIR"] = str(state / "gencc")
 
     import tooluniverse
     import tooluniverse.gnomad_regional_missense_constraint as source
