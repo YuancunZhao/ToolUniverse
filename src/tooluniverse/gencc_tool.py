@@ -27,10 +27,13 @@ How a read is kept honest and bounded
   a timeout is ``timeout``, a bad body is ``invalid_response``.
 * A validated export is kept twice: in the process (one hour), and in a file
   that other processes — the MCP server, a ``tu run`` — read instead of each
-  downloading the export again. The file is written through a private
-  temporary file and a rename, so a reader never sees a half-written export,
-  and it is validated again on every read. A cache that cannot be written is
-  reported on the read it could not serve, and never fails it.
+  downloading the export again. Only bytes that arrived through the HTTP
+  transport are offered to that file: a response constructed by hand (a test
+  double, an offline replay) serves its own call and nothing else. The file
+  is written through a private temporary file and a rename, so a reader never
+  sees a half-written export, and it is validated again on every read. A cache
+  that cannot be written is reported on the read it could not serve, and never
+  fails it.
 """
 
 import base64
@@ -50,6 +53,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
+import urllib3.response
 
 from .base_tool import BaseTool
 from .lookup_reliability import parse_retry_after
@@ -82,6 +86,11 @@ GENCC_CACHE_MAX_TTL_SECONDS = 24 * 3600.0
 GENCC_CACHE_DIRNAME = "gencc"
 # A timestamp this far into the future is a clock that moved, not a fresh read.
 _CACHE_CLOCK_SKEW_SECONDS = 300.0
+# Said on a read whose bytes were not, and could not be, offered to others.
+_STAND_IN_NOTE = (
+    "not offered to the shared cache: the response did not come from the HTTP "
+    "transport, so it is not evidence of a download"
+)
 
 _GENCC_USER_AGENT = "ToolUniverse/GenCC"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -745,6 +754,18 @@ def _process_cache_hit(now: float) -> Optional[Dict[str, Any]]:
     }
 
 
+def _came_from_transport(response: Any) -> bool:
+    """Whether the bytes arrived through the HTTP transport.
+
+    A response built by hand (a test double, an offline replay's stand-in) has
+    no transport layer: ``requests`` gives a real one a ``urllib3`` response.
+    A stand-in may serve the call that made it, but it is no evidence that the
+    export was downloaded, so it is never offered to other processes through
+    the shared cache, whatever directory a harness has (or has not) named.
+    """
+    return isinstance(getattr(response, "raw", None), urllib3.response.HTTPResponse)
+
+
 def _load_uncached(hard_timeout: float) -> Dict[str, Any]:
     """One export from the shared cache or the network, never from this process's."""
     shared = _read_shared_cache()
@@ -765,11 +786,15 @@ def _load_uncached(hard_timeout: float) -> Dict[str, Any]:
         "cached": False,
         "cache": None,
         "cache_error": None,
+        "cache_note": None,
     }
     # Only now, with the bytes parsed and validated, are they offered to others.
-    loaded["cache_error"] = _publish(
-        _cache_entry(content, provenance, fetched_at, text_encoding)
-    )
+    if _came_from_transport(response):
+        loaded["cache_error"] = _publish(
+            _cache_entry(content, provenance, fetched_at, text_encoding)
+        )
+    else:
+        loaded["cache_note"] = _STAND_IN_NOTE
     return loaded
 
 
@@ -796,6 +821,8 @@ def _public(loaded: Dict[str, Any], **overrides: Any) -> Dict[str, Any]:
     }
     if loaded.get("cache_error"):
         result["cache_error"] = loaded["cache_error"]
+    if loaded.get("cache_note"):
+        result["cache_note"] = loaded["cache_note"]
     result.update(overrides)
     return result
 

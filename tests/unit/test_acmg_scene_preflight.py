@@ -7,6 +7,7 @@ pairing that the bundled curated subtype map cites. No test reaches the network.
 """
 
 import hashlib
+import io
 import json
 import threading
 import time
@@ -15,6 +16,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 import requests
+import urllib3.response
 
 from tooluniverse import acmg_scene_preflight, gencc_tool
 from tooluniverse.acmg_scene_preflight import (
@@ -1243,9 +1245,16 @@ def test_one_mondo_term_is_mapped_once():
 # The live adapters are the existing GenCC and ClinGen adapters
 # --------------------------------------------------------------------------- #
 class _Response:
-    """A streamed HTTP response: the body is served chunk by chunk, as live."""
+    """A streamed HTTP response: the body is served chunk by chunk, as live.
 
-    def __init__(self, text, url, content=None, headers=None, status=200):
+    By default it is a stand-in built by hand, with no transport layer, as an
+    offline replay's response is. ``from_transport=True`` gives it the
+    ``urllib3`` response a real download carries.
+    """
+
+    def __init__(
+        self, text, url, content=None, headers=None, status=200, from_transport=False
+    ):
         self.text = text
         self.url = url
         self.content = content if content is not None else text.encode("utf-8")
@@ -1253,6 +1262,17 @@ class _Response:
         self.status_code = status
         self.encoding = "utf-8"
         self.closed = False
+        self.raw = (
+            urllib3.response.HTTPResponse(
+                body=io.BytesIO(b""),
+                status=status,
+                headers=self.headers,
+                preload_content=False,
+                decode_content=False,
+            )
+            if from_transport
+            else None
+        )
 
     def iter_content(self, chunk_size=65536):
         for start in range(0, len(self.content), chunk_size):
@@ -1795,7 +1815,7 @@ def test_the_gencc_source_says_whether_its_export_came_from_a_cache(
 
     def fake_get(url, **_kwargs):
         calls.append(url)
-        return _Response(tsv, url, headers={"ETag": '"current"'})
+        return _Response(tsv, url, headers={"ETag": '"current"'}, from_transport=True)
 
     monkeypatch.setattr("tooluniverse.gencc_tool.requests.get", fake_get)
     monkeypatch.setattr(
@@ -1814,6 +1834,44 @@ def test_the_gencc_source_says_whether_its_export_came_from_a_cache(
     assert first["sources"]["gencc"]["sha256"] == second["sources"]["gencc"]["sha256"]
     # A cache write that is refused is disclosed on the read it could not serve.
     assert "cache_error" not in first["sources"]["gencc"]
+    assert "cache_note" not in first["sources"]["gencc"]
+
+
+def test_a_stand_in_response_is_used_but_never_published(
+    monkeypatch, tmp_path, clear_caches
+):
+    """What an offline replay's server sees: a receipt that says why nothing
+    was written, and nothing written wherever the cache would live."""
+    monkeypatch.setenv("TOOLUNIVERSE_GENCC_CACHE_DIR", str(tmp_path / "shared"))
+    monkeypatch.setattr(
+        "tooluniverse.gencc_tool.requests.get",
+        lambda url, **_kwargs: _Response(
+            _gencc_tsv(gencc_row("TCF12", HH26, "Strong", AD)), url
+        ),
+    )
+    monkeypatch.setattr(
+        "tooluniverse.acmg_scene_preflight._default_clingen_gene_validity",
+        lambda gene: {"rows": [], "provenance": {}},
+    )
+
+    result = check_gene_disease_scene(SCENE_ARGUMENTS)
+
+    gencc = result["sources"]["gencc"]
+    assert result["status"] == "consistent"  # the stand-in served its own call
+    assert gencc["cache"] is None
+    assert "cache_error" not in gencc
+    assert "not offered to the shared cache" in gencc["cache_note"]
+    assert not (tmp_path / "shared").exists()
+    jsonschema.validate(result, catalog_entry()["return_schema"])
+
+
+def _downloaded(tsv):
+    """A response as a real download leaves it: bytes that came over a socket."""
+
+    def get(url, **_kwargs):
+        return _Response(tsv, url, from_transport=True)
+
+    return get
 
 
 def test_a_refused_cache_write_is_disclosed_and_changes_nothing_else(
@@ -1822,9 +1880,7 @@ def test_a_refused_cache_write_is_disclosed_and_changes_nothing_else(
     monkeypatch.setenv("TOOLUNIVERSE_GENCC_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(
         "tooluniverse.gencc_tool.requests.get",
-        lambda url, **_kwargs: _Response(
-            _gencc_tsv(gencc_row("TCF12", HH26, "Strong", AD)), url
-        ),
+        _downloaded(_gencc_tsv(gencc_row("TCF12", HH26, "Strong", AD))),
     )
     monkeypatch.setattr(
         "tooluniverse.acmg_scene_preflight._default_clingen_gene_validity",

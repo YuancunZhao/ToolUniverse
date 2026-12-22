@@ -593,11 +593,14 @@ def _default_gencc() -> dict[str, Any]:
         )
     provenance = dict(loaded["provenance"] or {})
     provenance["cached"] = loaded["cached"]
-    # Where the export came from (a download, this process, the shared file),
-    # and a shared copy that could not be written: said here, never raised.
+    # Where the export came from (a download, this process, the shared file);
+    # a shared copy that could not be written; and a download that was not
+    # offered to the shared cache at all. Said here, never raised.
     provenance["cache"] = loaded.get("cache")
     if loaded.get("cache_error"):
         provenance["cache_error"] = loaded["cache_error"]
+    if loaded.get("cache_note"):
+        provenance["cache_note"] = loaded["cache_note"]
     return {"rows": rows, "provenance": provenance}
 
 

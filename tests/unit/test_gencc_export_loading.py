@@ -9,6 +9,7 @@ directory, so nothing a test writes can reach a real user's shared cache.
 import base64
 import email.utils
 import hashlib
+import io
 import json
 import os
 import stat
@@ -18,6 +19,7 @@ from datetime import datetime, timezone
 
 import pytest
 import requests
+import urllib3.response
 
 from tooluniverse import gencc_tool
 from tooluniverse.gencc_tool import (
@@ -76,10 +78,15 @@ class Body:
     """A streamed HTTP response: bytes yielded on demand, ``close`` recorded.
 
     A chunk may be a callable (which may sleep or raise) or an exception, so a
-    test can make a body trickle, stall or fail part-way.
+    test can make a body trickle, stall or fail part-way. It carries the
+    ``urllib3`` response a real download has, so the loader treats it as bytes
+    that arrived over the transport, unless ``from_transport`` is False: then
+    it is a stand-in, built by hand, as a test double or an offline replay's is.
     """
 
-    def __init__(self, chunks, status=200, headers=None, url=GENCC_TSV_URL):
+    def __init__(
+        self, chunks, status=200, headers=None, url=GENCC_TSV_URL, from_transport=True
+    ):
         self.chunks = chunks
         self.status_code = status
         self.headers = headers or {}
@@ -93,6 +100,17 @@ class Body:
         self.encoding = "utf-8"
         self.closed = False
         self.reads = 0
+        self.raw = (
+            urllib3.response.HTTPResponse(
+                body=io.BytesIO(b""),
+                status=status,
+                headers=self.headers,
+                preload_content=False,
+                decode_content=False,
+            )
+            if from_transport
+            else None  # what a hand-built requests.Response carries
+        )
 
     def iter_content(self, chunk_size=65536):
         for chunk in self.chunks:
@@ -719,6 +737,92 @@ def test_the_shared_cache_can_be_switched_off(monkeypatch, tmp_path):
     assert len(calls) == 2
     assert loaded["cache"] is None and "cache_error" not in loaded
     assert not cache_dir(tmp_path).exists()
+
+
+def test_a_response_with_no_transport_serves_its_call_and_no_other(
+    monkeypatch, tmp_path
+):
+    """A hand-built response is a stand-in: used here, never offered onwards.
+
+    An offline replay answers the real GenCC URL with a synthetic export. Its
+    response is constructed by hand and has no transport layer. Whatever
+    directory the environment names, those rows must stay inside the process
+    that asked for them.
+    """
+    stand_in = Body([export_text().encode("utf-8")], from_transport=False)
+    assert stand_in.raw is None  # as a hand-built requests.Response has none
+    serve(monkeypatch, stand_in)
+
+    first = _load_gencc_export()
+    second = _load_gencc_export()  # the same process may use it again
+
+    assert len(first["records"]) == 3
+    assert first["cache"] is None and "cache_error" not in first
+    assert "transport" in first["cache_note"]
+    assert (second["cache"], "cache_note" in second) == ("process", False)
+    assert not cache_dir(tmp_path).exists()
+
+
+def test_the_shared_cache_guard_does_not_depend_on_the_directory_named(
+    monkeypatch, tmp_path
+):
+    """The same stand-in wherever the environment would put the shared cache.
+
+    The third arrangement is an offline replay's server exactly: no testing
+    flag, no directory named, so the cache lives under the home directory.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(gencc_tool.Path, "home", classmethod(lambda cls: home))
+    for name in ("TOOLUNIVERSE_CACHE_DIR", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("TOOLUNIVERSE_GENCC_CACHE_DIR")
+    monkeypatch.delenv("TOOLUNIVERSE_TESTING")
+    places = {
+        "explicit directory": (
+            tmp_path / "explicit",
+            lambda: monkeypatch.setenv(
+                "TOOLUNIVERSE_GENCC_CACHE_DIR", str(tmp_path / "explicit")
+            ),
+        ),
+        "cache root": (
+            tmp_path / "root" / "gencc",
+            lambda: monkeypatch.setenv(
+                "TOOLUNIVERSE_CACHE_DIR", str(tmp_path / "root")
+            ),
+        ),
+        "home directory, no testing flag": (
+            home / ".tooluniverse" / "gencc",
+            lambda: None,
+        ),
+    }
+    for label, (location, arrange) in places.items():
+        arrange()
+        # The cache is switched on, and it is that arrangement's location.
+        assert gencc_tool._cache_location()[0] == location, label
+        reset_process_cache()
+        serve(monkeypatch, Body([export_text().encode("utf-8")], from_transport=False))
+
+        loaded = _load_gencc_export()
+
+        assert len(loaded["records"]) == 3, label
+        assert not location.exists(), label
+        monkeypatch.delenv("TOOLUNIVERSE_GENCC_CACHE_DIR", raising=False)
+        monkeypatch.delenv("TOOLUNIVERSE_CACHE_DIR", raising=False)
+
+
+def test_only_a_response_from_the_transport_is_published(monkeypatch, tmp_path):
+    """The rule is about where the bytes came from, not about the body itself."""
+    stand_in = Body([export_text().encode("utf-8")], from_transport=False)
+    downloaded = Body([export_text().encode("utf-8")])
+    assert downloaded.raw is not None and stand_in.raw is None
+    serve(monkeypatch, downloaded)
+
+    loaded = _load_gencc_export()
+
+    assert loaded["cache"] is None
+    assert "cache_note" not in loaded and "cache_error" not in loaded
+    assert cache_file(tmp_path).is_file()
 
 
 def test_a_test_process_never_writes_to_the_default_location(monkeypatch, tmp_path):
