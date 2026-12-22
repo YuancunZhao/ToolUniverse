@@ -44,11 +44,27 @@ capped list, and a record's details appear once, in ``exact_scene_records``.
 
 The check is independent of the CSpec resolver, whose statuses stay about
 Released specifications, and it changes no calculator input.
+
+How long a read may take
+------------------------
+Both sources are read at the same time, each on its own thread and on its own
+deadline (GenCC 20 s, ClinGen 15 s; ``TOOLUNIVERSE_SCENE_PROVIDER_DEADLINE_SECONDS``
+sets both). The check returns when both have answered or their deadlines have
+passed, whichever is first, so it costs at most the longer deadline — the same
+bound through the SDK, ``tu run`` and MCP, none of which bounds a tool call by
+itself. A read that misses its deadline is reported as unread
+(``error_code: deadline_exceeded``, retryable) and is not killed: what it
+fetches late still fills the caches a later call reads. Every entry under
+``sources`` states its own ``elapsed_seconds`` and ``deadline_seconds``, and a
+failure also its ``error_code`` and, when known, whether and when to retry.
 """
 
 import hashlib
 import json
+import math
+import os
 import re
+import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -57,7 +73,7 @@ from typing import Any
 
 from .clingen_tool import CLINGEN_BASE_URL, ClinGenTool, _not_a_gene_symbol
 from .cspec_runtime import _inheritance, _mondo
-from .gencc_tool import GENCC_TSV_URL, _load_gencc_export
+from .gencc_tool import GENCC_TSV_URL, GenCCExportError, _load_gencc_export
 
 TOOL_NAME = "ACMG_check_gene_disease_scene"
 SUBTYPE_MAP_FILE = (
@@ -81,6 +97,25 @@ _MISFILED_ARGUMENTS = {
 _MONDO_ID = re.compile(r"MONDO:[0-9]{7}")
 _HP_ID = re.compile(r"HP:[0-9]{7}")
 _ADAPTER_CACHE_TTL = 3600  # the GenCC export's own cache lifetime
+
+# How long the check waits for each source before reporting it unread. They
+# are generous for a healthy read of either file (seconds) and together stay
+# well inside a typical MCP client's request timeout; both can be set at once
+# with TOOLUNIVERSE_SCENE_PROVIDER_DEADLINE_SECONDS, for a client that allows
+# less, or more, than this.
+GENCC_DEADLINE_SECONDS = 20.0
+CLINGEN_DEADLINE_SECONDS = 15.0
+SCENE_DEADLINE_ENV = "TOOLUNIVERSE_SCENE_PROVIDER_DEADLINE_SECONDS"
+SCENE_DEADLINE_MIN_SECONDS = 0.05
+SCENE_DEADLINE_MAX_SECONDS = 300.0
+
+# How this module names a failure of its own, beside the codes gencc_tool
+# gives its transport failures. ``provider_error`` is the provider's own error
+# report, whose retryability it does not state.
+DEADLINE_EXCEEDED = "deadline_exceeded"
+INVALID_RESPONSE = "invalid_response"
+PROVIDER_ERROR = "provider_error"
+_TIMEOUT_REPORT = "Timeout after "  # how ClinGenTool words a request timeout
 _OTHER_GENE_LIMIT = 10
 
 # Inheritance is matched through one equivalence class per mode. The HP ids and
@@ -225,11 +260,47 @@ class _InvalidInput(ValueError):
 
 
 class ProviderUnavailable(RuntimeError):
-    """A configured source could not be read; that is never evidence."""
+    """A configured source could not be read; that is never evidence.
 
-    def __init__(self, provider: str, error: str):
+    Besides the provider's name and what it said, a failure carries what is
+    known about trying again: ``error_code`` (how it failed), ``retryable``,
+    and for a rate limit ``retry_after_seconds``, ``next_allowed_time`` and
+    ``status_code``. What is not known is left None and not reported.
+    """
+
+    def __init__(
+        self,
+        provider: str,
+        error: str,
+        *,
+        error_code: str | None = None,
+        retryable: bool | None = None,
+        retry_after_seconds: float | None = None,
+        next_allowed_time: str | None = None,
+        status_code: int | None = None,
+    ):
         super().__init__(f"{provider}: {error}")
         self.provider = provider
+        self.error_code = error_code
+        self.retryable = retryable
+        self.retry_after_seconds = retry_after_seconds
+        self.next_allowed_time = next_allowed_time
+        self.status_code = status_code
+
+    def diagnostics(self) -> dict[str, Any]:
+        """What the source's entry under ``sources`` says about this failure."""
+        report: dict[str, Any] = {}
+        for key in (
+            "error_code",
+            "retryable",
+            "retry_after_seconds",
+            "next_allowed_time",
+            "status_code",
+        ):
+            value = getattr(self, key)
+            if value is not None:
+                report[key] = value
+        return report
 
 
 def _error(message: str) -> _InvalidInput:
@@ -503,6 +574,10 @@ def _clingen_record(row: Any) -> dict[str, Any]:
 def _default_gencc() -> dict[str, Any]:
     try:
         loaded = _load_gencc_export()
+    except GenCCExportError as exc:
+        # How the export could not be read, and whether to try again, travel
+        # with the failure instead of being flattened into its message.
+        raise ProviderUnavailable("gencc", str(exc), **exc.diagnostics()) from exc
     # Any failure here is an unreadable source, never a partial read.
     except Exception as exc:
         raise ProviderUnavailable("gencc", f"{type(exc).__name__}: {exc}") from exc
@@ -510,9 +585,22 @@ def _default_gencc() -> dict[str, Any]:
     if not rows or not {"gene_symbol", "disease_curie", "classification_title"} <= set(
         rows[0]
     ):
-        raise ProviderUnavailable("gencc", "the export has no usable submission rows")
+        raise ProviderUnavailable(
+            "gencc",
+            "the export has no usable submission rows",
+            error_code=INVALID_RESPONSE,
+            retryable=True,
+        )
     provenance = dict(loaded["provenance"] or {})
     provenance["cached"] = loaded["cached"]
+    # Where the export came from (a download, this process, the shared file);
+    # a shared copy that could not be written; and a download that was not
+    # offered to the shared cache at all. Said here, never raised.
+    provenance["cache"] = loaded.get("cache")
+    if loaded.get("cache_error"):
+        provenance["cache_error"] = loaded["cache_error"]
+    if loaded.get("cache_note"):
+        provenance["cache_note"] = loaded["cache_note"]
     return {"rows": rows, "provenance": provenance}
 
 
@@ -545,7 +633,16 @@ def _default_clingen_gene_validity(gene: str) -> dict[str, Any]:
             if isinstance(response, dict)
             else "lookup failed"
         )
-        raise ProviderUnavailable("clingen_gene_validity", str(detail))
+        # ClinGenTool reports its failures in words. A timeout is the one it
+        # names that is known to be worth another attempt; anything else is
+        # its own error, and no retryability is claimed for it.
+        timed_out = str(detail).startswith(_TIMEOUT_REPORT)
+        raise ProviderUnavailable(
+            "clingen_gene_validity",
+            str(detail),
+            error_code="timeout" if timed_out else PROVIDER_ERROR,
+            retryable=True if timed_out else None,
+        )
     curated_genes = response.get("curated_genes_in_file")
     if (
         isinstance(curated_genes, bool)
@@ -555,6 +652,8 @@ def _default_clingen_gene_validity(gene: str) -> dict[str, Any]:
         raise ProviderUnavailable(
             "clingen_gene_validity",
             "the validity file has no positive curated-gene total; the read is not usable",
+            error_code=INVALID_RESPONSE,
+            retryable=True,
         )
     expected_fields = {
         "GENE SYMBOL",
@@ -567,7 +666,10 @@ def _default_clingen_gene_validity(gene: str) -> dict[str, Any]:
         for row in response["data"]
     ):
         raise ProviderUnavailable(
-            "clingen_gene_validity", "the validity rows lack expected fields"
+            "clingen_gene_validity",
+            "the validity rows lack expected fields",
+            error_code=INVALID_RESPONSE,
+            retryable=True,
         )
     result = {
         "rows": response["data"],
@@ -809,6 +911,16 @@ def _reason(code: str, message: str) -> dict[str, str]:
     return {"code": code, "message": message}
 
 
+def _retry_advice(source: dict[str, Any]) -> str:
+    """Whether, and when, a caller may ask for the same source again."""
+    if source.get("retryable") is not True:
+        return ""
+    not_before = source.get("next_allowed_time")
+    if not_before:
+        return f" Retryable: ask again not before {not_before}."
+    return " Retryable: asking again may succeed."
+
+
 def _unavailable_reasons(
     sources: dict[str, Any], unavailable: list[str]
 ) -> list[dict[str, str]]:
@@ -817,7 +929,7 @@ def _unavailable_reasons(
             "provider_unavailable",
             f"{_SOURCE_LABEL[name]} could not be read "
             f"({sources[name].get('error')}). A provider failure is never evidence and "
-            "never yields a conflict.",
+            "never yields a conflict." + _retry_advice(sources[name]),
         )
         for name in unavailable
     ]
@@ -1172,6 +1284,79 @@ def _decide(
     return receipt
 
 
+def _provider_deadline(name: str) -> float:
+    """Seconds the check waits for ``name`` before reporting it unread."""
+    default = GENCC_DEADLINE_SECONDS if name == "gencc" else CLINGEN_DEADLINE_SECONDS
+    raw = (os.environ.get(SCENE_DEADLINE_ENV) or "").strip()
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError:
+            value = math.nan
+        if math.isfinite(value):
+            return min(
+                max(value, SCENE_DEADLINE_MIN_SECONDS), SCENE_DEADLINE_MAX_SECONDS
+            )
+    return default
+
+
+class _ProviderRead:
+    """One source's read, running on its own thread.
+
+    The check waits for it only until its deadline. Python cannot stop a
+    thread, so a read still running then is left to finish: what it fetches
+    late still fills the caches a later call reads, and it never delays this
+    one. Its duration is its own, measured where it runs, not the wall time of
+    the whole check.
+    """
+
+    def __init__(self, name: str, fetch: Callable[[], Any], limit: float):
+        self.name = name
+        self.limit = limit
+        self.started_at = time.monotonic()
+        self.finished_at: float | None = None
+        self._done = threading.Event()
+        self._value: Any = None
+        self._error: BaseException | None = None
+        threading.Thread(
+            target=self._run,
+            args=(fetch,),
+            name=f"acmg-scene-read-{name}",
+            daemon=True,
+        ).start()
+
+    def _run(self, fetch: Callable[[], Any]) -> None:
+        try:
+            self._value = fetch()
+        except BaseException as error:  # noqa: BLE001 - handed to the caller below
+            self._error = error
+        finally:
+            self.finished_at = time.monotonic()
+            self._done.set()
+
+    def result(self) -> Any:
+        """What the read returned; raises what it raised, or that it was too slow."""
+        if not self._done.wait(
+            max(0.0, self.limit - (time.monotonic() - self.started_at))
+        ):
+            raise ProviderUnavailable(
+                self.name,
+                f"no result within the {self.limit:g} s scene deadline; the read was "
+                "abandoned and is still running in the background",
+                error_code=DEADLINE_EXCEEDED,
+                retryable=True,
+            )
+        if self._error is not None:
+            raise self._error
+        return self._value
+
+    def elapsed_seconds(self) -> float:
+        end = self.finished_at if self.finished_at is not None else time.monotonic()
+        elapsed = round(max(0.0, end - self.started_at), 3)
+        # A read that missed its deadline took at least that long.
+        return max(elapsed, self.limit) if self.finished_at is None else elapsed
+
+
 def check_gene_disease_scene(
     arguments: dict[str, Any],
     *,
@@ -1183,7 +1368,8 @@ def check_gene_disease_scene(
     ``gencc`` and ``clingen_gene_validity`` replace the two live adapters for
     offline tests; each returns ``{"rows": [...], "provenance": {...}}`` or raises
     :class:`ProviderUnavailable`. A provider that fails is reported as unread and
-    never supplies evidence.
+    never supplies evidence. A provider still unread at its deadline is reported
+    the same way, as ``deadline_exceeded``.
     """
     scene = _scene(arguments)
     subtype_map = _subtype_map()
@@ -1203,9 +1389,16 @@ def check_gene_disease_scene(
             _clingen_record,
         ),
     )
-    for name, fetch, to_record in adapters:
+    # Both reads start together, so neither waits for the other and a slow one
+    # costs only its own deadline. They are collected in a fixed order so the
+    # receipt does not depend on which answered first.
+    reads = [
+        (name, to_record, _ProviderRead(name, fetch, _provider_deadline(name)))
+        for name, fetch, to_record in adapters
+    ]
+    for name, to_record, read in reads:
         try:
-            loaded = fetch()
+            loaded = read.result()
             rows = loaded["rows"]
             if not isinstance(rows, list):
                 raise ProviderUnavailable(name, "the source returned no row list")
@@ -1226,10 +1419,14 @@ def check_gene_disease_scene(
             sources[name] = {
                 "status": "unavailable",
                 "error": str(exc).split(": ", 1)[1],
+                **exc.diagnostics(),
             }
         except Exception as exc:  # noqa: BLE001 - an unreadable source is not evidence
             sources[name] = {
                 "status": "unavailable",
                 "error": f"{type(exc).__name__}: {exc}",
             }
+        # Each source states its own time and its own deadline, read or not.
+        sources[name]["elapsed_seconds"] = read.elapsed_seconds()
+        sources[name]["deadline_seconds"] = read.limit
     return _decide(scene, records, sources, subtype_map)

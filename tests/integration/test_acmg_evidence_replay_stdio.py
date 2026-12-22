@@ -558,10 +558,13 @@ def _walk(value):
 
 
 def _stable(value):
-    """A copy without the one field that is a timestamp of the call."""
+    """A copy without the fields that measure the call rather than describe it:
+    when it was made (``retrieved_at``) and how long each source's read took
+    (``elapsed_seconds``). Both differ between two runs of the same call."""
     copy = deepcopy(value)
     for item in _walk(copy):
         item.pop("retrieved_at", None)
+        item.pop("elapsed_seconds", None)
     return copy
 
 
