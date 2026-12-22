@@ -122,6 +122,7 @@ def test_unavailable_calculator_uses_a_dedicated_report_without_a_verdict():
     assert paragraph == "本次未取得计算器结果，因此没有本次评估的分类或总分。"
     assert [line for line in sections.splitlines() if line.startswith("## ")] == [
         "## 已核实的证据与缺口",
+        "## 已报道文献",
         "## 外部专家组结论（引用）",
     ]
     assert "Calculator unavailable report" in general
@@ -632,6 +633,7 @@ def test_report_template_and_reporting_carry_the_scene_check():
         "## Met pathogenic and benign criteria",
         "## Regional missense constraint (when considered)",
         "## Other criteria and reasons they were not counted",
+        "## 已报道文献",
         "## 外部专家组结论（引用）",
         "## Gaps and unresolved items",
     ]
@@ -809,3 +811,17 @@ def test_svi_reference_agrees_with_the_skill_on_receipts_and_refusals():
         ),
     ):
         assert marker in _flat_svi(), marker
+
+
+@pytest.mark.parametrize("skill", [GENERAL, SPECIALIST])
+@pytest.mark.parametrize("prefix", ["", "plugin", "plugins/tooluniverse"])
+def test_reported_literature_is_visible_in_every_final_answer(skill, prefix):
+    text = (ROOT / prefix / "skills" / skill.name / "SKILL.md").read_text()
+    assert "ACMG_search_variant_literature" in text
+    assert "reported_literature" in text
+    template = text.split("# Calculator outcome: [computed", 1)[1].split("```", 1)[0]
+    assert "## 已报道文献" in template
+    assert "患者数" in template and "是否计分" in template
+    if skill == SPECIALIST:
+        for term in ("Q197X", "BIRC4", "scan-literature", "not_assessed", "not_met"):
+            assert term in text

@@ -5072,6 +5072,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_run)
 
+    from .acmg_literature_files import cmd_scan_literature
+
+    p = sub.add_parser(
+        "scan-literature", help="locate literal variant aliases in a local paper or supplement"
+    )
+    p.add_argument("file", help="local PDF, XLSX, CSV, TSV or TXT")
+    p.add_argument("terms", nargs="+", help="literal aliases, e.g. Q197X 'Q197*' 'c.589C>T'")
+    p.set_defaults(func=cmd_scan_literature)
+
     # ── test ──────────────────────────────────────────────────────────────────
     p = sub.add_parser(
         "test",

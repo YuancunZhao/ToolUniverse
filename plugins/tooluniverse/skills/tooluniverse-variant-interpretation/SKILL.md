@@ -180,6 +180,13 @@ Confirms gene expression in disease-relevant tissues; record expression breadth 
 
 ## Phase 5: Literature Evidence
 
+Use `ACMG_search_variant_literature` with gene aliases and coding and
+protein synonyms. Follow the specialist workflow for cohort searches,
+figure and table review, supplementary files and duplicate patients.
+Always show 已报道文献 in the final answer and report. Preserve every
+`reported_literature` record even when the paper contributed no points.
+Explain the reason, unresolved coverage and any overlap between sources.
+
 Tools: `PubMed_search_articles`, `EuropePMC_search_articles`, `BioRxiv_list_recent_preprints`, `MedRxiv_get_preprint`, `openalex_search_works`, `SemanticScholar_search_papers`
 
 Always flag preprints as NOT peer-reviewed.
@@ -301,7 +308,11 @@ and the placement of clinical database classifications in `CHECKLIST.md`.
 ## 3. Clinical Database Evidence
 ## 4. Computational Predictions
 ## 5. Structural Analysis
-## 6. Literature Evidence
+## 已报道文献
+
+| 文献及 PMID 或 DOI | 原文位置与核验状态 | 患者数 | 表型 | 结局与随访 | 重复报道或病例关联 | 是否计分、对应规则及理由 |
+|---|---|---|---|---|---|---|
+| [citation] | [table, row, figure or supplement] | [affected cases or unknown] | [as reported] | [time point or unknown] | [linked sources or uncertain] | [yes/no/undetermined and why] |
 ## 7. ACMG Evidence Assessment
 ## 外部专家组结论（引用）
 

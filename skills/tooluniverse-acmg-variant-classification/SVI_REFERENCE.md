@@ -286,6 +286,12 @@ evaluated ≠ not applicable ≠ not met.
   specifications list pre-validated assays.
 
 ### PS4 — case–control enrichment (no SVI criteria-specific recommendation)
+
+Display every variant publication in 已报道文献. A paper may describe a
+relative, repeat a case, or contribute follow-up without contributing an
+independent proband. Record these distinctions alongside the locator and
+the scoring rationale. Apply the eligibility rules below separately.
+
 - **No SVI criteria-specific recommendation exists for PS4** (checked
   against the ClinGen guidance index). Two quantitative routes:
   - **ClinGen curation SOP default:** prevalence in affected vs controls

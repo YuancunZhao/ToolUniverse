@@ -493,6 +493,34 @@ An unresolved or failed lookup returns `needs_review` from the assessor as
 well, so a research calibration never stands in for an unresolved Released
 CSpec.
 
+**Find reports even when they contribute no points.** Begin a separate list
+of publications before evaluating the criteria. Inspect the live schema of
+`ACMG_search_variant_literature` and run it with the confirmed gene, its
+previous symbols, coding and protein changes. For example, search both XIAP
+and BIRC4 with `c.589C>T`, `p.Gln197Ter`, `Q197X`, `Q197*` and `Gln197*`.
+Check transcript and allele equivalence before accepting a match. Supply
+known PMIDs even if an exact search missed them. Query only public variant
+and publication identifiers, never patient history or family details.
+
+Then search PubMed and Europe PMC for gene cohorts, phenotype cohorts and
+treatments independently of the variant string. For XIAP include pediatric
+HLH genetics and transplant cohorts. A table can contain the only occurrence
+of both the gene and the allele. Follow references in both directions, check
+the original publications behind reviews, and review further pages whenever
+coverage is partial. Record queries, limits, inaccessible sources and failed
+requests. If this tool is absent, disclose the gap and run these searches
+manually. Retain unverified leads separately from confirmed reports.
+
+Inspect the text, table rows, figure labels and captions, and each relevant
+supplement. Follow publisher and repository links for papers without PMC
+full text. For lawfully obtained local files, use
+`tu scan-literature TableE1.xlsx 'c.589C>T' Q197X 'Q197*' Gln197Ter` or the
+same command with a PDF, CSV, TSV or text file. Read the original page or
+sheet at each returned locator, including labels, headers and footnotes.
+Inspect image-only figures visually or by checking OCR against the image.
+A text hit can be a donor, a cited case, or a neighboring column. A missing
+match, a partial scan, or an unopened supplement leaves coverage uncertain.
+
 **Literature tables and protein features.** Read a published table with
 `EuropePMC_get_full_text` in three states that must not be confused.
 **Found** means the overview lists it: its id and label appear in `tables`, or
@@ -617,7 +645,7 @@ PS3/BS3 validation framework — it may leave no qualifying evidence at all
 rather than automatically requiring review.
 
 **5b. Preflight the request; it is not a calculation.**
-Pass the same four top-level fields to `ACMG_validate_evidence` and
+Pass the same request, including any `reported_literature`, to `ACMG_validate_evidence` and
 `ACMG_calculate_classification`. The wrapper `ACMG_validate_evidence(request={...})`
 also works. Choose one form. Conflicting fields return `conflicting_request_forms`.
 Preflight runs the calculator's own schema, resolution, observation and
@@ -648,11 +676,16 @@ criteria; compare the original records, because the calculator blocks the same
 fact under two codes with `duplicate_scoring_facts`.
 
 **6. Call the calculator once with summary output.**
-`ACMG_calculate_classification` with exactly four fields:
+`ACMG_calculate_classification` with four required fields and an optional list of papers:
 - `variant_context`: `{variant, gene, disease, inheritance_mode}`. Use the validated variant identity and the resolver scene values from step 2. Add `{genomic_id, reference_genome}` whenever any CSpec frequency record carries `frequency_observation_ids`. Both are then mandatory and must match every observation exactly.
 - `rule_context`: `{cspec_lookup_status, specification: {id, version, source_url, vcep} | null, applicable_rules_complete, combination_method, resolution_id, response_mode="summary"}`, with `population_frequency_receipt` added only when step 3a produced a formal receipt
 - `evidence`: the 28 records, with `frequency_observation_ids` on every met BA1/BS1/PM2 item
 - `blocking_issues`: a list of material issues (legacy strings block) and optional structured entries with `code`, `message`, `severity` (`material` or `informational`) and `affected_criteria`. Only use informational severity for gaps that cannot affect the conclusion.
+
+- `reported_literature` (optional for older clients): carry all reports and
+  their source locators from collection through preflight and calculation.
+  Use the live item schema. Explain why each report did or did not contribute
+  evidence. No publication earns points merely by appearing here.
 
 The keys above are the full calculator input. Set `applicable_rules_complete`
 to `true` only when the applicable rule material is complete. Keep `id`,
@@ -706,6 +739,22 @@ is refused with a pointer to the right field. Each refusal names the field to
 use; correct the request instead of retrying with more names.
 
 **7. Present the result.**
+Always include **已报道文献** in the final chat answer and any saved
+report, including brief answers and pauses. Include every variant report in
+`reported_literature` even when PS4 or PP4 is `not_met`, `not_assessed` or
+unrelated. Cross-check the list against the sources you collected. If a
+calculator is unavailable or a legacy result omitted a source, still present
+the independently collected list. Label unverified leads as such, with the
+missing material. State unknown values explicitly. For an empty list, state
+what was checked and which searches or materials remain outstanding.
+
+Give each paper its own row. Link repeat reports of a proband and show the
+basis and uncertainty of the linkage. Preserve conflicting outcomes with
+their follow-up dates. Never sum publications as patients. A review that
+reuses primary cases supplies no additional independent proband. Keep
+uncertain overlaps out of independent case counts until resolved. Keep
+literature metadata separate from scoring facts and external verdicts.
+
 When the calculator is absent or the call returns no receipt, use only the
 **Calculator unavailable report** below. Keep the result paragraph separate
 from external classifications and evidence.
@@ -818,7 +867,7 @@ not performing this workflow's classification.
 | Domains/mechanism | `UniProt_get_function_by_accession`, `UniProt_get_features_by_accession` (Region/Motif/Natural variant features in the isoform context), `InterPro_get_entries_for_protein`, `alphafold_get_prediction` |
 | Regional missense evidence | `ACMG_assess_regional_missense_constraint` after the CSpec resolution and source verification |
 | Case-control PS4 model | `ACMG_assess_ps4_lrcalc` with independent cohort provenance and exact rule authorization |
-| Literature | `PubMed_search_articles`, `EuropePMC_search_articles`, `EuropePMC_get_full_text` (table rows by `table_id`; supplementary files are locators until fetched and parsed) |
+| Literature | `ACMG_search_variant_literature`, `PubMed_search_articles`, `EuropePMC_search_articles`, `EuropePMC_get_full_text` (table rows by `table_id`; supplementary files are locators until fetched and parsed) |
 | Classification | `ACMG_calculate_classification` (the only classifier) |
 | Preflight | `ACMG_validate_evidence` on the complete request before the single formal call; never a result |
 | Targeted evidence replacement | `ACMG_recalculate_classification` after a valid initial 28-item request |
@@ -862,8 +911,7 @@ not performing this workflow's classification.
 
 ## Output Format
 
-Select the outcome that matches the tool response. Use each remaining section
-as applicable.
+Select the outcome that matches the tool response. Always include 已报道文献. Use other sections as applicable.
 
 ```markdown
 # Calculator outcome: [computed, classification: {classification}, total_score: {score} if returned | needs_review, classification: null | no calculator result this run]
@@ -879,6 +927,12 @@ as applicable.
 [OE, release, region, research calibration and strength, evidence used or withheld]
 [ACGS 2026 applicability and legacy PM1 availability or selection]
 ## Other criteria and reasons they were not counted
+## 已报道文献
+
+| 文献及 PMID 或 DOI | 原文位置与核验状态 | 患者数 | 表型 | 结局与随访 | 重复报道或病例关联 | 是否计分、对应规则及理由 |
+|---|---|---|---|---|---|---|
+| [citation] | [table, row, figure or supplement] | [affected cases or unknown] | [as reported] | [time point or unknown] | [linked sources or uncertain] | [yes/no/undetermined and why] |
+
 ## 外部专家组结论（引用）
 
 [Attribute each external classification and any accompanying score to its source.]
@@ -913,6 +967,12 @@ recommendation.
 
 - [Variant identity, verified raw observations and additional missing inputs.]
 - 缺口：本次未取得 `ACMG_calculate_classification` 的回执。
+
+## 已报道文献
+
+| 文献及 PMID 或 DOI | 原文位置与核验状态 | 患者数 | 表型 | 结局与随访 | 重复报道或病例关联 | 是否计分、对应规则及理由 |
+|---|---|---|---|---|---|---|
+| [citation] | [table, row, figure or supplement] | [affected cases or unknown] | [as reported] | [time point or unknown] | [linked sources or uncertain] | [yes/no/undetermined and why] |
 
 ## 外部专家组结论（引用）
 
