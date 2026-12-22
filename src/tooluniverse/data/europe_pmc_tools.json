@@ -1925,5 +1925,1451 @@
         "pmid": "32226684"
       }
     ]
+  },
+  {
+    "name": "ACMG_search_variant_literature",
+    "type": "ACMGSearchVariantLiteratureTool",
+    "description": "Find where a variant's notation appears in Europe PMC (PubMed/MEDLINE, PMC and preprints) for ACMG/AMP literature work, with the gene in the same record. Give the gene, the coding and/or protein HGVS, and any PMIDs already in hand: XIAP automatically also searches its former symbol BIRC4 (supply other genes' previous symbols and aliases in gene_aliases); p.Gln197Ter, Q197X and p.Gln197* all give the same forms (Gln197Ter, p.Gln197Ter, Q197X, p.Q197X, Q197Ter, p.Q197Ter, and the prefix wildcards Q197* and Gln197*) and c.589C>T gives c.589C>T, 589C>T and C589T. Three sources are combined and kept apart by tier: supplied_pmid (included whether or not any query matched them), specific (a gene term AND one form, one query per form, exact forms before wildcards) and broader_gene (the gene with general variant terms: candidates, not variant matches). The open-access or PMC full text of each returned article is then read for the forms, including table rows, table and figure captions and supplementary-material captions, and every mention is returned with its locator (section, table label and row, figure label, or the supplementary file it cites). Every query sent, its hitCount and truncation, every failed query and every full text not read (not open access, fetch failed, unparsed, HTML only, image tables, supplementary files not downloaded) is reported; specific_search_outcome is no_hits only when every specific query succeeded and returned 0 records, and unknown whenever one failed. The tool reports where a notation appears; it does not confirm that a report is of this variant in this gene, count patients, or assign ACMG/AMP evidence.",
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gene": {
+          "type": "string",
+          "minLength": 1,
+          "description": "HGNC gene symbol, e.g. XIAP. XIAP and BIRC4 are searched for each other automatically."
+        },
+        "gene_aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "description": "Previous symbols and aliases to search as well, for any gene, e.g. [\"BIRC4\", \"MIHA\"]. Duplicates of the gene are dropped; more than 10 are cut to 10 and the cut is disclosed."
+        },
+        "coding_hgvs": {
+          "type": [
+            "string",
+            "array"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "description": "Coding (or genomic) HGVS, e.g. c.589C>T or NM_001167.5:c.589C>T (the transcript is dropped); a list for several notations. Required together with protein_hgvs or on its own."
+        },
+        "protein_hgvs": {
+          "type": [
+            "string",
+            "array"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "description": "Protein HGVS in any style, e.g. p.Gln197Ter, Q197X, p.Gln197* or p.Gly12Val; a list for several notations. Required together with coding_hgvs or on its own."
+        },
+        "candidate_pmids": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "maxItems": 20,
+          "description": "PMIDs to include whatever the queries find ('12345678', 'PMID:12345678', or 'PMC1234567'). A malformed entry is an error rather than dropped."
+        },
+        "max_results": {
+          "type": "integer",
+          "default": 25,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Articles returned (at most 100). Supplied PMIDs come first, then specific hits, then broader candidates."
+        },
+        "max_fulltext_scans": {
+          "type": "integer",
+          "default": 10,
+          "minimum": 0,
+          "maximum": 25,
+          "description": "Full texts read for the forms (at most 25); 0 reads none. Candidates beyond it are listed in fulltext_gaps."
+        },
+        "specific_page_size": {
+          "type": "integer",
+          "default": 10,
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Records taken from each specific query (at most 50); a query with more matches is reported as truncated."
+        },
+        "broader_page_size": {
+          "type": "integer",
+          "default": 25,
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Records taken from the broader gene query (at most 100); 0 skips that query."
+        },
+        "window_chars": {
+          "type": "integer",
+          "default": 200,
+          "minimum": 20,
+          "maximum": 600,
+          "description": "Context characters each side of a match in evidence snippets."
+        },
+        "max_snippets_per_article": {
+          "type": "integer",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 40,
+          "description": "Evidence entries returned per article; more found than returned is counted."
+        }
+      },
+      "required": [
+        "gene"
+      ]
+    },
+    "return_schema": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "success"
+              ]
+            },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "gene": {
+                  "type": "string"
+                },
+                "gene_terms": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The gene and its aliases as searched, in order."
+                },
+                "alias_note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "variant_forms": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "protein": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "coding": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "protein",
+                    "coding"
+                  ],
+                  "description": "The forms searched, before wildcards are moved last."
+                },
+                "input_notes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Notations searched as raw phrases, symbols changed on input, aliases dropped."
+                },
+                "search_status": {
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "partial"
+                  ],
+                  "description": "partial: at least one query failed (see failures)."
+                },
+                "specific_search_outcome": {
+                  "type": "string",
+                  "enum": [
+                    "hits",
+                    "no_hits",
+                    "unknown"
+                  ],
+                  "description": "unknown whenever a specific query failed and none found a record; no_hits only when every specific query succeeded with 0 records."
+                },
+                "specific_search_note": {
+                  "type": "string"
+                },
+                "unresolved_pmids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Supplied PMIDs Europe PMC does not hold."
+                },
+                "counts": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "queries_planned": {
+                      "type": "integer"
+                    },
+                    "queries_succeeded": {
+                      "type": "integer"
+                    },
+                    "queries_failed": {
+                      "type": "integer"
+                    },
+                    "supplied_pmids": {
+                      "type": "integer"
+                    },
+                    "supplied_pmids_found": {
+                      "type": "integer"
+                    },
+                    "specific_articles": {
+                      "type": "integer"
+                    },
+                    "broader_articles": {
+                      "type": "integer"
+                    },
+                    "articles_returned": {
+                      "type": "integer"
+                    },
+                    "fulltext_scanned": {
+                      "type": "integer"
+                    },
+                    "fulltext_variant_found": {
+                      "type": "integer"
+                    },
+                    "fulltext_gaps": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "queries_planned",
+                    "queries_succeeded",
+                    "queries_failed",
+                    "supplied_pmids",
+                    "supplied_pmids_found",
+                    "specific_articles",
+                    "broader_articles",
+                    "articles_returned",
+                    "fulltext_scanned",
+                    "fulltext_variant_found",
+                    "fulltext_gaps"
+                  ]
+                },
+                "articles": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "stable_id": {
+                        "type": "string",
+                        "description": "source_db:article_id, Europe PMC's own identity (MED:37066095)."
+                      },
+                      "pmid": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "pmcid": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "doi": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "abstract": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "authors": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "journal": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "year": {
+                        "type": [
+                          "integer",
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "first_publication_date": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "doi_url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "source_db": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "article_id": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "fulltext_xml_url": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "citations": {
+                        "type": "integer"
+                      },
+                      "open_access": {
+                        "type": "boolean"
+                      },
+                      "keywords": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "source": {
+                        "type": "string"
+                      },
+                      "primary_tier": {
+                        "type": "string",
+                        "enum": [
+                          "supplied_pmid",
+                          "specific",
+                          "broader_gene"
+                        ],
+                        "description": "The strongest source that found it: supplied_pmid, then specific, then broader_gene."
+                      },
+                      "tiers": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "supplied_pmid",
+                            "specific",
+                            "broader_gene"
+                          ]
+                        },
+                        "description": "Every source that found it."
+                      },
+                      "supplied_pmid": {
+                        "type": "boolean"
+                      },
+                      "matched_by": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "tier": {
+                              "type": "string",
+                              "enum": [
+                                "supplied_pmid",
+                                "specific",
+                                "broader_gene"
+                              ]
+                            },
+                            "query_id": {
+                              "type": "string"
+                            },
+                            "form": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "tier",
+                            "query_id",
+                            "form"
+                          ]
+                        },
+                        "description": "One entry per query that returned it."
+                      },
+                      "fulltext": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "scanned",
+                              "unparsed",
+                              "html_only",
+                              "fetch_failed",
+                              "no_pmcid",
+                              "budget_exhausted"
+                            ],
+                            "description": "scanned: read for the forms. Every other value is a gap and is also listed in fulltext_gaps."
+                          },
+                          "reason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "For a gap: http_<status>, no_content, retrieved_as_html, entity_declarations_rejected, oversized, xml_parse_error, not_jats, empty_document, scan_budget or exception."
+                          },
+                          "outcome": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "variant_found",
+                              "variant_not_found",
+                              null
+                            ],
+                            "description": "Only when status is scanned: whether any form occurs in the text that was read."
+                          },
+                          "source": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "xml_url": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "xml_sha256": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "SHA-256 of the article XML that was read."
+                          },
+                          "retrieval_trace": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "attempt": {
+                                  "type": "string"
+                                },
+                                "url": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "status_code": {
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "content_type": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "note": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "attempt",
+                                "url",
+                                "status_code",
+                                "content_type",
+                                "note"
+                              ],
+                              "description": "One attempt of the shared full-text fallback chain: Europe PMC fullTextXML, NCBI PMC OAI, NCBI efetch, NCBI PMC HTML."
+                            }
+                          },
+                          "matched_forms": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "Every form found anywhere in the article, deduplicated."
+                          },
+                          "evidence_returned": {
+                            "type": "integer"
+                          },
+                          "evidence_found": {
+                            "type": "integer",
+                            "description": "Units with a form; more than evidence_returned when max_snippets_per_article cut the list."
+                          },
+                          "unparsed_parts": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "table",
+                                    "supplementary_file"
+                                  ]
+                                },
+                                "id": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "label": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "href": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "media_type": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "archive_url": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "reason": {
+                                  "type": "string",
+                                  "enum": [
+                                    "published_as_graphic",
+                                    "linked_file",
+                                    "link_only",
+                                    "no_table_in_xml",
+                                    "not_downloaded",
+                                    "no_file_reference"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "id",
+                                "label",
+                                "href",
+                                "media_type",
+                                "archive_url",
+                                "reason"
+                              ],
+                              "description": "A part of the article with no readable text here: a table that is an image or a link, or a supplementary file that was not downloaded."
+                            }
+                          },
+                          "note": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "status",
+                          "reason",
+                          "outcome",
+                          "source",
+                          "xml_url",
+                          "xml_sha256",
+                          "retrieval_trace",
+                          "matched_forms",
+                          "evidence_returned",
+                          "evidence_found",
+                          "unparsed_parts",
+                          "note"
+                        ],
+                        "description": "What was done with this article's full text, and what could not be read."
+                      },
+                      "evidence": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "locator": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "abstract",
+                                    "body",
+                                    "table_caption",
+                                    "table_row",
+                                    "table_footnote",
+                                    "figure_caption",
+                                    "supplementary_material"
+                                  ],
+                                  "description": "What part of the article the text is."
+                                },
+                                "section": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "Chain of section titles above the unit, outermost first (\"Results > Patient 1\")."
+                                },
+                                "title": {
+                                  "type": [
+                                    "boolean",
+                                    "null"
+                                  ],
+                                  "description": "For a body unit: true when the text is a section title, false when it is a paragraph."
+                                },
+                                "table_id": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "table_label": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "row": {
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ],
+                                  "description": "1-based body row of the table."
+                                },
+                                "fig_id": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "fig_label": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "supplementary_id": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "supplementary_label": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "href": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "The file name as the article's XML gives it; nothing is downloaded from it."
+                                },
+                                "media_type": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "archive_url": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "Europe PMC's archive of the article's supplementary files, when it declares any."
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "section",
+                                "title",
+                                "table_id",
+                                "table_label",
+                                "row",
+                                "fig_id",
+                                "fig_label",
+                                "supplementary_id",
+                                "supplementary_label",
+                                "href",
+                                "media_type",
+                                "archive_url"
+                              ],
+                              "description": "Where in the article the text is; keys that do not apply to `kind` are null."
+                            },
+                            "matched_forms": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              },
+                              "description": "Derived forms found in this unit, in the order they were searched."
+                            },
+                            "matched_texts": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              },
+                              "description": "The mention as the article spells it, one per matched form."
+                            },
+                            "occurrences": {
+                              "type": "integer",
+                              "description": "Number of form matches in the unit, counting each form."
+                            },
+                            "text": {
+                              "type": "string",
+                              "description": "The whole unit, cut at 600 characters with \"… [truncated]\"."
+                            },
+                            "snippet": {
+                              "type": "string",
+                              "description": "window_chars either side of the first match; \"…\" marks a cut end."
+                            },
+                            "supplementary_refs": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                  "label": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "supplementary_label": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "href": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "media_type": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "archive_url": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "label",
+                                  "supplementary_label",
+                                  "href",
+                                  "media_type",
+                                  "archive_url"
+                                ],
+                                "description": "A supplementary file the same text unit cites through an <xref>; the file itself is not read."
+                              }
+                            }
+                          },
+                          "required": [
+                            "locator",
+                            "matched_forms",
+                            "matched_texts",
+                            "occurrences",
+                            "text",
+                            "snippet",
+                            "supplementary_refs"
+                          ],
+                          "description": "One place in the full text where a form occurs."
+                        },
+                        "description": "Only when fulltext.outcome is variant_found; otherwise empty."
+                      }
+                    },
+                    "required": [
+                      "stable_id",
+                      "pmid",
+                      "pmcid",
+                      "doi",
+                      "title",
+                      "abstract",
+                      "authors",
+                      "journal",
+                      "year",
+                      "first_publication_date",
+                      "doi_url",
+                      "url",
+                      "source_db",
+                      "article_id",
+                      "fulltext_xml_url",
+                      "citations",
+                      "open_access",
+                      "keywords",
+                      "source",
+                      "primary_tier",
+                      "tiers",
+                      "supplied_pmid",
+                      "matched_by",
+                      "fulltext",
+                      "evidence"
+                    ],
+                    "description": "An article, with where the notation was found in it."
+                  },
+                  "description": "At most max_results, ordered supplied_pmid, then specific, then broader_gene."
+                },
+                "queries": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "query_id": {
+                        "type": "string",
+                        "description": "P<n> for a PMID lookup, S<n> for a specific query, B1 for the broader gene query."
+                      },
+                      "tier": {
+                        "type": "string",
+                        "enum": [
+                          "supplied_pmid",
+                          "specific",
+                          "broader_gene"
+                        ]
+                      },
+                      "form": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "The variant form searched; null for a PMID lookup or the broader query."
+                      },
+                      "wildcard": {
+                        "type": "boolean",
+                        "description": "True for a prefix-wildcard form such as Q197*, sent unquoted: it also finds Q197del, Q197Ter and the like."
+                      },
+                      "query": {
+                        "type": "string",
+                        "description": "The exact string sent to Europe PMC."
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "ok",
+                          "error"
+                        ],
+                        "description": "error means nothing was learned from this query; it is not zero hits."
+                      },
+                      "hit_count": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "Europe PMC's hitCount; null when status is error."
+                      },
+                      "returned": {
+                        "type": "integer",
+                        "description": "Records returned by this query."
+                      },
+                      "truncated": {
+                        "type": "boolean",
+                        "description": "True when returned is below hit_count."
+                      },
+                      "truncation_note": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "status_code": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "retryable": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "query_id",
+                      "tier",
+                      "form",
+                      "wildcard",
+                      "query",
+                      "status",
+                      "hit_count",
+                      "returned",
+                      "truncated",
+                      "truncation_note",
+                      "error",
+                      "status_code",
+                      "retryable"
+                    ],
+                    "description": "One query actually sent to Europe PMC."
+                  },
+                  "description": "Every query sent, in the order results are ranked."
+                },
+                "failures": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "query_id": {
+                        "type": "string",
+                        "description": "P<n> for a PMID lookup, S<n> for a specific query, B1 for the broader gene query."
+                      },
+                      "tier": {
+                        "type": "string",
+                        "enum": [
+                          "supplied_pmid",
+                          "specific",
+                          "broader_gene"
+                        ]
+                      },
+                      "form": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "The variant form searched; null for a PMID lookup or the broader query."
+                      },
+                      "wildcard": {
+                        "type": "boolean",
+                        "description": "True for a prefix-wildcard form such as Q197*, sent unquoted: it also finds Q197del, Q197Ter and the like."
+                      },
+                      "query": {
+                        "type": "string",
+                        "description": "The exact string sent to Europe PMC."
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "ok",
+                          "error"
+                        ],
+                        "description": "error means nothing was learned from this query; it is not zero hits."
+                      },
+                      "hit_count": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "Europe PMC's hitCount; null when status is error."
+                      },
+                      "returned": {
+                        "type": "integer",
+                        "description": "Records returned by this query."
+                      },
+                      "truncated": {
+                        "type": "boolean",
+                        "description": "True when returned is below hit_count."
+                      },
+                      "truncation_note": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "status_code": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "retryable": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "query_id",
+                      "tier",
+                      "form",
+                      "wildcard",
+                      "query",
+                      "status",
+                      "hit_count",
+                      "returned",
+                      "truncated",
+                      "truncation_note",
+                      "error",
+                      "status_code",
+                      "retryable"
+                    ],
+                    "description": "One query actually sent to Europe PMC."
+                  },
+                  "description": "The queries with status error."
+                },
+                "fulltext_gaps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "stable_id": {
+                        "type": "string"
+                      },
+                      "pmid": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "pmcid": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "unparsed",
+                          "html_only",
+                          "fetch_failed",
+                          "no_pmcid",
+                          "budget_exhausted"
+                        ]
+                      },
+                      "reason": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "note": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "stable_id",
+                      "pmid",
+                      "pmcid",
+                      "title",
+                      "status",
+                      "reason",
+                      "note"
+                    ],
+                    "description": "An article whose full text was not read, and why."
+                  }
+                },
+                "truncation": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "search_truncated": {
+                      "type": "boolean",
+                      "description": "True when any query returned fewer records than Europe PMC matched."
+                    },
+                    "fulltext_scan_truncated": {
+                      "type": "boolean",
+                      "description": "True when a candidate with a full text was not read because max_fulltext_scans was reached."
+                    },
+                    "notes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "search_truncated",
+                    "fulltext_scan_truncated",
+                    "notes"
+                  ]
+                },
+                "bounded_inputs_note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Each input reduced to its maximum, naming the value supplied."
+                },
+                "scope_note": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "gene",
+                "gene_terms",
+                "alias_note",
+                "variant_forms",
+                "input_notes",
+                "search_status",
+                "specific_search_outcome",
+                "specific_search_note",
+                "unresolved_pmids",
+                "counts",
+                "articles",
+                "queries",
+                "failures",
+                "fulltext_gaps",
+                "truncation",
+                "bounded_inputs_note",
+                "scope_note"
+              ],
+              "description": "The search, its queries, the articles and what was read."
+            },
+            "metadata": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "search_url": {
+                  "type": "string",
+                  "description": "The Europe PMC search endpoint every query was sent to."
+                },
+                "query_count": {
+                  "type": "integer"
+                },
+                "elapsed_seconds": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "source",
+                "search_url",
+                "query_count",
+                "elapsed_seconds"
+              ]
+            }
+          },
+          "required": [
+            "status",
+            "data",
+            "metadata"
+          ],
+          "description": "The search ran and at least one query succeeded; read data.search_status and data.specific_search_outcome before drawing anything from it."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "error"
+              ]
+            },
+            "error": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "queries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "query_id": {
+                    "type": "string",
+                    "description": "P<n> for a PMID lookup, S<n> for a specific query, B1 for the broader gene query."
+                  },
+                  "tier": {
+                    "type": "string",
+                    "enum": [
+                      "supplied_pmid",
+                      "specific",
+                      "broader_gene"
+                    ]
+                  },
+                  "form": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The variant form searched; null for a PMID lookup or the broader query."
+                  },
+                  "wildcard": {
+                    "type": "boolean",
+                    "description": "True for a prefix-wildcard form such as Q197*, sent unquoted: it also finds Q197del, Q197Ter and the like."
+                  },
+                  "query": {
+                    "type": "string",
+                    "description": "The exact string sent to Europe PMC."
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "ok",
+                      "error"
+                    ],
+                    "description": "error means nothing was learned from this query; it is not zero hits."
+                  },
+                  "hit_count": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "description": "Europe PMC's hitCount; null when status is error."
+                  },
+                  "returned": {
+                    "type": "integer",
+                    "description": "Records returned by this query."
+                  },
+                  "truncated": {
+                    "type": "boolean",
+                    "description": "True when returned is below hit_count."
+                  },
+                  "truncation_note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "status_code": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "retryable": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "query_id",
+                  "tier",
+                  "form",
+                  "wildcard",
+                  "query",
+                  "status",
+                  "hit_count",
+                  "returned",
+                  "truncated",
+                  "truncation_note",
+                  "error",
+                  "status_code",
+                  "retryable"
+                ],
+                "description": "One query actually sent to Europe PMC."
+              }
+            },
+            "failures": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "query_id": {
+                    "type": "string",
+                    "description": "P<n> for a PMID lookup, S<n> for a specific query, B1 for the broader gene query."
+                  },
+                  "tier": {
+                    "type": "string",
+                    "enum": [
+                      "supplied_pmid",
+                      "specific",
+                      "broader_gene"
+                    ]
+                  },
+                  "form": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The variant form searched; null for a PMID lookup or the broader query."
+                  },
+                  "wildcard": {
+                    "type": "boolean",
+                    "description": "True for a prefix-wildcard form such as Q197*, sent unquoted: it also finds Q197del, Q197Ter and the like."
+                  },
+                  "query": {
+                    "type": "string",
+                    "description": "The exact string sent to Europe PMC."
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "ok",
+                      "error"
+                    ],
+                    "description": "error means nothing was learned from this query; it is not zero hits."
+                  },
+                  "hit_count": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "description": "Europe PMC's hitCount; null when status is error."
+                  },
+                  "returned": {
+                    "type": "integer",
+                    "description": "Records returned by this query."
+                  },
+                  "truncated": {
+                    "type": "boolean",
+                    "description": "True when returned is below hit_count."
+                  },
+                  "truncation_note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "status_code": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "retryable": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "query_id",
+                  "tier",
+                  "form",
+                  "wildcard",
+                  "query",
+                  "status",
+                  "hit_count",
+                  "returned",
+                  "truncated",
+                  "truncation_note",
+                  "error",
+                  "status_code",
+                  "retryable"
+                ],
+                "description": "One query actually sent to Europe PMC."
+              }
+            },
+            "metadata": {
+              "type": "object",
+              "description": "source, search_url, query_count and elapsed_seconds when every query failed."
+            },
+            "error_details": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "Set by the framework when the call failed before the tool ran."
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "description": "Bad input (retryable false, nothing was fetched), every Europe PMC query failed (queries and failures are returned; this is not evidence of absence), or the framework failed the call before the tool ran."
+        }
+      ]
+    },
+    "test_examples": [
+      {
+        "gene": "XIAP",
+        "protein_hgvs": "p.Gln197Ter",
+        "coding_hgvs": "c.589C>T",
+        "candidate_pmids": [
+          "17218951"
+        ]
+      },
+      {
+        "gene": "TSC2",
+        "gene_aliases": [
+          "LAM"
+        ],
+        "protein_hgvs": "p.Arg1742Ter",
+        "max_fulltext_scans": 5
+      }
+    ]
   }
 ]
