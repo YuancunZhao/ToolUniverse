@@ -205,6 +205,9 @@ def _evidence_warnings(evidence):
 
 # The four fields ACMG_calculate_classification takes at its top level.
 _CALCULATOR_KEYS = ("variant_context", "rule_context", "evidence", "blocking_issues")
+# The optional fifth: supplied in either shape, and bound by the same
+# agree-or-refuse rule, since two different registries cannot both be right.
+_CALCULATOR_OPTIONAL_KEYS = ("reported_literature",)
 # Marks a field the wrapped request does not carry at all; None is a legal value.
 _ABSENT = object()
 
@@ -264,7 +267,8 @@ def _calculator_request(arguments):
     fields = sorted(
         key
         for key, value in top_level.items()
-        if key in _CALCULATOR_KEYS and request.get(key, _ABSENT) != value
+        if key in _CALCULATOR_KEYS + _CALCULATOR_OPTIONAL_KEYS
+        and request.get(key, _ABSENT) != value
     )
     if fields:
         return None, _conflicting(fields)
@@ -313,6 +317,7 @@ def validate_evidence(arguments):
     evidence = request.get("evidence", []) if isinstance(request, dict) else []
     warnings = _evidence_warnings(evidence) if isinstance(evidence, list) else []
     reasons = []
+    literature = {}
     if not errors:
         try:
             result = _acmg_classification(request, validation_only=True)["data"]
@@ -336,6 +341,16 @@ def validate_evidence(arguments):
         else:
             warnings.extend(result.get("warnings") or [])
             reasons.extend(result.get("review_reasons") or [])
+            # The registry as the calculator resolves it against this
+            # evidence, so the reviewer sees what will be counted before
+            # calculating. Absent when the request did not pass validation.
+            literature.update(
+                {
+                    key: result[key]
+                    for key in ("reported_literature", "reported_literature_status")
+                    if key in result
+                }
+            )
     return {
         "status": "success",
         "data": {
@@ -344,6 +359,7 @@ def validate_evidence(arguments):
             "errors": errors,
             "review_reasons": reasons,
             "warnings": warnings,
+            **literature,
         },
     }
 
@@ -364,6 +380,7 @@ def workflow_info(_arguments):
                 "evidence_prepare_v1",
                 "evidence_preflight_v1",
                 "summary_point_contributions",
+                "reported_literature_v1",
             ],
         },
     }

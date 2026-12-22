@@ -61,6 +61,17 @@ def _outcome(data: dict[str, Any]) -> dict[str, Any]:
     frequency = data.get("population_frequency")
     if isinstance(frequency, dict) and frequency.get("sha256"):
         outcome["population_frequency"] = deepcopy(frequency)
+    # The literature registry as each run resolved it, so a replacement that
+    # turns a linked criterion from met to not_met (or back) shows which
+    # papers stopped or started being counted. Carried only when the caller
+    # supplied the registry: a legacy request keeps the exact outcome shape
+    # it always had, whatever its evidence cites.
+    literature = data.get("reported_literature")
+    if data.get("reported_literature_status") == "provided" and isinstance(
+        literature, list
+    ):
+        outcome["reported_literature"] = deepcopy(literature)
+        outcome["reported_literature_status"] = "provided"
     return outcome
 
 

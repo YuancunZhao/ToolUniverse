@@ -12,7 +12,8 @@ clinical judgement.
 """
 
 import math
-from typing import Any, Callable, Dict, List, Optional
+import re
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 from .acmg_ps4_lrcalc import assess_ps4_lrcalc
@@ -1213,7 +1214,568 @@ def _acmg_common_review_reasons(
     return reasons
 
 
+# --------------------------------------------------------------------------- #
+# Reported literature (reported_literature)
+# --------------------------------------------------------------------------- #
+# The 28 evidence records say which criteria are met; they do not say which
+# reported papers the reviewer counted, which papers report the same
+# patients, or which cited papers were set aside and why. reported_literature
+# is an optional, closed per-paper registry for exactly that. It sits beside
+# the evidence and never enters the arithmetic.
+#
+# Three rules shape everything below.
+#
+# 1. A paper is counted only through an explicit link: its record names the
+#    criteria it supports and the evidence_ids it contributes, and the link
+#    counts only where a met evidence record lists one of those ids. A
+#    criterion being met never makes a paper counted by itself -- the
+#    reviewer may have met PS4 on other papers entirely.
+# 2. The registry describes the evidence, and the evidence can change:
+#    ACMG_recalculate_classification replaces records while carrying the
+#    original request. A declared "scored" link that no longer resolves is
+#    therefore resolved, not refused: the record is reported as not counted,
+#    with the reason the current evidence supports and the declaration kept
+#    beside it. Only structural lies are errors.
+# 3. Missing metadata stays missing. A legacy request supplies no registry,
+#    so its list holds the identifiers the evidence cites and nothing else:
+#    no patient counts, phenotypes or scoring status are invented, and
+#    `scored` is null rather than false. No patient count is ever summed --
+#    papers in one case_group overlap by definition.
+_ACMG_LITERATURE_KEYS = (
+    "citation",
+    "pmid",
+    "doi",
+    "patient_count",
+    "phenotype",
+    "outcome",
+    "locator",
+    "verification",
+    "case_group",
+    "duplicate_of",
+    "criteria",
+    "evidence_ids",
+    "scoring_reason",
+)
+_ACMG_LITERATURE_REQUIRED = ("citation", "verification", "scoring_reason")
+_ACMG_LITERATURE_VERIFICATION = frozenset({"full_text", "abstract_only", "unverified"})
+_ACMG_LITERATURE_SCORED = "scored_evidence_link"
+# Reasons only the calculator issues: a link the current evidence does not
+# support, and an identifier-only record derived from the evidence itself.
+_ACMG_LITERATURE_DERIVED_REASONS = frozenset(
+    {"not_counted_not_linked", "undetermined"}
+)
+_ACMG_LITERATURE_REASONS = _ACMG_LITERATURE_DERIVED_REASONS | frozenset(
+    {
+        _ACMG_LITERATURE_SCORED,
+        "not_counted_duplicate",
+        "not_counted_criterion_not_met",
+        "not_counted_background",
+        "not_counted_unverified",
+        "not_counted_other",
+    }
+)
+_LITERATURE_PMID = re.compile(r"[1-9][0-9]{0,8}")
+_LITERATURE_DOI = re.compile(r"10\.[0-9]{4,9}/\S+")
+# Identifier forms recognised inside an evidence record's source_refs. Bare
+# digits are deliberately not a PMID and a bare suffix is not a DOI: neither
+# can be told from the other identifiers these lists carry.
+_CITED_PMID = re.compile(r"(?i)(?<![0-9a-z])pmid\s*[:=#]?\s*([1-9][0-9]{0,8})(?![0-9])")
+_CITED_PUBMED_URL = re.compile(
+    r"pubmed\.ncbi\.nlm\.nih\.gov/([1-9][0-9]{0,8})(?![0-9])"
+)
+_CITED_DOI = re.compile(r"(?i)(?<![0-9a-z])doi\s*[:=]\s*(10\.[0-9]{4,9}/[^\s\"]+)")
+_CITED_DOI_URL = re.compile(r"(?i)(?:dx\.)?doi\.org/(10\.[0-9]{4,9}/[^\s\"]+)")
+_CITED_DOI_BARE = re.compile(r"^\s*(10\.[0-9]{4,9}/[^\s\"]+)")
+
+
+def _literature_error(
+    message: str, index: Optional[int] = None, key: Optional[str] = None
+) -> _AcmgValidationError:
+    field = "reported_literature" if index is None else f"reported_literature[{index}]"
+    if key is not None:
+        field += f".{key}"
+    return _acmg_error(
+        f"{field}: {message}",
+        error_code="invalid_reported_literature",
+        error_details={"field": field, "index": index},
+    )
+
+
+def _literature_trim_doi(value: str) -> str:
+    """Drop what the reference around a DOI left on its tail.
+
+    A closing bracket or angle bracket goes only when more of them close than
+    opened: SICI-style DOIs such as
+    10.1002/(SICI)1097-4636(1997)39:2<237::AID-JBM10>3.0.CO;2-B carry balanced
+    pairs that are part of the name, while "(doi:10.1000/x)" and a markdown
+    autolink "<https://doi.org/10.1000/x>" each leave one unbalanced closer.
+    """
+    value = value.rstrip("\"'.,;:")
+    for closer, opener in ((")", "("), (">", "<")):
+        while value.endswith(closer) and value.count(closer) > value.count(opener):
+            value = value[:-1]
+    return value
+
+
+def _cited_identifiers(reference: str) -> Set[Tuple[str, str]]:
+    """The (kind, value) identifiers one source_refs entry names.
+
+    `value` is the PMID digits or the lower-cased DOI, the forms identifiers
+    are compared by.
+    """
+    found: Set[Tuple[str, str]] = set()
+    for pattern in (_CITED_PMID, _CITED_PUBMED_URL):
+        for match in pattern.finditer(reference):
+            found.add(("pmid", match.group(1)))
+    for pattern in (_CITED_DOI, _CITED_DOI_URL, _CITED_DOI_BARE):
+        for match in pattern.finditer(reference):
+            doi = _literature_trim_doi(match.group(1))
+            if _LITERATURE_DOI.fullmatch(doi):
+                found.add(("doi", doi.lower()))
+    return found
+
+
+def _literature_identifier_keys(record: Dict[str, Any]) -> Set[Tuple[str, str]]:
+    keys: Set[Tuple[str, str]] = set()
+    if record["pmid"] is not None:
+        keys.add(("pmid", record["pmid"]))
+    if record["doi"] is not None:
+        keys.add(("doi", record["doi"].lower()))
+    return keys
+
+
+def _acmg_validate_reported_literature(
+    reported: Any, supplied: bool
+) -> Optional[List[Dict[str, Any]]]:
+    """Validate the supplied registry and return it normalized; None if absent.
+
+    Every record comes back with all of `_ACMG_LITERATURE_KEYS` present, in
+    that order, with absent optionals filled as null or []. Raises on any
+    structural fault: this is the input contract, not a review finding. An
+    explicit null is not an omission -- the field is either an array or
+    absent.
+    """
+    if not supplied:
+        return None
+    if not isinstance(reported, list):
+        raise _literature_error(
+            "must be an array of per-paper records when supplied; omit the "
+            "field for a legacy request"
+        )
+    records: List[Dict[str, Any]] = []
+    for index, item in enumerate(reported):
+        if not isinstance(item, dict):
+            raise _literature_error(
+                "each record must be an object describing one paper", index
+            )
+        extra = set(item) - set(_ACMG_LITERATURE_KEYS)
+        if extra:
+            raise _literature_error(
+                f"unexpected key(s): {', '.join(sorted(extra))}; a per-paper "
+                f"record has exactly {', '.join(_ACMG_LITERATURE_KEYS)}",
+                index,
+            )
+        missing = [k for k in _ACMG_LITERATURE_REQUIRED if k not in item]
+        if missing:
+            raise _literature_error(
+                f"missing required key(s): {', '.join(missing)}", index
+            )
+        record: Dict[str, Any] = {}
+        if not isinstance(item["citation"], str) or not item["citation"].strip():
+            raise _literature_error(
+                f"citation must be a non-blank string, got {item['citation']!r}",
+                index,
+                "citation",
+            )
+        record["citation"] = item["citation"]
+        for key, pattern, form in (
+            ("pmid", _LITERATURE_PMID, "a PubMed id as bare digits"),
+            ("doi", _LITERATURE_DOI, "a DOI such as 10.1016/j.ajhg.2023.01.001"),
+        ):
+            value = item.get(key)
+            if value is not None and (
+                not isinstance(value, str) or pattern.fullmatch(value) is None
+            ):
+                raise _literature_error(f"must be {form}, got {value!r}", index, key)
+            record[key] = value
+        if record["pmid"] is None and record["doi"] is None:
+            raise _literature_error("at least one of pmid or doi is required", index)
+        count = item.get("patient_count")
+        if count is not None and (
+            isinstance(count, bool) or not isinstance(count, int) or count < 0
+        ):
+            raise _literature_error(
+                f"patient_count must be a non-negative integer or null "
+                f"(unknown), got {count!r}",
+                index,
+                "patient_count",
+            )
+        record["patient_count"] = count
+        for key in ("phenotype", "outcome", "locator", "case_group", "duplicate_of"):
+            value = item.get(key)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise _literature_error(
+                    f"{key} must be a non-blank string or null, got {value!r}",
+                    index,
+                    key,
+                )
+            record[key] = value
+        verification = item["verification"]
+        if (
+            not isinstance(verification, str)
+            or verification not in _ACMG_LITERATURE_VERIFICATION
+        ):
+            raise _literature_error(
+                f"verification must be one of "
+                f"{sorted(_ACMG_LITERATURE_VERIFICATION)}, got {verification!r}",
+                index,
+                "verification",
+            )
+        record["verification"] = verification
+        for key in ("criteria", "evidence_ids"):
+            values = item.get(key)
+            if values is None:
+                values = []
+            if not isinstance(values, list):
+                raise _literature_error(
+                    f"{key} must be a list of non-blank strings", index, key
+                )
+            cleaned: List[str] = []
+            for entry in values:
+                if not isinstance(entry, str) or not entry.strip():
+                    raise _literature_error(
+                        f"every {key} entry must be a non-blank string, got {entry!r}",
+                        index,
+                        key,
+                    )
+                if entry in cleaned:
+                    raise _literature_error(f"{key} repeats {entry!r}", index, key)
+                if key == "criteria" and entry not in _ACMG_CRITERIA:
+                    raise _literature_error(
+                        f"unknown criterion code in criteria: {entry!r}", index, key
+                    )
+                cleaned.append(entry)
+            record[key] = cleaned
+        reason = item["scoring_reason"]
+        if not isinstance(reason, str) or reason not in _ACMG_LITERATURE_REASONS:
+            raise _literature_error(
+                f"scoring_reason must be one of "
+                f"{sorted(_ACMG_LITERATURE_REASONS)}, got {reason!r}",
+                index,
+                "scoring_reason",
+            )
+        if reason in _ACMG_LITERATURE_DERIVED_REASONS:
+            raise _literature_error(
+                f"scoring_reason {reason!r} is set only by the calculator "
+                "(a link the evidence does not support, or an identifier "
+                "cited by the evidence); state an explicit reason",
+                index,
+                "scoring_reason",
+            )
+        if reason == _ACMG_LITERATURE_SCORED:
+            for key in ("criteria", "evidence_ids"):
+                if not record[key]:
+                    raise _literature_error(
+                        f"scoring_reason 'scored_evidence_link' requires a "
+                        f"non-empty {key}: a paper is counted only through the "
+                        "criteria it supports and the evidence_ids it shares",
+                        index,
+                        key,
+                    )
+        elif record["evidence_ids"]:
+            raise _literature_error(
+                "evidence_ids is accepted only with scoring_reason "
+                "'scored_evidence_link'",
+                index,
+                "evidence_ids",
+            )
+        if reason == "not_counted_criterion_not_met" and not record["criteria"]:
+            raise _literature_error(
+                "scoring_reason 'not_counted_criterion_not_met' requires the "
+                "criteria considered",
+                index,
+                "criteria",
+            )
+        if (
+            reason == "not_counted_duplicate"
+            and record["case_group"] is None
+            and record["duplicate_of"] is None
+        ):
+            raise _literature_error(
+                "scoring_reason 'not_counted_duplicate' requires case_group or "
+                "duplicate_of naming where the same patients are counted",
+                index,
+                "scoring_reason",
+            )
+        if reason == "not_counted_unverified" and verification == "full_text":
+            raise _literature_error(
+                "scoring_reason 'not_counted_unverified' contradicts "
+                "verification 'full_text'",
+                index,
+                "scoring_reason",
+            )
+        record["scoring_reason"] = reason
+        if record["case_group"] is not None and record["duplicate_of"] is not None:
+            raise _literature_error(
+                "give either case_group or duplicate_of, not both", index
+            )
+        records.append(record)
+
+    # Cross-record: one record per paper, and every duplicate_of resolving.
+    owners: Dict[Tuple[str, str], int] = {}
+    for index, record in enumerate(records):
+        for key in _literature_identifier_keys(record):
+            if key in owners:
+                raise _literature_error(
+                    f"{key[0]} {record[key[0]]!r} is also used by record "
+                    f"{owners[key]}; enter each paper once",
+                    index,
+                    key[0],
+                )
+            owners[key] = index
+    duplicate_of: List[Optional[int]] = [None] * len(records)
+    for index, record in enumerate(records):
+        target = record["duplicate_of"]
+        if target is None:
+            continue
+        wanted = (
+            {("pmid", target)}
+            if _LITERATURE_PMID.fullmatch(target)
+            else {("doi", target.lower())}
+        )
+        matches = [
+            other
+            for other, candidate in enumerate(records)
+            if other != index and _literature_identifier_keys(candidate) & wanted
+        ]
+        if len(matches) != 1:
+            raise _literature_error(
+                f"duplicate_of {target!r} must be the pmid or doi of exactly "
+                f"one other record; found {len(matches)}",
+                index,
+                "duplicate_of",
+            )
+        duplicate_of[index] = matches[0]
+    for start in range(len(records)):
+        walked: Set[int] = set()
+        current = start
+        while current is not None:
+            if current in walked:
+                raise _literature_error(
+                    f"duplicate_of forms a cycle at "
+                    f"{records[current]['citation']!r}; a cycle leaves no "
+                    "record that carries the counted patients",
+                    start,
+                    "duplicate_of",
+                )
+            walked.add(current)
+            current = duplicate_of[current]
+    return records
+
+
+def _literature_shares(
+    criterion: str, ids: Set[str], evidence_by_criterion: Dict[str, Dict[str, Any]]
+) -> bool:
+    record = evidence_by_criterion.get(criterion)
+    return (
+        record is not None
+        and record["status"] == "met"
+        and bool(ids.intersection(record["evidence_ids"]))
+    )
+
+
+def _acmg_literature_score(
+    record: Dict[str, Any], evidence_by_criterion: Dict[str, Dict[str, Any]]
+) -> Tuple[Optional[bool], List[str], str]:
+    """(scored, scored_criteria, scoring_reason) for one record as the evidence
+    stands."""
+    declared = record["scoring_reason"]
+    met_any = any(
+        evidence_by_criterion.get(criterion, {}).get("status") == "met"
+        for criterion in record["criteria"]
+    )
+    if declared != _ACMG_LITERATURE_SCORED:
+        if declared == "not_counted_criterion_not_met" and met_any:
+            return False, [], "not_counted_not_linked"
+        return False, [], declared
+    ids = set(record["evidence_ids"])
+    resolved = [
+        criterion
+        for criterion in record["criteria"]
+        if _literature_shares(criterion, ids, evidence_by_criterion)
+    ]
+    if resolved:
+        return True, resolved, declared
+    return (
+        False,
+        [],
+        "not_counted_not_linked" if met_any else "not_counted_criterion_not_met",
+    )
+
+
+def _acmg_literature_citations(
+    evidence: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """One component per cited paper, grouped by shared identifier.
+
+    Two identifiers named by the same reference entry are the same paper, and
+    so are two entries sharing an identifier; no PMID-to-DOI crosswalk is
+    attempted. `cited_by` keeps the status of each citing record, because a
+    paper cited for a criterion that was not met was still considered.
+    """
+    components: List[Dict[str, Any]] = []
+    for record in evidence:
+        citation = {"criterion": record["criterion"], "status": record["status"]}
+        for reference in record["source_refs"]:
+            identifiers = _cited_identifiers(reference)
+            if not identifiers:
+                continue
+            hits = [
+                component
+                for component in components
+                if component["identifiers"] & identifiers
+            ]
+            component = (
+                hits[0]
+                if hits
+                else {"identifiers": set(), "references": [], "cited_by": []}
+            )
+            for merged in hits[1:]:
+                component["identifiers"] |= merged["identifiers"]
+                component["references"] += merged["references"]
+                component["cited_by"] += merged["cited_by"]
+                components.remove(merged)
+            if not hits:
+                components.append(component)
+            component["identifiers"] |= identifiers
+            if reference not in component["references"]:
+                component["references"].append(reference)
+            if citation not in component["cited_by"]:
+                component["cited_by"].append(citation)
+    return components
+
+
+def _literature_record_output(
+    record: Dict[str, Any],
+    reason: str,
+    scored: Optional[bool],
+    scored_criteria: List[str],
+    cited_by: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    output: Dict[str, Any] = {}
+    for key in _ACMG_LITERATURE_KEYS:
+        output[key] = reason if key == "scoring_reason" else record[key]
+    if reason != record["scoring_reason"]:
+        output["declared_scoring_reason"] = record["scoring_reason"]
+    output["scored"] = scored
+    output["scored_criteria"] = scored_criteria
+    output["cited_by"] = sorted(cited_by, key=lambda citation: citation["criterion"])
+    return output
+
+
+def _acmg_reported_literature(
+    records: Optional[List[Dict[str, Any]]], evidence: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """The registry as returned: every supplied record, then every cited
+    paper no supplied record covers as an identifier-only `undetermined`
+    entry, so nothing the evidence cites is hidden."""
+    evidence_by_criterion = {record["criterion"]: record for record in evidence}
+    components = _acmg_literature_citations(evidence)
+    output: List[Dict[str, Any]] = []
+    covered: Set[int] = set()
+    for record in records or []:
+        keys = _literature_identifier_keys(record)
+        hits = [
+            index
+            for index, component in enumerate(components)
+            if component["identifiers"] & keys
+        ]
+        covered.update(hits)
+        scored, scored_criteria, reason = _acmg_literature_score(
+            record, evidence_by_criterion
+        )
+        cited_by: List[Dict[str, Any]] = []
+        for index in hits:
+            for citation in components[index]["cited_by"]:
+                if citation not in cited_by:
+                    cited_by.append(citation)
+        output.append(
+            _literature_record_output(record, reason, scored, scored_criteria, cited_by)
+        )
+    for index, component in enumerate(components):
+        if index in covered:
+            continue
+        pmids = sorted(
+            value for kind, value in component["identifiers"] if kind == "pmid"
+        )
+        dois = sorted(
+            value for kind, value in component["identifiers"] if kind == "doi"
+        )
+        output.append(
+            _literature_record_output(
+                {
+                    "citation": " | ".join(component["references"]),
+                    "pmid": pmids[0] if pmids else None,
+                    "doi": dois[0] if dois else None,
+                    "patient_count": None,
+                    "phenotype": None,
+                    "outcome": None,
+                    "locator": None,
+                    "verification": "unverified",
+                    "case_group": None,
+                    "duplicate_of": None,
+                    "criteria": [],
+                    "evidence_ids": [],
+                    "scoring_reason": "undetermined",
+                },
+                "undetermined",
+                None,
+                [],
+                component["cited_by"],
+            )
+        )
+    return output
+
+
 def _acmg_classification(
+    a: Dict[str, Any], *, validation_only: bool = False
+) -> Dict[str, Any]:
+    """The classification core plus the reported-literature layer.
+
+    ``reported_literature`` is an optional top-level array of closed
+    per-paper records (see ``_ACMG_LITERATURE_KEYS``). It is validated here
+    and resolved against the evidence; it never reaches the scoring code, so
+    points, classification, ``review_reasons`` and ``warnings`` are exactly
+    what the core produces without it. Every success envelope, full or
+    summary, computed or needs_review, then carries
+    ``data.reported_literature`` (always a list) and
+    ``data.reported_literature_status``. A request that supplies no array is
+    a legacy request: nothing is known about its literature beyond the
+    identifiers its evidence records cite, and that uncertainty is kept
+    rather than filled in.
+
+    The core validates first, so an invalid request reports the same error
+    it reported before this layer existed; a structurally illegal
+    literature record is refused the same way (``status: error``,
+    ``error_code: invalid_reported_literature``).
+    """
+    if not isinstance(a, dict):
+        return _acmg_classification_core(a, validation_only=validation_only)
+    supplied = "reported_literature" in a
+    core_args = {key: value for key, value in a.items() if key != "reported_literature"}
+    response = _acmg_classification_core(core_args, validation_only=validation_only)
+    records = _acmg_validate_reported_literature(
+        a.get("reported_literature") if supplied else None, supplied
+    )
+    literature = _acmg_reported_literature(records, core_args["evidence"])
+    response["data"]["reported_literature_status"] = (
+        "provided" if supplied else "derived_from_evidence"
+    )
+    response["data"]["reported_literature"] = literature
+    return response
+
+
+def _acmg_classification_core(
     a: Dict[str, Any], *, validation_only: bool = False
 ) -> Dict[str, Any]:
     """Deterministic Tavtigian 2020 classification from a full 28-code review.
@@ -1241,7 +1803,8 @@ def _acmg_classification(
         # classification: the calculator derives those itself.
         raise _acmg_error(
             f"unexpected field(s): {', '.join(sorted(unexpected))}. Only "
-            f"{', '.join(_ACMG_TOP_KEYS)} are accepted; scores, expected "
+            f"{', '.join(_ACMG_TOP_KEYS)} and the optional "
+            "reported_literature are accepted; scores, expected "
             "classifications, point overrides, and thresholds are derived "
             f"here, not supplied.{_acmg_misfiled(unexpected)}"
         )

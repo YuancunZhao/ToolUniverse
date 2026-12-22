@@ -1499,6 +1499,332 @@
             ]
           },
           "description": "Unresolved problems or informational notes; [] when none. Non-blank strings are treated as material (blocking). Objects with severity 'material' block classification; objects with severity 'informational' are surfaced as warnings without blocking."
+        },
+        "reported_literature": {
+          "type": "array",
+          "description": "Optional registry of the papers reported for this variant, one closed record per paper: citation, pmid or doi (at least one), patient_count (null = unknown; per paper, never summed), phenotype, outcome, locator, verification, case_group or duplicate_of, criteria, evidence_ids and an explicit scoring_reason. A paper counts only through an explicit link: scoring_reason 'scored_evidence_link' with criteria and evidence_ids that a met evidence record lists; a criterion being met never makes a paper counted by itself. The 'not_counted_*' reasons state why a cited paper is not counted. The registry never changes points, classification, review_reasons or warnings. Every success response, full or summary, returns data.reported_literature (always a list) with scored, scored_criteria and cited_by resolved per record, and data.reported_literature_status: 'provided', or 'derived_from_evidence' when no array was supplied (legacy request) -- then the list holds one identifier-only, undetermined record per PMID/DOI cited anywhere in evidence[*].source_refs, whatever the record's status, with no metadata invented.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "citation",
+              "verification",
+              "scoring_reason"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "pmid"
+                ],
+                "properties": {
+                  "pmid": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "required": [
+                  "doi"
+                ],
+                "properties": {
+                  "doi": {
+                    "type": "string"
+                  }
+                }
+              }
+            ],
+            "properties": {
+              "citation": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "Citation as the reviewer wrote it; never composed by the calculator."
+              },
+              "pmid": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[1-9][0-9]{0,8}$",
+                "description": "PubMed id as bare digits (no 'PMID:' prefix). At least one of pmid or doi is required."
+              },
+              "doi": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^10\\.[0-9]{4,9}/\\S+$",
+                "description": "DOI such as 10.1016/j.ajhg.2023.01.001; compared case-insensitively."
+              },
+              "patient_count": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "Patients with this variant reported by this paper; null when unknown. Per paper only: never summed by the calculator and not to be summed by a caller, because papers in one case_group overlap."
+              },
+              "phenotype": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "Phenotype of the reported cases as the paper states it; null when not recorded."
+              },
+              "outcome": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "Disease status or clinical outcome of the reported cases as the paper states it; null when not recorded."
+              },
+              "locator": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "Where the paper reports it (e.g. 'Table 2', 'Fig. 1B', 'case 3'); null when not recorded."
+              },
+              "verification": {
+                "type": "string",
+                "enum": [
+                  "full_text",
+                  "abstract_only",
+                  "unverified"
+                ],
+                "description": "How far the reviewer checked the paper: full_text, abstract_only, or unverified."
+              },
+              "case_group": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "Label shared by records whose patients overlap (one cohort reported by several papers). Mutually exclusive with duplicate_of."
+              },
+              "duplicate_of": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "pmid or doi of exactly one other record in this array: this paper reports the same patients. Chains are allowed, cycles rejected. Mutually exclusive with case_group."
+              },
+              "criteria": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "PVS1",
+                    "PS1",
+                    "PS2",
+                    "PS3",
+                    "PS4",
+                    "PM1",
+                    "PM2",
+                    "PM3",
+                    "PM4",
+                    "PM5",
+                    "PM6",
+                    "PP1",
+                    "PP2",
+                    "PP3",
+                    "PP4",
+                    "PP5",
+                    "BA1",
+                    "BS1",
+                    "BS2",
+                    "BS3",
+                    "BS4",
+                    "BP1",
+                    "BP2",
+                    "BP3",
+                    "BP4",
+                    "BP5",
+                    "BP6",
+                    "BP7"
+                  ]
+                },
+                "description": "Criteria this paper was considered under; required with scored_evidence_link and not_counted_criterion_not_met."
+              },
+              "evidence_ids": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "description": "Only with scored_evidence_link: the evidence_ids this paper contributes. The link counts where a met evidence record for one of criteria lists one of them."
+              },
+              "scoring_reason": {
+                "type": "string",
+                "enum": [
+                  "scored_evidence_link",
+                  "not_counted_duplicate",
+                  "not_counted_criterion_not_met",
+                  "not_counted_background",
+                  "not_counted_unverified",
+                  "not_counted_other"
+                ],
+                "description": "Explicit statement of whether and why the paper is counted: scored_evidence_link (counted through criteria + evidence_ids), not_counted_duplicate, not_counted_criterion_not_met, not_counted_background, not_counted_unverified, not_counted_other. The calculator alone issues not_counted_not_linked and undetermined."
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "scoring_reason": {
+                      "const": "scored_evidence_link"
+                    }
+                  },
+                  "required": [
+                    "scoring_reason"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "criteria",
+                    "evidence_ids"
+                  ],
+                  "properties": {
+                    "criteria": {
+                      "minItems": 1
+                    },
+                    "evidence_ids": {
+                      "minItems": 1
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "scoring_reason": {
+                      "const": "not_counted_criterion_not_met"
+                    }
+                  },
+                  "required": [
+                    "scoring_reason"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "criteria"
+                  ],
+                  "properties": {
+                    "criteria": {
+                      "minItems": 1
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "scoring_reason": {
+                      "const": "not_counted_duplicate"
+                    }
+                  },
+                  "required": [
+                    "scoring_reason"
+                  ]
+                },
+                "then": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "case_group"
+                      ],
+                      "properties": {
+                        "case_group": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "required": [
+                        "duplicate_of"
+                      ],
+                      "properties": {
+                        "duplicate_of": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "scoring_reason": {
+                      "const": "not_counted_unverified"
+                    }
+                  },
+                  "required": [
+                    "scoring_reason"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "verification": {
+                      "enum": [
+                        "abstract_only",
+                        "unverified"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "scoring_reason": {
+                      "not": {
+                        "const": "scored_evidence_link"
+                      }
+                    }
+                  },
+                  "required": [
+                    "scoring_reason"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "evidence_ids": {
+                      "maxItems": 0
+                    }
+                  }
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "case_group",
+                    "duplicate_of"
+                  ],
+                  "properties": {
+                    "case_group": {
+                      "type": "string"
+                    },
+                    "duplicate_of": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            ]
+          }
         }
       },
       "required": [
@@ -1590,6 +1916,18 @@
             },
             "rule_context": {
               "type": "object"
+            },
+            "reported_literature": {
+              "type": "array",
+              "description": "Always present on success (full and summary, computed and needs_review): one record per reported or cited paper. Each carries the input keys normalized plus scored (true only through an explicit criteria + evidence_ids link to a met record; null when undetermined), scored_criteria, cited_by ([{criterion, status}] for every evidence record whose source_refs name the paper, any status) and, only when a declared reason did not hold against the current evidence, declared_scoring_reason. Never affects points or classification; no patient count is ever summed."
+            },
+            "reported_literature_status": {
+              "type": "string",
+              "enum": [
+                "provided",
+                "derived_from_evidence"
+              ],
+              "description": "provided: the caller supplied the array. derived_from_evidence: legacy request without one; the list holds identifier-only undetermined records for the PMIDs/DOIs the evidence cites, so an empty list is not a statement that no literature exists."
             }
           }
         },
@@ -2231,7 +2569,7 @@
   },
   {
     "name": "ACMG_recalculate_classification",
-    "description": "Statelessly replace complete evidence records in an original fully valid ACMG_calculate_classification request and recalculate both 28-criterion ledgers with the real P0 calculator. Returns before/after classification status and totals, actual point delta when both are computed, changed records and effective contributions, plus bounded affected contributions for untouched criteria. Variant context, CSpec rule receipt and blocking issues remain invariant. Summary input is internally expanded to full output for an auditable bounded diff.",
+    "description": "Statelessly replace complete evidence records in an original fully valid ACMG_calculate_classification request and recalculate both 28-criterion ledgers with the real P0 calculator. Returns before/after classification status and totals, actual point delta when both are computed, changed records and effective contributions, plus bounded affected contributions for untouched criteria. Variant context, CSpec rule receipt and blocking issues remain invariant. Summary input is internally expanded to full output for an auditable bounded diff. An original_request.reported_literature registry is carried unchanged into both runs, and before/after report it as each run resolved it.",
     "type": "ClinicalCalculatorTool",
     "parameter": {
       "type": "object",
@@ -2349,6 +2687,332 @@
                       "affected_criteria": {
                         "type": "array",
                         "items": {"type": "string", "enum": ["PVS1", "PS1", "PS2", "PS3", "PS4", "PM1", "PM2", "PM3", "PM4", "PM5", "PM6", "PP1", "PP2", "PP3", "PP4", "PP5", "BA1", "BS1", "BS2", "BS3", "BS4", "BP1", "BP2", "BP3", "BP4", "BP5", "BP6", "BP7"]}
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "reported_literature": {
+              "type": "array",
+              "description": "Optional per-paper registry, the same records ACMG_calculate_classification takes, carried unchanged into both runs. before and after then carry reported_literature and reported_literature_status as each run resolved them: a replacement that turns a linked criterion from met to not_met (or back) shows which papers stopped or started being counted.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "citation",
+                  "verification",
+                  "scoring_reason"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "pmid"
+                    ],
+                    "properties": {
+                      "pmid": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "doi"
+                    ],
+                    "properties": {
+                      "doi": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ],
+                "properties": {
+                  "citation": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "description": "Citation as the reviewer wrote it; never composed by the calculator."
+                  },
+                  "pmid": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[1-9][0-9]{0,8}$",
+                    "description": "PubMed id as bare digits (no 'PMID:' prefix). At least one of pmid or doi is required."
+                  },
+                  "doi": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^10\\.[0-9]{4,9}/\\S+$",
+                    "description": "DOI such as 10.1016/j.ajhg.2023.01.001; compared case-insensitively."
+                  },
+                  "patient_count": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "Patients with this variant reported by this paper; null when unknown. Per paper only: never summed by the calculator and not to be summed by a caller, because papers in one case_group overlap."
+                  },
+                  "phenotype": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "description": "Phenotype of the reported cases as the paper states it; null when not recorded."
+                  },
+                  "outcome": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "description": "Disease status or clinical outcome of the reported cases as the paper states it; null when not recorded."
+                  },
+                  "locator": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "description": "Where the paper reports it (e.g. 'Table 2', 'Fig. 1B', 'case 3'); null when not recorded."
+                  },
+                  "verification": {
+                    "type": "string",
+                    "enum": [
+                      "full_text",
+                      "abstract_only",
+                      "unverified"
+                    ],
+                    "description": "How far the reviewer checked the paper: full_text, abstract_only, or unverified."
+                  },
+                  "case_group": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "description": "Label shared by records whose patients overlap (one cohort reported by several papers). Mutually exclusive with duplicate_of."
+                  },
+                  "duplicate_of": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "description": "pmid or doi of exactly one other record in this array: this paper reports the same patients. Chains are allowed, cycles rejected. Mutually exclusive with case_group."
+                  },
+                  "criteria": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "PVS1",
+                        "PS1",
+                        "PS2",
+                        "PS3",
+                        "PS4",
+                        "PM1",
+                        "PM2",
+                        "PM3",
+                        "PM4",
+                        "PM5",
+                        "PM6",
+                        "PP1",
+                        "PP2",
+                        "PP3",
+                        "PP4",
+                        "PP5",
+                        "BA1",
+                        "BS1",
+                        "BS2",
+                        "BS3",
+                        "BS4",
+                        "BP1",
+                        "BP2",
+                        "BP3",
+                        "BP4",
+                        "BP5",
+                        "BP6",
+                        "BP7"
+                      ]
+                    },
+                    "description": "Criteria this paper was considered under; required with scored_evidence_link and not_counted_criterion_not_met."
+                  },
+                  "evidence_ids": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    },
+                    "description": "Only with scored_evidence_link: the evidence_ids this paper contributes. The link counts where a met evidence record for one of criteria lists one of them."
+                  },
+                  "scoring_reason": {
+                    "type": "string",
+                    "enum": [
+                      "scored_evidence_link",
+                      "not_counted_duplicate",
+                      "not_counted_criterion_not_met",
+                      "not_counted_background",
+                      "not_counted_unverified",
+                      "not_counted_other"
+                    ],
+                    "description": "Explicit statement of whether and why the paper is counted: scored_evidence_link (counted through criteria + evidence_ids), not_counted_duplicate, not_counted_criterion_not_met, not_counted_background, not_counted_unverified, not_counted_other. The calculator alone issues not_counted_not_linked and undetermined."
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "scoring_reason": {
+                          "const": "scored_evidence_link"
+                        }
+                      },
+                      "required": [
+                        "scoring_reason"
+                      ]
+                    },
+                    "then": {
+                      "required": [
+                        "criteria",
+                        "evidence_ids"
+                      ],
+                      "properties": {
+                        "criteria": {
+                          "minItems": 1
+                        },
+                        "evidence_ids": {
+                          "minItems": 1
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "scoring_reason": {
+                          "const": "not_counted_criterion_not_met"
+                        }
+                      },
+                      "required": [
+                        "scoring_reason"
+                      ]
+                    },
+                    "then": {
+                      "required": [
+                        "criteria"
+                      ],
+                      "properties": {
+                        "criteria": {
+                          "minItems": 1
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "scoring_reason": {
+                          "const": "not_counted_duplicate"
+                        }
+                      },
+                      "required": [
+                        "scoring_reason"
+                      ]
+                    },
+                    "then": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "case_group"
+                          ],
+                          "properties": {
+                            "case_group": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        {
+                          "required": [
+                            "duplicate_of"
+                          ],
+                          "properties": {
+                            "duplicate_of": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "scoring_reason": {
+                          "const": "not_counted_unverified"
+                        }
+                      },
+                      "required": [
+                        "scoring_reason"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "verification": {
+                          "enum": [
+                            "abstract_only",
+                            "unverified"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "scoring_reason": {
+                          "not": {
+                            "const": "scored_evidence_link"
+                          }
+                        }
+                      },
+                      "required": [
+                        "scoring_reason"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "evidence_ids": {
+                          "maxItems": 0
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "not": {
+                      "required": [
+                        "case_group",
+                        "duplicate_of"
+                      ],
+                      "properties": {
+                        "case_group": {
+                          "type": "string"
+                        },
+                        "duplicate_of": {
+                          "type": "string"
+                        }
                       }
                     }
                   }
@@ -3626,13 +4290,13 @@
   },
   {
     "name": "ACMG_validate_evidence",
-    "description": "Preflight a calculator request. Returns structured errors, warnings and review reasons using the same calculator checks without issuing a classification or points. Use the exact scene from ACMG_prepare_evidence or ClinGen_resolve_cspec.",
+    "description": "Preflight a calculator request. Returns structured errors, warnings and review reasons using the same calculator checks without issuing a classification or points. Use the exact scene from ACMG_prepare_evidence or ClinGen_resolve_cspec. A request that passes validation also returns the resolved reported_literature and reported_literature_status.",
     "type": "ClinicalCalculatorTool",
     "parameter": {
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
-      "description": "Pass the ACMG_calculate_classification request either wrapped as {\"request\": {...}} or as the calculator's own four top-level fields. Supplied together, the two shapes must carry the same content: a field that differs is rejected with conflicting_request_forms and neither shape is preflighted.",
+      "description": "Pass the ACMG_calculate_classification request either wrapped as {\"request\": {...}} or as the calculator's own four top-level fields, plus the optional reported_literature in either shape. Supplied together, the two shapes must carry the same content: a field that differs is rejected with conflicting_request_forms and neither shape is preflighted.",
       "properties": {
         "request": {
           "type": "object",
@@ -3653,6 +4317,10 @@
         "blocking_issues": {
           "type": "array",
           "description": "Calculator-shaped alternative to request: the same blocking_issues list ACMG_calculate_classification takes."
+        },
+        "reported_literature": {
+          "type": "array",
+          "description": "Calculator-shaped alternative to request: the same optional reported_literature registry ACMG_calculate_classification takes. Its problems are collected in the response, not refused here."
         }
       }
     },
