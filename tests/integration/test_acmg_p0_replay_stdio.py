@@ -806,6 +806,30 @@ def test_fixture_manifest_is_revision_bound():
         "tests/fixtures/clinvar/synthetic_vcv_six_mixed_submissions.xml",
     }
     assert provider_owned <= set(MANIFEST["files"])
+    # The all-sites fixture binds its own bytes: its manifest, each prepared
+    # index header, this manifest and the bytes on disk must name ONE digest
+    # per callset. Before 0d6f6a77 the fixture manifest recorded a digest of
+    # the .tsv.bgz read twice while this manifest recorded the physical one,
+    # and nothing compared the two.
+    all_sites = json.loads((ALL_SITES / "manifest.json").read_text(encoding="utf-8"))
+    prefix = "tests/fixtures/gnomad/all_sites_v4_1/"
+    for callset, entry in all_sites["callsets"].items():
+        data_entry = MANIFEST["files"][prefix + entry["file"]]
+        index_path = ALL_SITES / entry["index"]
+        assert prefix + entry["index"] in MANIFEST["files"], callset
+        header = dict(
+            line[2:].split("\t", 1)
+            for line in index_path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("# ") and "\t" in line
+        )
+        physical = hashlib.sha256((ALL_SITES / entry["file"]).read_bytes()).hexdigest()
+        assert header["callset"] == callset
+        assert (
+            entry["sha256"] == data_entry["sha256"] == header["data_sha256"] == physical
+        ), callset
+        assert entry["size_bytes"] == data_entry["size"] == int(header["data_size"]), (
+            callset
+        )
 
 
 def test_compact_mode_exposes_the_replay_tools_through_get_tool_info():
@@ -1347,6 +1371,62 @@ def test_gnomad_persistent_429_is_a_bounded_structured_rate_limit():
     assert cleared["data"]["variant_id"] == SYNTHETIC_VARIANT_429_THEN_OK
 
 
+# Every count a miss receipt carries is null, so nothing downstream can read it
+# as AC=0, AN=0 or AF=0 -- the fields tests/unit/test_gnomad_miss_receipt.py
+# pins for the same receipt written in-process.
+MISS_COUNTS = (
+    "ac",
+    "an",
+    "af",
+    "faf95",
+    "faf99",
+    "fafmax",
+    "homozygote_count",
+    "filters",
+    "populations",
+)
+
+
+def _assert_typed_miss(receipt, variant_id):
+    """A verified miss as the real MCP path delivers it: an error, receipted.
+
+    The positive control passed and gnomAD's own answer was exactly "Variant
+    not found", so the miss is written up as one typed `not_found`
+    observation per callset at the top level of the envelope, beside
+    `absence` (its `data` is null like every error's). Each observation is
+    bound like a found one and carries no number at all.
+    """
+    assert (receipt["status"], receipt["error_code"], receipt["lookup_status"]) == (
+        "error",
+        "not_found",
+        "not_found",
+    )
+    assert receipt["data"] is None
+    assert receipt["diagnostics"]["positive_control"]["passed"] is True
+    # Receipted, and still not an absence.
+    assert receipt["absence"]["status"] == "not_verified"
+    assert receipt["absence"]["reason"] == "lookup_miss_is_not_a_verified_absence"
+    observations = receipt["frequency_evidence"]
+    assert [observation["callset"] for observation in observations] == [
+        "joint",
+        "genome",
+        "exome",
+    ]
+    for observation in observations:
+        assert observation["lookup_status"] == "not_found"
+        for key in MISS_COUNTS:
+            assert observation[key] is None, key
+        # Bound like any observation, so a consumer can pair it exactly.
+        assert observation["variant_id"] == variant_id
+        assert (
+            observation["dataset"],
+            observation["dataset_release"],
+            observation["reference_genome"],
+        ) == ("gnomad_r4", "4.1", "GRCh38")
+        assert observation["observation_id"].startswith("gnomad_")
+        assert observation["detectability"]["status"] == "snv_site"
+
+
 def test_gnomad_lookup_misses_are_explicit_errors_never_zero():
     replay = _replay()
     not_found = replay["gnomad"]["not_found"]
@@ -1364,8 +1444,15 @@ def test_gnomad_lookup_misses_are_explicit_errors_never_zero():
         200,
     )
     assert empty["data"] is None
-    for receipt in (not_found, empty):
-        assert "frequency_evidence" not in receipt
+    # An empty answer is a service error, not a miss: it establishes nothing
+    # about the allele, so it carries no observation and no absence block.
+    assert empty["lookup_status"] == "service_error"
+    for key in ("frequency_evidence", "absence"):
+        assert key not in empty
+    # A verified miss is still an error and still not a zero. What it adds is
+    # the receipt of the lookup: typed `not_found` observations whose counts
+    # are all null.
+    _assert_typed_miss(not_found, PUBLIC_VARIANT_MISSED)
 
 
 def test_gnomad_other_dataset_is_not_relabelled_as_v4_1():
@@ -1700,12 +1787,35 @@ def test_generic_non_cspec_scene_scores_with_its_verified_receipt():
 # --------------------------------------------------------------------------- #
 
 
+def _assert_summary_of(summary, full):
+    """A summary is a compact of the full receipt: nothing recomputed or reworded.
+
+    Every key is byte-identical to the full output but `point_contributions`,
+    which is the full rows projected onto criterion, strength and points -- the
+    projection tests/unit/test_acmg_dsh3_workflow.py pins. The full rows carry
+    `direction` (and PP4 its `svi_points`); the summary rows carry neither.
+    """
+    assert set(summary) <= set(full)
+    for key, value in summary.items():
+        if key != "point_contributions":
+            assert full[key] == value, key
+    if "point_contributions" not in summary:
+        assert "point_contributions" not in full
+        return
+    assert summary["point_contributions"] == [
+        {k: row[k] for k in ("criterion", "strength", "points") if k in row}
+        for row in full["point_contributions"]
+    ]
+    assert full["point_contributions"]
+    assert all("direction" in row for row in full["point_contributions"])
+    assert all("direction" not in row for row in summary["point_contributions"])
+
+
 def test_summary_leads_with_outcome_method_version_and_keeps_provenance():
     calc = _replay()["calc"]
     summary = calc["official_two_strong"]["data"]
     full = calc["official_full"]["data"]
-    for key, value in summary.items():
-        assert full[key] == value, key
+    _assert_summary_of(summary, full)
     assert set(summary) == {
         "classification_status",
         "classification",
@@ -1738,8 +1848,7 @@ def test_summary_leads_with_outcome_method_version_and_keeps_provenance():
     )
     generic_summary = calc["generic_tsc2_with_receipt"]["data"]
     generic_full = calc["generic_tsc2_full"]["data"]
-    for key, value in generic_summary.items():
-        assert generic_full[key] == value, key
+    _assert_summary_of(generic_summary, generic_full)
     assert set(generic_summary) == {
         "classification_status",
         "classification",
@@ -1749,10 +1858,27 @@ def test_summary_leads_with_outcome_method_version_and_keeps_provenance():
         "pathogenic_points",
         "benign_points",
         "ba1_standalone",
+        "population_frequency",
+        "point_contributions",
     }
     assert (
         generic_summary["pathogenic_points"] == 5.99
         and generic_summary["benign_points"] == 0
     )
+    # The contributions are the arithmetic behind the points: PM2 Supporting,
+    # PP3 Moderate and PP4 Moderate at its 2.99 SVI points, nothing benign.
+    assert [
+        (row["criterion"], row["strength"], row["points"])
+        for row in generic_summary["point_contributions"]
+    ] == [("PM2", "Supporting", 1), ("PP3", "Moderate", 2), ("PP4", "Moderate", 2.99)]
+    assert sum(row["points"] for row in generic_summary["point_contributions"]) == 5.99
+    # PM2's points rest on the joint observation the earlier lookup receipted,
+    # by id; the authority is the evidence as supplied, not a formal receipt.
+    looked_up = _replay()["gnomad"]["an"]["data"]["frequency_evidence"]
+    joint = next(o["observation_id"] for o in looked_up if o["callset"] == "joint")
+    assert generic_summary["population_frequency"]["authority"] == {"type": "manual"}
+    assert generic_summary["population_frequency"]["evaluation"] == [
+        {"criterion": "PM2", "frequency_observation_ids": [joint]}
+    ]
     assert "evidence" not in generic_summary and len(generic_full["evidence"]) == 28
     assert generic_full["rule_context"]["response_mode"] == "full"
