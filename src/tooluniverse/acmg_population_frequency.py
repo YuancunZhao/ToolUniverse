@@ -27,8 +27,11 @@ from urllib.parse import parse_qs, urlsplit
 from bs4 import BeautifulSoup
 
 from .acmg_semantic_validation import (
+    allele_specific,
     generic_frequency_reasons,
     missing_source_facts_criteria,
+    site_receipt_origin_problem,
+    verifies_absence,
 )
 from .cspec_calculator_runtime import _frequency_rule, verify_attachment_material
 from .cspec_rules import _criterion_dom, _criterion_text_without_labels
@@ -41,16 +44,10 @@ from .cspec_runtime import (
 )
 from .frequency_evidence import (
     ALLELE_NUMBER_KIND,
-    evaluate_allele_number_observation,
     evaluate_frequency_rule,
     generic_observation_problem,
     load_frequency_observation,
     parse_frequency_rule,
-)
-from .gnomad_allele_number import (
-    OFFICIAL_ALL_SITES_RELEASES,
-    detectability,
-    parse_variant_id,
 )
 
 FORMAT = "tooluniverse.acmg.population_frequency"
@@ -517,23 +514,9 @@ def _load_observations(ids, variant):
             )
         kind = observation.get("observation_kind")
         if kind == ALLELE_NUMBER_KIND:
-            release = (
-                OFFICIAL_ALL_SITES_RELEASES.get(observation.get("dataset_release"))
-                or {}
-            )
-            callset = (release.get("callsets") or {}).get(
-                observation.get("callset")
-            ) or {}
-            if (
-                not callset
-                or source.get("manifest_kind") != "official"
-                or source.get("source_url") != callset["source_url"]
-                or source.get("kind") != "preindexed_all_sites"
-                or source.get("dataset") != observation.get("dataset")
-                or source.get("release") != observation.get("dataset_release")
-                or source.get("callset") != observation.get("callset")
-                or source.get("reference_genome") != observation.get("reference_genome")
-            ):
+            # The same origin judgement the calculator's generic gate makes,
+            # so a receipt is trusted on one path exactly when it is on the other.
+            if site_receipt_origin_problem(observation) is not None:
                 raise _Unavailable(
                     REASON_PROVIDER,
                     f"{observation_id} requires an official all-sites allele-number observation",
@@ -560,33 +543,11 @@ def _filtered(observation):
     return observation.get("filters") not in (None, [], ["PASS"])
 
 
-def _allele_specific(observation):
-    """Whether a per-base allele number speaks for this allele: an SNV yes,
-    an indel or multi-nucleotide allele no."""
-    detect = observation.get("detectability")
-    if isinstance(detect, dict) and "allele_specific" in detect:
-        return detect["allele_specific"] is True
-    try:
-        _, _, ref, alt = parse_variant_id(observation.get("variant_id"))
-    except (ValueError, TypeError):
-        return None
-    return detectability(ref, alt)["allele_specific"] is True
-
-
-def _verifies_absence(observation, site):
-    """A same-callset site receipt proving the allele is absent from covered
-    alleles (the site-AN tool's own ``covered_no_alternate`` semantics)."""
-    verified = evaluate_allele_number_observation(observation, site)
-    return (
-        verified["status"] == "verified"
-        and verified.get("allele_number_status") == "covered_no_alternate"
-        and verified.get("an_status") == "positive"
-        and verified.get("alternate_status")
-        in {"ac_zero", "absent_from_callset", "not_found"}
-        and type(verified.get("an")) is int
-        and verified["an"] > 0
-        and (verified.get("detectability") or {}).get("allele_specific") is True
-    )
+# Whether a per-base allele number speaks for an allele, and whether one site
+# receipt verifies one observation's absence, are decided with the calculator's
+# generic gate: `allele_specific` and `verifies_absence` in
+# acmg_semantic_validation, which bind dataset, release, assembly, callset and
+# allele exactly and refuse any source but the official all-sites release.
 
 
 def _observation_ids(observation, sites, criterion):
@@ -597,7 +558,7 @@ def _observation_ids(observation, sites, criterion):
         ids += [
             site["observation_id"]
             for site in sites
-            if _verifies_absence(observation, site)
+            if verifies_absence(observation, site)
         ]
     return sorted(set(ids))
 
@@ -630,13 +591,13 @@ def _measurement(observation, measure, sites, criterion):
         # callable: a variant missing from gnomAD needs a verified site receipt
         # in the same callset; an indel's zero needs target-specific proof,
         # which a per-base allele number cannot give.
-        verified_absence = any(_verifies_absence(observation, site) for site in sites)
+        verified_absence = any(verifies_absence(observation, site) for site in sites)
         if absent and not verified_absence:
             return None, dict(details, reason="absence_unverified")
         if (
             not absent
             and not verified_absence
-            and _allele_specific(observation) is not True
+            and allele_specific(observation) is not True
         ):
             return None, dict(details, reason="callability_unverified")
     problem = generic_observation_problem(observation)
