@@ -658,6 +658,21 @@ def _extract_detail_hint(raw_detail: Any) -> str | None:
     return None
 
 
+def _reports_error(result: Any) -> bool:
+    """Whether a tool result reports a failure.
+
+    Two signals, both kept: a ``status`` of ``error``, and an ``error`` key
+    for tool-layer errors that lack ``status``. The key alone proves nothing
+    though -- a tool may always write it and leave it null when nothing
+    failed (``ACMG_assess_ps4_lrcalc`` answers ``status: model_only`` with
+    ``error: null``) -- so only a non-null value counts. A null error is an
+    empty slot, not a failure; an error status is one even with no message.
+    """
+    if not isinstance(result, dict):
+        return False
+    return result.get("status") == "error" or result.get("error") is not None
+
+
 def _render_run(d: dict) -> str:
     """Feature-23B-02: human-friendly renderer for `tu run` errors.
 
@@ -667,7 +682,7 @@ def _render_run(d: dict) -> str:
     """
     if not isinstance(d, dict):
         return str(d)
-    if d.get("status") != "error" and "error" not in d:
+    if not _reports_error(d):
         return json.dumps(d, indent=2, ensure_ascii=False)
     # Short, actionable error summary. The project's standard envelope nests
     # the error message under d["data"]["error"]; older tools put it at the
@@ -988,7 +1003,9 @@ def _print_result(result: Any, args: argparse.Namespace, render_fn=None) -> None
             rendered = render_fn(result)
             # Route error messages to stderr so stdout stays clean for piping.
             # In --json/--raw mode, errors go to stdout intentionally (machine-parseable).
-            is_error = isinstance(result, dict) and "error" in result
+            # Same rule as the renderer and the exit code: a null `error` on a
+            # non-error outcome is an empty slot, not a message.
+            is_error = _reports_error(result)
             out = sys.stderr if is_error else sys.stdout
             print(rendered, file=out)
         except Exception:
@@ -2059,11 +2076,10 @@ def cmd_run(args: argparse.Namespace) -> None:
     # Feature-23B-02: use _render_run so human mode gets a concise error summary;
     # --json / --raw still get the full JSON blob.
     _print_result(result, args, render_fn=_render_run)
-    # Exit non-zero when the tool reported an error (check both status field and
-    # the presence of an "error" key to catch tool-layer errors that lack "status")
-    if isinstance(result, dict) and (
-        result.get("status") == "error" or "error" in result
-    ):
+    # Exit non-zero when the tool reported an error: the status field, or a
+    # non-null "error" key for tool-layer errors that lack "status". A null
+    # `error` (a declared slot nothing filled) is not one.
+    if _reports_error(result):
         sys.exit(1)
 
 
@@ -2283,9 +2299,18 @@ def _tool_error_message(result: Any) -> str | None:
     count row rather than a sentinel — same rule as
     ``openfda_adv_tool._is_error_payload``, restated here so the CLI need not
     import a tool module.
+
+    A null ``error`` on an outcome that is not an error status is no failure
+    either: some tools always write the key (``ACMG_assess_ps4_lrcalc``
+    returns ``status: model_only`` beside ``error: null``), and reading the
+    empty slot as a message reported every such answer as ``"None"``.
     """
     if isinstance(result, dict):
-        if "error" in result and result.get("status") != "success":
+        status = result.get("status")
+        if status == "success":
+            return None
+        # An error status is a failure even when its message is missing.
+        if "error" in result and (result["error"] is not None or status == "error"):
             return str(result.get("error", ""))
         return None
     if (

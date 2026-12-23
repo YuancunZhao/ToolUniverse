@@ -240,11 +240,12 @@
     },
     "tests/fixtures/gnomad/all_sites_v4_1/manifest.json": {
       "kind": "fixture",
-      "sha256": "479d242924add8d2a74fdfbc48f678ccd294d5d012cbf3ef1d796df78790513c",
+      "sha256": "403f937f5a7c5bf57916b48996baf16a7a0cb52a8575fe264a310d37d23cf038",
       "size": 1787,
       "label": "SYNTHETIC (gnomAD-owner fixture, referenced not duplicated)",
-      "what": "All-sites allele-number fixture directory (kind: fixture): manifest + exome/genome .tsv.bgz + prepared .tui.tsv indexes; byte-reproducible via tests/helpers/gnomad_all_sites_fixture.py.",
-      "url": null
+      "what": "All-sites allele-number fixture directory (kind: fixture): manifest + exome/genome .tsv.bgz + prepared .tui.tsv indexes; byte-reproducible via tests/helpers/gnomad_all_sites_fixture.py. Rebound 2026-12-22: the per-callset sha256 is now the digest of the physical .tsv.bgz (it recorded the double-read digest before the single-read BGZF fix in 0d6f6a77). The .tsv.bgz bytes did not change.",
+      "url": null,
+      "prior_sha256": "479d242924add8d2a74fdfbc48f678ccd294d5d012cbf3ef1d796df78790513c"
     },
     "tests/fixtures/gnomad/all_sites_v4_1/gnomad.exomes.v4.1.allele_number_all_sites.tsv.bgz": {
       "kind": "fixture",
@@ -256,11 +257,12 @@
     },
     "tests/fixtures/gnomad/all_sites_v4_1/gnomad.exomes.v4.1.allele_number_all_sites.tsv.bgz.tui.tsv": {
       "kind": "fixture",
-      "sha256": "3aaf6f16418971b10794fd2d3553b7c32ed4da5b7c9ca4cc2d2ace61ae3f40cf",
+      "sha256": "201148b6c234362bb67b906eaf3e2a0b4bc092d31951732420222bb149d56aa1",
       "size": 1092,
       "label": "SYNTHETIC (gnomAD-owner fixture)",
-      "what": "Prepared index of the synthetic exome all-sites table.",
-      "url": null
+      "what": "Prepared index of the synthetic exome all-sites table. Rebound 2026-12-22: its data_sha256/data_md5 header now describe the physical .tsv.bgz (0d6f6a77); only those two header lines changed.",
+      "url": null,
+      "prior_sha256": "3aaf6f16418971b10794fd2d3553b7c32ed4da5b7c9ca4cc2d2ace61ae3f40cf"
     },
     "tests/fixtures/gnomad/all_sites_v4_1/gnomad.genomes.v4.1.allele_number_all_sites.tsv.bgz": {
       "kind": "fixture",
@@ -272,11 +274,12 @@
     },
     "tests/fixtures/gnomad/all_sites_v4_1/gnomad.genomes.v4.1.allele_number_all_sites.tsv.bgz.tui.tsv": {
       "kind": "fixture",
-      "sha256": "d049f99c3d44cd215245c244e2315ee8d5293f44b1aebf06c8637917d0326fc6",
+      "sha256": "5745cace1c6b8db8bea8605ed7fce1c6061370d6e9da793993a5f3fda69def37",
       "size": 900,
       "label": "SYNTHETIC (gnomAD-owner fixture)",
-      "what": "Prepared index of the synthetic genome all-sites table.",
-      "url": null
+      "what": "Prepared index of the synthetic genome all-sites table. Rebound 2026-12-22: its data_sha256/data_md5 header now describe the physical .tsv.bgz (0d6f6a77); only those two header lines changed.",
+      "url": null,
+      "prior_sha256": "d049f99c3d44cd215245c244e2315ee8d5293f44b1aebf06c8637917d0326fc6"
     }
   }
 }

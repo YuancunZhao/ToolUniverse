@@ -964,12 +964,30 @@ def test_response_modes_are_reusable_over_stdio():
         assert key in full_data
         assert key not in summary_data
     # A summary is a compact of the full receipt: nothing is recomputed or
-    # reworded, so every key it carries is byte-identical to the full output.
+    # reworded, so every key it carries is byte-identical to the full output
+    # but `point_contributions`, which is the full rows projected onto
+    # criterion, strength and points (the projection tests/unit/
+    # test_acmg_dsh3_workflow.py pins). The full rows also carry `direction`
+    # -- PP4 its `svi_points` -- and the summary rows carry neither.
     assert {"classification_status", "classification", "total_score"} <= set(
         summary_data
     )
+    assert set(summary_data) <= set(full_data)
     for key, value in summary_data.items():
-        assert full_data[key] == value, key
+        if key != "point_contributions":
+            assert full_data[key] == value, key
+    assert summary_data["point_contributions"] == [
+        {k: row[k] for k in ("criterion", "strength", "points") if k in row}
+        for row in full_data["point_contributions"]
+    ]
+    assert [
+        (row["criterion"], row["strength"], row["points"])
+        for row in summary_data["point_contributions"]
+    ] == [("PM2", "Supporting", 1), ("PP3", "Moderate", 2), ("PP4", "Moderate", 2.99)]
+    assert all("direction" in row for row in full_data["point_contributions"])
+    assert all("direction" not in row for row in summary_data["point_contributions"])
+    assert all("svi_points" not in row for row in summary_data["point_contributions"])
+    assert full_data["point_contributions"][2]["svi_points"] == 2.99
 
 
 def _run_regional_compact_session():
