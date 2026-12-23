@@ -1104,6 +1104,11 @@ def entrypoints(tu, info):
             ("validate_evidence", (VALIDATE, {"request": schema_error_request()})),
             ("validate_direct", (VALIDATE, schema_error_request())),
         ]
+    literature = "ACMG_search_variant_literature"
+    if literature in local:
+        names.append(literature)
+        for name in (VALIDATE, CALC):
+            check("reported_literature" in tu.all_tool_dict[name]["parameter"]["properties"], name)
     scene = "ACMG_check_gene_disease_scene"
     probes = calls.copy()
     if scene in local:
