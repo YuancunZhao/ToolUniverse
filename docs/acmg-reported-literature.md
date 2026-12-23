@@ -50,3 +50,35 @@ The main article lists them as references 49 and 55. That bibliography alone
 does not verify the row or patient linkage. Retain the possible repeat and
 the missing supplement as explicit uncertainties. These observations by
 themselves do not establish PS4 or PP4 eligibility.
+
+## Reproduce and report
+
+From a checkout with the installed CLI on PATH, run
+`python3 scripts/verify_acmg_literature.py --scan`. Its three public queries
+use allele aliases, disease cohorts and gene-specific reviews. The script
+checks ranks before passing the recovered identifiers to the full-text scan.
+A record without a PMCID still needs publisher or repository review.
+
+Pass the same `reported_literature` array to preflight and calculation.
+For example, this entry describes the scope of the demonstration above.
+
+```json
+{
+  "reported_literature": [{
+    "citation": "Jia et al. 2018",
+    "pmid": "32851268",
+    "patient_count": 1,
+    "phenotype": "HLH",
+    "outcome": "Alive in complete remission at 23 months",
+    "locator": "Tables 1 and 3, patient 5",
+    "verification": "full_text",
+    "scoring_reason": "not_counted_background"
+  }]
+}
+```
+
+Use null for unknown observations. For confirmed overlap, use `duplicate_of`
+with the original PMID or DOI, or a shared `case_group`. Describe a suspected
+overlap in the report pending verification. Only an explicit
+`scored_evidence_link` with matching criteria and evidence IDs on a met record
+is displayed as scored. This list never adds points.

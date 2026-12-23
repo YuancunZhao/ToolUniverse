@@ -1065,3 +1065,12 @@ def test_prepared_worksheet_without_a_registry_reports_derived(prepared):
     assert preflight["data"]["reported_literature"] == [
         derived("PMID:4", "4", None, [{"criterion": "PS4", "status": "not_met"}])
     ]
+
+
+def test_one_reference_with_multiple_pmids_keeps_unlisted_paper():
+    evidence = ev("PP4", "not_assessed", source_refs=["PMID:1 and PMID:2"])
+    result = calculate(request(evidence, registry=[paper("1")]))
+    rows = result["data"]["reported_literature"]
+    assert [r["pmid"] for r in rows] == ["1", "2"]
+    assert rows[1]["scored"] is None
+    assert rows[1]["cited_by"] == [{"criterion": "PP4", "status": "not_assessed"}]

@@ -32,6 +32,7 @@ from .ACMG_assess_regional_missense_constraint import (
 )
 from .ACMG_assess_population_frequency import ACMG_assess_population_frequency
 from .ACMG_prepare_evidence import ACMG_prepare_evidence
+from .ACMG_search_variant_literature import ACMG_search_variant_literature
 from .ACMG_validate_evidence import ACMG_validate_evidence
 from .ACMG_get_workflow_info import ACMG_get_workflow_info
 from .ACMG_calculate_classification import ACMG_calculate_classification
@@ -3498,6 +3499,7 @@ __all__ = [
     "ACMG_assess_regional_missense_constraint",
     "ACMG_assess_population_frequency",
     "ACMG_prepare_evidence",
+    "ACMG_search_variant_literature",
     "ACMG_validate_evidence",
     "ACMG_get_workflow_info",
     "ACMG_calculate_classification",

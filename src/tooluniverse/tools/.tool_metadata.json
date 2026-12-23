@@ -8,6 +8,7 @@
   "ACMG_get_workflow_info": "74efec0c60b0543d92fd513af3e0d09a",
   "ACMG_prepare_evidence": "8ce647a7d0430f551b404ceec0669ba2",
   "ACMG_recalculate_classification": "99fc9e57034b59f3678bc5dd82849628",
+  "ACMG_search_variant_literature": "05162b4ace48017050a27e4f2d74556d",
   "ACMG_validate_evidence": "661a556fa002535037f402b1be192fef",
   "ADA_get_standards_section": "357576d5d0b88d40d9fabcf3c2705cda",
   "ADA_list_standards_sections": "7634b3202abfb4e6aab9a9c90ff1fc3c",

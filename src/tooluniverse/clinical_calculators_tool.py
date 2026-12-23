@@ -1616,43 +1616,36 @@ def _acmg_literature_score(
 def _acmg_literature_citations(
     evidence: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """One component per cited paper, grouped by shared identifier.
-
-    Two identifiers named by the same reference entry are the same paper, and
-    so are two entries sharing an identifier; no PMID-to-DOI crosswalk is
-    attempted. `cited_by` keeps the status of each citing record, because a
-    paper cited for a criterion that was not met was still considered.
-    """
-    components: List[Dict[str, Any]] = []
+    """Pair a PMID and DOI only when their association is unambiguous."""
+    citations = []
+    partners = {}
     for record in evidence:
         citation = {"criterion": record["criterion"], "status": record["status"]}
         for reference in record["source_refs"]:
-            identifiers = _cited_identifiers(reference)
-            if not identifiers:
+            ids = _cited_identifiers(reference)
+            if not ids:
                 continue
-            hits = [
-                component
-                for component in components
-                if component["identifiers"] & identifiers
-            ]
-            component = (
-                hits[0]
-                if hits
-                else {"identifiers": set(), "references": [], "cited_by": []}
+            citations.append((ids, reference, citation))
+            if len(ids) == 2 and len({kind for kind, _ in ids}) == 2:
+                a, b = ids
+                partners.setdefault(a, set()).add(b)
+                partners.setdefault(b, set()).add(a)
+
+    components = {}
+    for ids, reference, citation in citations:
+        for key in sorted(ids):
+            pair = partners.get(key, set())
+            group = frozenset([key])
+            if len(pair) == 1 and partners[next(iter(pair))] == {key}:
+                group = group.union(pair)
+            component = components.setdefault(
+                group, {"identifiers": group, "references": [], "cited_by": []}
             )
-            for merged in hits[1:]:
-                component["identifiers"] |= merged["identifiers"]
-                component["references"] += merged["references"]
-                component["cited_by"] += merged["cited_by"]
-                components.remove(merged)
-            if not hits:
-                components.append(component)
-            component["identifiers"] |= identifiers
             if reference not in component["references"]:
                 component["references"].append(reference)
             if citation not in component["cited_by"]:
                 component["cited_by"].append(citation)
-    return components
+    return list(components.values())
 
 
 def _literature_record_output(
