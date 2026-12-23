@@ -1,6 +1,18 @@
 import hashlib
 import time
+from concurrent.futures import ThreadPoolExecutor
+
 import requests
+
+from .acmg_variant_literature import (
+    MAX_ALIASES,
+    NOTATIONS_PER_CLASS,
+    build_query_plan,
+    derive_variant_forms,
+    gene_terms,
+    normalize_pmids,
+    ordered_specs,
+)
 from .base_tool import BaseTool
 from .tool_registry import register_tool
 from .http_utils import request_with_retry
@@ -1059,6 +1071,7 @@ class EuropePMCTool(BaseTool):
         *,
         enrich_missing_abstract: bool = False,
         extract_terms_from_fulltext: list | None = None,
+        lite: bool = True,
     ) -> tuple[list, int | None]:
         """Run the Europe PMC search.
 
@@ -1067,6 +1080,11 @@ class EuropePMCTool(BaseTool):
         ``hitCount``), or ``None`` when the search failed and no total is
         known. The caller needs the total to tell a truncated page apart from
         a complete result set.
+
+        ``lite=False`` skips the second request, which only fetches the journal
+        title, and reads it from the core record instead. A tool that sends
+        many queries (``ACMG_search_variant_literature``) halves its requests
+        that way.
         """
         # First try core mode to get abstracts
         core_params = {
@@ -1177,34 +1195,32 @@ class EuropePMCTool(BaseTool):
 
         # Only now that the core search has succeeded: try lite mode for journal
         # information.
-        lite_params = {
-            "query": query,
-            "resultType": "lite",
-            "pageSize": limit,
-            "format": "json",
-        }
-        lite_response = request_with_retry(
-            self.session,
-            "GET",
-            self.base_url,
-            params=lite_params,
-            timeout=20,
-            max_attempts=3,
-        )
-
         core_results = core_payload.get("resultList", {}).get("result", [])
-        lite_results = []
+        lite_map = {}
+        if lite:
+            lite_params = {
+                "query": query,
+                "resultType": "lite",
+                "pageSize": limit,
+                "format": "json",
+            }
+            lite_response = request_with_retry(
+                self.session,
+                "GET",
+                self.base_url,
+                params=lite_params,
+                timeout=20,
+                max_attempts=3,
+            )
 
-        # If lite mode also succeeds, get journal information
-        if lite_response.status_code == 200:
-            try:
-                lite_payload = lite_response.json()
-            except ValueError:
-                lite_payload = {}
-            lite_results = lite_payload.get("resultList", {}).get("result", [])
-
-        # Create ID to record mapping
-        lite_map = {rec.get("id"): rec for rec in lite_results}
+            # If lite mode also succeeds, get journal information
+            if lite_response.status_code == 200:
+                try:
+                    lite_payload = lite_response.json()
+                except ValueError:
+                    lite_payload = {}
+                lite_results = lite_payload.get("resultList", {}).get("result", [])
+                lite_map = {rec.get("id"): rec for rec in lite_results}
 
         articles = []
         for rec in core_results:
@@ -1237,6 +1253,14 @@ class EuropePMCTool(BaseTool):
             if rec.get("id") in lite_map:
                 lite_rec = lite_map[rec["id"]]
                 journal = lite_rec.get("journalTitle")
+
+            # Without the lite request the journal is in the core record.
+            if not journal and not lite:
+                journal_info = rec.get("journalInfo")
+                if isinstance(journal_info, dict):
+                    journal_info = journal_info.get("journal")
+                if isinstance(journal_info, dict):
+                    journal = journal_info.get("title")
 
             # If still no journal information, use source field
             if not journal:
@@ -2458,3 +2482,895 @@ class EuropePMCStructuredFullTextTool(BaseTool):
             result["warning"] = warning
 
         return result
+
+
+# ----------------------------------------------------------------------
+# ACMG_search_variant_literature: where a variant's notation appears
+# ----------------------------------------------------------------------
+#
+# The queries come from acmg_variant_literature, which is pure. What follows
+# does the I/O: runs the plan, reads full texts, and reports every query,
+# failure and full text it could not read, so a miss is never read as absence.
+
+_LIT_WORKERS = 4
+_LIT_TIMEOUT = 15
+_LIT_XML_MAX_CHARS = 30_000_000
+_LIT_UNIT_CHARS = 600
+_LIT_MAX_PMIDS = 20
+_ENTITY_DECLARATION = re.compile(r"<!ENTITY", re.IGNORECASE)
+_TIER_ORDER = {"supplied_pmid": 0, "specific": 1, "broader_gene": 2}
+_LOCATOR_KEYS = (
+    "section",
+    "title",
+    "table_id",
+    "table_label",
+    "row",
+    "fig_id",
+    "fig_label",
+    "supplementary_id",
+    "supplementary_label",
+    "href",
+    "media_type",
+    "archive_url",
+)
+_TABLE_ELSEWHERE = {
+    "graphic": "published_as_graphic",
+    "media": "linked_file",
+    "link": "link_only",
+    "none": "no_table_in_xml",
+}
+_LIT_SCAN_NOTE = (
+    "Read the abstract, body paragraphs and section titles, table captions, "
+    "rows and footnotes, figure captions and supplementary-material captions. "
+    "The reference list is not read: a notation inside a citation is not this "
+    "article's own statement. Nothing was downloaded beyond the article XML."
+)
+_LIT_SCOPE_NOTE = (
+    "Searched Europe PMC (PubMed/MEDLINE, PMC and preprints). A specific query "
+    "needs a gene term and a variant form in the same record (title, abstract, "
+    "keywords or indexed full text); a broader-gene candidate matched the gene "
+    "with general variant terms and is not a variant match. Open-access or PMC "
+    "full texts were read for the forms, with table rows, captions and "
+    "supplementary references located; fulltext_gaps lists what was not read. "
+    "This tool reports where a notation appears. It does not confirm that a "
+    "report is of this variant in this gene, count patients, or assign "
+    "ACMG/AMP evidence."
+)
+
+
+def _safe_jats_root(xml_text):
+    """``(root, reason)``: a parsed JATS article, or why there is none.
+
+    ``xml.etree`` never loads a DTD or an external entity, and a document that
+    declares any entity is refused before it is parsed, so an entity-expansion
+    body costs nothing. The DOCTYPE itself is kept: a recorded Europe PMC full
+    text (tests/fixtures/europe_pmc/PMC10220040_fullTextXML.xml) opens with
+    one, and refusing it would report a real article as unreadable.
+    """
+    if not isinstance(xml_text, str) or not xml_text.strip():
+        return None, "empty_document"
+    if len(xml_text) > _LIT_XML_MAX_CHARS:
+        return None, "oversized"
+    if _ENTITY_DECLARATION.search(xml_text):
+        return None, "entity_declarations_rejected"
+    try:
+        root = ET.fromstring(xml_text)
+    except (ET.ParseError, ValueError):
+        return None, "xml_parse_error"
+    if _first_by_local(root, "article") is None:
+        return None, "not_jats"
+    return root, None
+
+
+def _media_type(carrier):
+    if carrier is None:
+        return None
+    main, sub = carrier.get("mimetype"), carrier.get("mime-subtype")
+    return f"{main}/{sub}" if main and sub else None
+
+
+def _jats_text_units(root, pmcid_norm):
+    """``(units, unread)``: the article's text with locators, and what has none.
+
+    A unit is ``{"locator", "text", "supplementary_refs"}``, in document
+    order. Elements are found without their namespace (see ``_by_local``).
+    ``unread`` lists each table that is not rows in the XML and each
+    supplementary file, with where Europe PMC says it is; none is downloaded.
+    """
+    parents = {id(child): parent for parent in root.iter() for child in parent}
+    manifest, _, has_archive = _supplementary_manifest(root, pmcid_norm)
+    by_id = {entry["id"]: entry for entry in manifest if entry["id"]}
+    units, unread = [], []
+
+    def name_of(el):
+        return el.tag.rsplit("}", 1)[-1] if isinstance(el.tag, str) else None
+
+    def has_ancestor(el, *names):
+        return any(name_of(a) in names for a in _ancestors(parents, el))
+
+    def section_of(el):
+        """The chain of section titles above *el*, outermost first."""
+        titles = []
+        for anc in _ancestors(parents, el):
+            if name_of(anc) != "sec":
+                continue
+            title = next(_direct_by_local(anc, "title"), None)
+            # A section title is not part of its own path.
+            if title is not el and _text_of(title):
+                titles.append(_text_of(title))
+        return " > ".join(reversed(titles)) or None
+
+    def supplementary_refs(el):
+        """What the body's own ``<xref>`` elements bind to a file, with its locator."""
+        refs = []
+        for xref in _by_local(el, "xref"):
+            if (xref.get("ref-type") or "") != "supplementary-material":
+                continue
+            for rid in (xref.get("rid") or "").split():
+                entry = by_id.get(rid)
+                refs.append(
+                    {
+                        "label": _text_of(xref),
+                        "supplementary_label": entry["label"] if entry else None,
+                        "href": entry["href"] if entry else None,
+                        "media_type": entry["media_type"] if entry else None,
+                        "archive_url": entry["archive_url"] if entry else None,
+                    }
+                )
+        return refs
+
+    def add(kind, text, el, **locator):
+        if text:
+            units.append(
+                {
+                    "locator": {
+                        "kind": kind,
+                        **dict.fromkeys(_LOCATOR_KEYS),
+                        **{k: v for k, v in locator.items() if v is not None},
+                    },
+                    "text": text,
+                    "supplementary_refs": supplementary_refs(el),
+                }
+            )
+
+    def add_float(wrap):
+        wid = wrap.get("id") or None
+        label = _text_of(_first_by_local(wrap, "label"))
+        caption = _text_of(_first_by_local(wrap, "caption"))
+        section = section_of(wrap)
+        if name_of(wrap) == "fig":
+            add(
+                "figure_caption",
+                caption,
+                wrap,
+                section=section,
+                fig_id=wid,
+                fig_label=label,
+            )
+            return
+        add(
+            "table_caption",
+            caption,
+            wrap,
+            section=section,
+            table_id=wid,
+            table_label=label,
+        )
+        kind = _table_kind(wrap)
+        if kind != "table":
+            href, source, carrier = _file_reference(wrap)
+            located = _locator(href, source, pmcid_norm, has_archive)
+            unread.append(
+                {
+                    "kind": "table",
+                    "id": wid,
+                    "label": label,
+                    "href": href,
+                    "media_type": _media_type(carrier),
+                    "archive_url": located["archive_url"],
+                    "reason": _TABLE_ELSEWHERE.get(kind, "no_table_in_xml"),
+                }
+            )
+            return
+        _, body_rows = _table_rows(_first_by_local(wrap, "table"))
+        grid, _ = _grid(body_rows)
+        for number, (tr, cells) in enumerate(zip(body_rows, grid), 1):
+            # A slot covered by a rowspan is None; an empty cell is "".
+            add(
+                "table_row",
+                " | ".join(c for c in cells if isinstance(c, str)),
+                tr,
+                section=section,
+                table_id=wid,
+                table_label=label,
+                row=number,
+            )
+        foot = _first_by_local(wrap, "table-wrap-foot")
+        add(
+            "table_footnote",
+            _text_of(foot),
+            foot if foot is not None else wrap,
+            section=section,
+            table_id=wid,
+            table_label=label,
+        )
+
+    for abstract in _by_local(root, "abstract"):
+        add(
+            "abstract",
+            _text_of(abstract),
+            abstract,
+            section=abstract.get("abstract-type") or None,
+        )
+    body = _first_by_local(root, "body")
+    if body is not None:
+        for el in body.iter():
+            name = name_of(el)
+            if name in ("table-wrap", "fig"):
+                add_float(el)
+            elif name == "p":
+                # A paragraph of a caption, a table, a file's own description or
+                # a citation is read with that part, not as running text.
+                if has_ancestor(
+                    el, "table-wrap", "fig", "supplementary-material", "ref-list"
+                ):
+                    continue
+                add("body", _text_of(el), el, section=section_of(el), title=False)
+            elif name == "title":
+                parent = parents.get(id(el))
+                if parent is not None and name_of(parent) == "sec":
+                    add("body", _text_of(el), el, section=section_of(el), title=True)
+    for el, entry in zip(_by_local(root, "supplementary-material"), manifest):
+        text = ": ".join(part for part in (entry["label"], entry["caption"]) if part)
+        add(
+            "supplementary_material",
+            text,
+            el,
+            supplementary_id=entry["id"],
+            supplementary_label=entry["label"],
+            href=entry["href"],
+            media_type=entry["media_type"],
+            archive_url=entry["archive_url"],
+        )
+        unread.append(
+            {
+                "kind": "supplementary_file",
+                "id": entry["id"],
+                "label": entry["label"],
+                "href": entry["href"],
+                "media_type": entry["media_type"],
+                "archive_url": entry["archive_url"],
+                "reason": "not_downloaded" if entry["href"] else "no_file_reference",
+            }
+        )
+    return units, unread
+
+
+def _scan_units_for_forms(units, specs, *, window_chars, max_snippets):
+    """``(evidence, found, forms)``: the units in which a form occurs.
+
+    Matching ignores case (``q197x`` is the same mention) and keeps the
+    article's spelling in ``matched_texts``. A form never matches inside a
+    longer notation: ``589C>T`` is not read in ``c.1589C>T``.
+    """
+    regexes = [
+        (spec["form"], re.compile(spec["pattern"], re.IGNORECASE)) for spec in specs
+    ]
+    evidence, forms = [], []
+    for unit in units:
+        text = unit["text"]
+        hits = [(m.start(), m.end()) for _, rx in regexes for m in rx.finditer(text)]
+        if not hits:
+            continue
+        matched_forms, matched_texts = [], []
+        for form, rx in regexes:
+            m = rx.search(text)
+            if m:
+                matched_forms.append(form)
+                matched_texts.append(m.group(0))
+        first = min(start for start, _ in hits)
+        start = max(0, first - window_chars)
+        end = min(len(text), max(stop for s, stop in hits if s == first) + window_chars)
+        evidence.append(
+            {
+                "locator": unit["locator"],
+                "matched_forms": matched_forms,
+                "matched_texts": matched_texts,
+                "occurrences": len(hits),
+                "text": text
+                if len(text) <= _LIT_UNIT_CHARS
+                else text[:_LIT_UNIT_CHARS] + "… [truncated]",
+                "snippet": ("…" if start else "")
+                + text[start:end]
+                + ("…" if end < len(text) else ""),
+                "supplementary_refs": unit["supplementary_refs"],
+            }
+        )
+        forms.extend(matched_forms)
+    found = len(evidence)
+    return evidence[:max_snippets], found, sorted(set(forms))
+
+
+def _lit_stable_id(record):
+    """The record's identity in Europe PMC's own terms, never its position in a page."""
+    if record.get("source_db") and record.get("article_id"):
+        return f"{record['source_db']}:{record['article_id']}"
+    for key, prefix in (("pmid", "PMID:"), ("pmcid", ""), ("doi", "DOI:")):
+        if record.get(key):
+            return prefix + str(record[key])
+    return None
+
+
+def _lit_fulltext():
+    return {
+        "status": None,
+        "reason": None,
+        "outcome": None,
+        "source": None,
+        "xml_url": None,
+        "xml_sha256": None,
+        "retrieval_trace": [],
+        "matched_forms": [],
+        "evidence_returned": 0,
+        "evidence_found": 0,
+        "unparsed_parts": [],
+        "note": None,
+    }
+
+
+@register_tool("ACMGSearchVariantLiteratureTool")
+class ACMGSearchVariantLiteratureTool(EuropePMCTool):
+    """Find where a variant's notation appears in Europe PMC, gene in the same record.
+
+    Three sources are combined: the caller's PMIDs, specific queries (a gene
+    term AND one derived form of the notation) and one broader gene query.
+    Open-access or PMC full texts are then read for the forms, with table
+    rows, captions and supplementary references located. Every query sent,
+    every failure and every full text not read is reported, so a miss is
+    never read as absence, and nothing is inferred about a patient.
+    """
+
+    def run(self, arguments):
+        started = time.monotonic()
+        request, error = self._lit_prepare(
+            arguments if isinstance(arguments, dict) else {}
+        )
+        if error:
+            return {"status": "error", "error": error, "retryable": False}
+        plan = request["plan"]
+        queries, hits = self._lit_collect(plan, self._lit_run_queries(plan))
+        metadata = {
+            "source": "Europe PMC",
+            "search_url": self.base_url,
+            "query_count": len(queries),
+        }
+        if plan and not any(q["status"] == "ok" for q in queries):
+            failures = [q for q in queries if q["status"] == "error"]
+            metadata["elapsed_seconds"] = round(time.monotonic() - started, 3)
+            return {
+                "status": "error",
+                "error": (
+                    f"Europe PMC search failed for all {len(plan)} queries; no result "
+                    "was obtained, which is not evidence of absence"
+                ),
+                "retryable": any(q.get("retryable") for q in failures),
+                "queries": queries,
+                "failures": failures,
+                "metadata": metadata,
+            }
+        data = self._lit_assemble(request, queries, hits)
+        metadata["elapsed_seconds"] = round(time.monotonic() - started, 3)
+        return {"status": "success", "data": data, "metadata": metadata}
+
+    # ------------------------------------------------------------------
+    # the request, checked before anything is fetched
+    # ------------------------------------------------------------------
+
+    def _lit_prepare(self, arguments):
+        notes = []
+        gene = arguments.get("gene")
+        if not isinstance(gene, str) or not gene.strip():
+            return None, "`gene` is required: the HGNC symbol of the gene, e.g. XIAP."
+
+        notations = {"protein": [], "coding": []}
+        for key in ("coding_hgvs", "protein_hgvs"):
+            value = arguments.get(key)
+            if value is None:
+                continue
+            if isinstance(value, str):
+                value = [value]
+            if not isinstance(value, list):
+                return (
+                    None,
+                    f"`{key}` must be a notation or a list of notations, e.g. c.589C>T.",
+                )
+            value = [v.strip() for v in value if isinstance(v, str) and v.strip()]
+            if len(value) > NOTATIONS_PER_CLASS:
+                notes.append(_reduction_note(key, len(value), NOTATIONS_PER_CLASS))
+                value = value[:NOTATIONS_PER_CLASS]
+            notations[key.split("_")[0]] = value
+        if not any(notations.values()):
+            return None, (
+                "`coding_hgvs` or `protein_hgvs` is required: a gene alone gives "
+                "no variant to search for."
+            )
+
+        bounds = {}
+        for name, default, minimum, maximum in (
+            ("max_results", 25, 1, 100),
+            ("max_fulltext_scans", 10, 0, 25),
+            ("specific_page_size", 10, 1, 50),
+            ("broader_page_size", 25, 0, 100),
+            ("window_chars", 200, 20, 600),
+            ("max_snippets_per_article", 8, 1, 40),
+        ):
+            used, supplied, bound_error = _bounded_int(
+                arguments.get(name), name, default, minimum, maximum
+            )
+            if bound_error:
+                return None, bound_error
+            bounds[name] = used
+            notes.extend(filter(None, [_reduction_note(name, supplied, used)]))
+
+        aliases = arguments.get("gene_aliases")
+        if aliases is not None and not isinstance(aliases, list):
+            return None, '`gene_aliases` must be a list of symbols, e.g. ["BIRC4"].'
+        if isinstance(aliases, list) and len(aliases) > MAX_ALIASES:
+            notes.append(_reduction_note("gene_aliases", len(aliases), MAX_ALIASES))
+            aliases = aliases[:MAX_ALIASES]
+        terms, alias_note, gene_notes = gene_terms(gene, aliases)
+        if not terms:
+            return None, (
+                f"`gene` has no letters or digits left to search for: {gene.strip()!r}."
+            )
+
+        pmid_value = arguments.get("candidate_pmids")
+        if isinstance(pmid_value, list) and len(pmid_value) > _LIT_MAX_PMIDS:
+            notes.append(
+                _reduction_note("candidate_pmids", len(pmid_value), _LIT_MAX_PMIDS)
+            )
+            pmid_value = pmid_value[:_LIT_MAX_PMIDS]
+        pmids, pmid_error = normalize_pmids(pmid_value)
+        if pmid_error:
+            return None, pmid_error
+
+        forms = derive_variant_forms(notations)
+        plan = build_query_plan(
+            terms,
+            forms["specs"],
+            pmids,
+            specific_page_size=bounds["specific_page_size"],
+            broader_page_size=bounds["broader_page_size"],
+        )
+        request = {
+            "gene": terms[0],
+            "terms": terms,
+            "alias_note": alias_note,
+            "forms": forms,
+            "specs": ordered_specs(forms["specs"]),
+            "pmids": pmids,
+            "bounds": bounds,
+            "plan": plan,
+            "input_notes": gene_notes + forms["notes"],
+            "bounded_inputs_note": " ".join(notes) or None,
+        }
+        return request, None
+
+    # ------------------------------------------------------------------
+    # the plan, run
+    # ------------------------------------------------------------------
+
+    def _lit_run_queries(self, plan):
+        """``{query_id: (articles, hit_count, exception message)}`` for the whole plan."""
+
+        def one(entry):
+            try:
+                articles, hit_count = self._search(
+                    entry["query"], entry["page_size"], lite=False
+                )
+                return articles, hit_count, None
+            except Exception as exc:  # a refused query is that query's failure
+                return [], None, f"{type(exc).__name__}: {exc}"
+
+        if not plan:
+            return {}
+        with ThreadPoolExecutor(max_workers=min(_LIT_WORKERS, len(plan))) as pool:
+            futures = {pool.submit(one, entry): entry for entry in plan}
+            outcomes = {}
+            for future, entry in futures.items():
+                try:
+                    outcomes[entry["query_id"]] = future.result()
+                except Exception as exc:
+                    outcomes[entry["query_id"]] = (
+                        [],
+                        None,
+                        f"{type(exc).__name__}: {exc}",
+                    )
+            return outcomes
+
+    def _lit_collect(self, plan, outcomes):
+        """``(queries, hits)``: one record per planned query, and its articles."""
+        queries, hits = [], {}
+        for entry in plan:
+            articles, hit_count, exc = outcomes[entry["query_id"]]
+            record = {
+                key: entry[key]
+                for key in ("query_id", "tier", "form", "wildcard", "query")
+            }
+            record.update(
+                status="ok",
+                hit_count=None,
+                returned=0,
+                truncated=False,
+                truncation_note=None,
+                error=None,
+                status_code=None,
+                retryable=None,
+            )
+            if exc:
+                record.update(status="error", error=exc)
+            elif hit_count is None:
+                # `_search` describes the failure in its first article.
+                failure = (
+                    articles[0] if articles and isinstance(articles[0], dict) else {}
+                )
+                record.update(
+                    status="error",
+                    error=failure.get("error") or "Europe PMC search failed",
+                    status_code=failure.get("status_code"),
+                    retryable=failure.get("retryable"),
+                )
+            else:
+                record.update(
+                    hit_count=hit_count,
+                    returned=len(articles),
+                    truncated=len(articles) < hit_count,
+                )
+                if record["truncated"]:
+                    record["truncation_note"] = (
+                        f"Returned the top {len(articles)} of {hit_count} records "
+                        "matching this query in Europe PMC. This is a ranked slice, "
+                        "not the full result set: an article absent here may still "
+                        "match. Raise specific_page_size or broader_page_size, or "
+                        "narrow the notation."
+                    )
+                hits[entry["query_id"]] = articles
+            queries.append(record)
+        return queries, hits
+
+    # ------------------------------------------------------------------
+    # articles: merge, read, report
+    # ------------------------------------------------------------------
+
+    def _lit_assemble(self, request, queries, hits):
+        merged = {}
+        for entry in request["plan"]:
+            for record in hits.get(entry["query_id"], []):
+                stable_id = _lit_stable_id(record)
+                if stable_id is None:
+                    continue
+                tier = entry["tier"]
+                article = merged.get(stable_id)
+                if article is None:
+                    article = self._lit_article(record, stable_id, tier)
+                    article["_order"] = len(merged)
+                    merged[stable_id] = article
+                else:
+                    if tier not in article["tiers"]:
+                        article["tiers"].append(tier)
+                    if _TIER_ORDER[tier] < _TIER_ORDER[article["primary_tier"]]:
+                        article["primary_tier"] = tier
+                article["matched_by"].append(
+                    {"tier": tier, "query_id": entry["query_id"], "form": entry["form"]}
+                )
+                article["supplied_pmid"] = (
+                    article["supplied_pmid"] or tier == "supplied_pmid"
+                )
+        ordered = sorted(
+            merged.values(),
+            key=lambda a: (_TIER_ORDER[a["primary_tier"]], a.pop("_order")),
+        )
+        bounds = request["bounds"]
+        returned = ordered[: bounds["max_results"]]
+        gaps = self._lit_scan(returned, request)
+
+        failures = [q for q in queries if q["status"] == "error"]
+        specific = [q for q in queries if q["tier"] == "specific"]
+        failed_specific = [q for q in specific if q["status"] == "error"]
+        specific_hits = sum(
+            q["hit_count"] or 0 for q in specific if q["status"] == "ok"
+        )
+        pmid_articles = [a for a in returned if a["supplied_pmid"]]
+        found = sum(1 for a in ordered if "specific" in a["tiers"])
+        if specific_hits:
+            outcome = "hits"
+            note = (
+                f"Europe PMC returned records for {sum(1 for q in specific if q['status'] == 'ok' and q['hit_count'])} "
+                f"of {len(specific)} specific queries; {found} distinct articles were found. "
+                "A hit means the gene term and the form occur in the same indexed "
+                "record, not that the article reports this variant in this gene: "
+                "check each one, starting with those whose full text was read."
+            )
+        elif failed_specific:
+            outcome = "unknown"
+            note = (
+                f"{len(failed_specific)} of {len(specific)} specific queries failed "
+                f"(see failures); the {len(specific) - len(failed_specific)} that "
+                "succeeded returned 0 records, so absence is not established."
+            )
+        else:
+            outcome = "no_hits"
+            note = (
+                f"Europe PMC returned 0 records for every specific query "
+                f"({len(specific)} queries, gene terms AND variant forms). This is "
+                "absence within Europe PMC's index for these search forms only: a "
+                "report using other notation, or outside Europe PMC, would not be "
+                "seen. It is not evidence that the variant is unreported."
+            )
+        if pmid_articles:
+            note += (
+                f" The {len(pmid_articles)} article(s) below with primary_tier "
+                "supplied_pmid come from the supplied PMIDs, which are included "
+                "whether or not a specific query matched them."
+            )
+
+        pmid_queries = [q for q in queries if q["tier"] == "supplied_pmid"]
+        notes = []
+        cut = len(ordered) - len(returned)
+        search_truncated = any(q["truncated"] for q in queries)
+        if search_truncated:
+            short = [q for q in queries if q["truncated"]]
+            notes.append(
+                f"{len(short)} of {len(queries)} queries returned fewer records than "
+                "Europe PMC matched (each has a truncation_note); the records left "
+                "out are not in this result."
+            )
+        if cut:
+            notes.append(
+                f"{len(ordered)} candidates found; {len(returned)} returned (supplied "
+                f"PMIDs first, then specific hits, then broader candidates); {cut} were "
+                f"cut by max_results {bounds['max_results']}."
+            )
+        scan_truncated = any(a["fulltext"]["reason"] == "scan_budget" for a in returned)
+        if scan_truncated:
+            eligible = sum(1 for a in ordered if a["open_access"] or a.get("pmcid"))
+            scanned = sum(1 for a in returned if a["fulltext"]["status"] == "scanned")
+            notes.append(
+                f"The full text was read for {scanned} of {eligible} candidates that "
+                f"have one (max_fulltext_scans {bounds['max_fulltext_scans']}); the rest "
+                "are in fulltext_gaps."
+            )
+        gaps = [
+            {
+                "stable_id": a["stable_id"],
+                "pmid": a["pmid"],
+                "pmcid": a["pmcid"],
+                "title": a["title"],
+                "status": a["fulltext"]["status"],
+                "reason": a["fulltext"]["reason"],
+                "note": a["fulltext"]["note"],
+            }
+            for a in returned
+            if a["fulltext"]["status"] != "scanned"
+        ]
+        return {
+            "gene": request["gene"],
+            "gene_terms": request["terms"],
+            "alias_note": request["alias_note"],
+            "variant_forms": {
+                "protein": request["forms"]["protein"],
+                "coding": request["forms"]["coding"],
+            },
+            "input_notes": request["input_notes"],
+            "search_status": "partial" if failures else "completed",
+            "specific_search_outcome": outcome,
+            "specific_search_note": note,
+            "unresolved_pmids": [
+                entry["id"]
+                for entry, q in zip(request["pmids"], pmid_queries)
+                if q["status"] == "ok" and q["hit_count"] == 0
+            ],
+            "counts": {
+                "queries_planned": len(queries),
+                "queries_succeeded": len(queries) - len(failures),
+                "queries_failed": len(failures),
+                "supplied_pmids": len(request["pmids"]),
+                "supplied_pmids_found": sum(
+                    1 for q in pmid_queries if q["status"] == "ok" and q["hit_count"]
+                ),
+                "specific_articles": sum(
+                    1 for a in returned if a["primary_tier"] == "specific"
+                ),
+                "broader_articles": sum(
+                    1 for a in returned if a["primary_tier"] == "broader_gene"
+                ),
+                "articles_returned": len(returned),
+                "fulltext_scanned": sum(
+                    1 for a in returned if a["fulltext"]["status"] == "scanned"
+                ),
+                "fulltext_variant_found": sum(
+                    1 for a in returned if a["fulltext"]["outcome"] == "variant_found"
+                ),
+                "fulltext_gaps": len(gaps),
+            },
+            "articles": returned,
+            "queries": queries,
+            "failures": failures,
+            "fulltext_gaps": gaps,
+            "truncation": {
+                "search_truncated": search_truncated,
+                "fulltext_scan_truncated": scan_truncated,
+                "notes": notes,
+            },
+            "bounded_inputs_note": request["bounded_inputs_note"],
+            "scope_note": _LIT_SCOPE_NOTE,
+        }
+
+    def _lit_article(self, record, stable_id, tier):
+        article = {
+            key: record.get(key)
+            for key in (
+                "pmid",
+                "pmcid",
+                "doi",
+                "title",
+                "abstract",
+                "authors",
+                "journal",
+                "year",
+                "first_publication_date",
+                "doi_url",
+                "url",
+                "source_db",
+                "article_id",
+                "fulltext_xml_url",
+                "citations",
+                "open_access",
+                "keywords",
+                "source",
+            )
+        }
+        article.update(
+            stable_id=stable_id,
+            primary_tier=tier,
+            tiers=[tier],
+            supplied_pmid=False,
+            matched_by=[],
+            fulltext=_lit_fulltext(),
+            evidence=[],
+            _order=0,
+        )
+        return article
+
+    def _lit_scan(self, returned, request):
+        eligible = [a for a in returned if a["open_access"] or a.get("pmcid")]
+        eligible_ids = {id(a) for a in eligible}
+        budget = request["bounds"]["max_fulltext_scans"]
+        # Open access first; within each, the order the articles are returned in.
+        eligible.sort(key=lambda a: not a["open_access"])
+        for article in eligible[budget:]:
+            article["fulltext"].update(
+                status="budget_exhausted",
+                reason="scan_budget",
+                note=(
+                    f"Not read: max_fulltext_scans ({budget}) was reached before this "
+                    "candidate, so a mention in its full text would not be seen."
+                ),
+            )
+        for article in returned:
+            if id(article) not in eligible_ids:
+                article["fulltext"].update(
+                    status="no_pmcid",
+                    note=(
+                        "The record is neither open access nor in PMC, so Europe PMC "
+                        "has no full text to read for it; only its indexed title, "
+                        "abstract and keywords were searched."
+                    ),
+                )
+        to_scan = eligible[:budget]
+        if to_scan:
+            with ThreadPoolExecutor(
+                max_workers=min(_LIT_WORKERS, len(to_scan))
+            ) as pool:
+                list(pool.map(lambda a: self._lit_scan_one(a, request), to_scan))
+
+    def _lit_scan_one(self, article, request):
+        info = article["fulltext"]
+        try:
+            self._lit_read_fulltext(article, info, request)
+        except Exception as exc:  # one unreadable article is one gap, not a failed call
+            info.update(
+                status="fetch_failed",
+                reason="exception",
+                note=(
+                    f"Reading the full text raised {type(exc).__name__}: {exc}. It has "
+                    "not been read, so a mention there would not be seen."
+                ),
+            )
+
+    def _lit_read_fulltext(self, article, info, request):
+        pmcid = article.get("pmcid") or None
+        pmcid_norm, _ = _normalize_pmcid(pmcid)
+        url = article.get("fulltext_xml_url")
+        if not url and pmcid_norm:
+            url = f"{_EPMC_REST}/{pmcid_norm}/fullTextXML"
+        if (
+            not url
+            and article["open_access"]
+            and article["source_db"]
+            and article["article_id"]
+        ):
+            url = f"{_EPMC_REST}/{article['source_db']}/{article['article_id']}/fullTextXML"
+        fetch = _fetch_fulltext_with_trace(
+            self.session,
+            europe_fulltext_xml_url=url,
+            pmcid=pmcid_norm or pmcid,
+            timeout=_LIT_TIMEOUT,
+        )
+        info["retrieval_trace"] = fetch.get("trace") or []
+        info["xml_url"] = fetch.get("url")
+        name = pmcid or article["stable_id"]
+        content = fetch.get("content")
+        if not isinstance(content, str) or not content.strip():
+            code = fetch.get("status_code")
+            info.update(
+                status="fetch_failed",
+                reason=f"http_{code}" if isinstance(code, int) else "no_content",
+                note=(
+                    f"The full text of {name} could not be fetched (last HTTP status "
+                    f"{code}); it has not been read, so a mention there would not be seen."
+                ),
+            )
+            return
+        if fetch.get("format") != "xml":
+            info.update(
+                status="html_only",
+                reason="retrieved_as_html",
+                note=(
+                    f"The full text of {name} came back as an HTML page, which has no "
+                    "reliable table, caption or section structure, so it was not scanned. "
+                    "EuropePMC_get_fulltext can return its plain text."
+                ),
+            )
+            return
+        root, reason = _safe_jats_root(content)
+        if root is None:
+            note = {
+                "entity_declarations_rejected": (
+                    f"The full text of {name} declares XML entities, so it was not parsed; "
+                    "it has not been read."
+                ),
+                "oversized": f"The full text of {name} is larger than {_LIT_XML_MAX_CHARS} characters and was not parsed.",
+                "xml_parse_error": f"The full text of {name} is not well-formed XML and was not parsed; it has not been read.",
+                "empty_document": f"The full text of {name} is empty.",
+            }.get(reason)
+            if reason == "not_jats":
+                head = " ".join(content[:300].split())
+                note = (
+                    f"The document retrieved for {name} is not a JATS article (it has no "
+                    f"<article> element), so nothing in it was read. It begins: {head}"
+                )
+            info.update(status="unparsed", reason=reason, note=note)
+            return
+        bounds = request["bounds"]
+        units, unread = _jats_text_units(
+            root, pmcid_norm or f"{article['source_db']}/{article['article_id']}"
+        )
+        evidence, found, forms = _scan_units_for_forms(
+            units,
+            request["specs"],
+            window_chars=bounds["window_chars"],
+            max_snippets=bounds["max_snippets_per_article"],
+        )
+        article["evidence"] = evidence
+        info.update(
+            status="scanned",
+            outcome="variant_found" if found else "variant_not_found",
+            source=fetch.get("source"),
+            xml_sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            matched_forms=forms,
+            evidence_returned=len(evidence),
+            evidence_found=found,
+            unparsed_parts=unread,
+            note=_LIT_SCAN_NOTE,
+        )
