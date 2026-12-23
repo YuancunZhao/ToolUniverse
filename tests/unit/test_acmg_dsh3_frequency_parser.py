@@ -890,9 +890,16 @@ def test_cspec_result_is_returned_unchanged_apart_from_the_conflict_warning(
             rule_context=payload["rule_context"],
             evidence=payload["evidence"],
         )
-        assert {key: value for key, value in result.items() if key != "warnings"} == (
-            expected
-        )
+        # reported_literature(_status) ride along on every path; they never
+        # enter this comparison because they never enter the verdict.
+        literature_keys = {"reported_literature", "reported_literature_status"}
+        assert {
+            key: value
+            for key, value in result.items()
+            if key not in literature_keys | {"warnings"}
+        } == expected
+        assert set(result) - set(expected) == literature_keys | {"warnings"}
+        assert result["reported_literature_status"] == "derived_from_evidence"
 
 
 @pytest.mark.parametrize("response_mode", ["full", "summary"])

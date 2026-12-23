@@ -14,6 +14,7 @@ def ACMG_validate_evidence(
     rule_context: Optional[dict[str, Any]] = None,
     evidence: Optional[list[Any]] = None,
     blocking_issues: Optional[list[Any]] = None,
+    reported_literature: Optional[list[Any]] = None,
     *,
     stream_callback: Optional[Callable[[str], None]] = None,
     use_cache: bool = False,
@@ -34,6 +35,8 @@ def ACMG_validate_evidence(
         Calculator-shaped alternative to request: the same evidence list ACMG_calcula...
     blocking_issues : list[Any]
         Calculator-shaped alternative to request: the same blocking_issues list ACMG_...
+    reported_literature : list[Any]
+        Calculator-shaped alternative to request: the same optional reported_literatu...
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False
@@ -56,6 +59,7 @@ def ACMG_validate_evidence(
             "rule_context": rule_context,
             "evidence": evidence,
             "blocking_issues": blocking_issues,
+            "reported_literature": reported_literature,
         }.items()
         if v is not None
     }

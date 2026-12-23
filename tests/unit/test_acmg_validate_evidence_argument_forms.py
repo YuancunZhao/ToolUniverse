@@ -385,7 +385,12 @@ def test_the_parameter_schema_hoists_the_shape_without_re_validating_it():
     """
     schema = _parameter_schema()
 
-    assert set(schema["properties"]) == {"request", *CALCULATOR_KEYS}
+    # The optional reported_literature rides beside either shape, typed only.
+    assert set(schema["properties"]) == {
+        "request",
+        *CALCULATOR_KEYS,
+        "reported_literature",
+    }
     assert schema["type"] == "object"
     assert schema["additionalProperties"] is False
     # Not required: either shape alone is a complete call. Not free: {} is not.
@@ -395,6 +400,9 @@ def test_the_parameter_schema_hoists_the_shape_without_re_validating_it():
         expected = "array" if key in ("evidence", "blocking_issues") else "object"
         assert schema["properties"][key]["type"] == expected
         assert set(schema["properties"][key]) == {"type", "description"}
+    literature = schema["properties"]["reported_literature"]
+    assert literature["type"] == "array"
+    assert set(literature) == {"type", "description"}
     assert schema["properties"]["request"] == {
         "type": "object",
         "description": (

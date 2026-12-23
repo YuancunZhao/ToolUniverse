@@ -13,6 +13,7 @@ def ACMG_calculate_classification(
     rule_context: dict[str, Any],
     evidence: list[Any],
     blocking_issues: list[Any],
+    reported_literature: Optional[list[Any]] = None,
     *,
     stream_callback: Optional[Callable[[str], None]] = None,
     use_cache: bool = False,
@@ -31,6 +32,8 @@ def ACMG_calculate_classification(
         The complete 28-criterion review: exactly one record per ACMG/AMP code, each ...
     blocking_issues : list[Any]
         Unresolved problems or informational notes; [] when none. Non-blank strings a...
+    reported_literature : list[Any]
+        Optional registry of the papers reported for this variant, one closed record ...
     stream_callback : Callable, optional
         Callback for streaming output
     use_cache : bool, default False
@@ -52,6 +55,7 @@ def ACMG_calculate_classification(
             "rule_context": rule_context,
             "evidence": evidence,
             "blocking_issues": blocking_issues,
+            "reported_literature": reported_literature,
         }.items()
         if v is not None
     }
