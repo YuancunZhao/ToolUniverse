@@ -1796,6 +1796,9 @@ def _assert_summary_of(summary, full):
     `direction` (and PP4 its `svi_points`); the summary rows carry neither.
     """
     assert set(summary) <= set(full)
+    # These fixture sources carry no publication identifiers.
+    assert summary["reported_literature_status"] == "derived_from_evidence"
+    assert summary["reported_literature"] == []
     for key, value in summary.items():
         if key != "point_contributions":
             assert full[key] == value, key
@@ -1824,6 +1827,8 @@ def test_summary_leads_with_outcome_method_version_and_keeps_provenance():
         "combination_matches",
         "strength_overrides",
         "frequency_validations",
+        "reported_literature",
+        "reported_literature_status",
     }
     assert summary["frequency_validations"] == []
     assert set(full) >= set(summary) | {"variant_context", "rule_context", "evidence"}
@@ -1860,6 +1865,8 @@ def test_summary_leads_with_outcome_method_version_and_keeps_provenance():
         "ba1_standalone",
         "population_frequency",
         "point_contributions",
+        "reported_literature",
+        "reported_literature_status",
     }
     assert (
         generic_summary["pathogenic_points"] == 5.99
