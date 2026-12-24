@@ -177,7 +177,7 @@ def verified_rule_container(snapshot):
         return None
     # Historical receipts hash the Latin-1 rendering. Verify it above,
     # then recover the original UTF-8 only in this transient parsing view.
-    if "â\x89" in text:
+    if re.search(r"â[\x80-\x9f]", text):
         try:
             text = text.encode("latin1").decode("utf-8")
         except UnicodeError:
@@ -445,11 +445,13 @@ def apply_criterion_rules(
                         "source_location": rule["source_location"],
                     },
                 )
-            effective[criterion] = dict(evidence[criterion], strength=rule["strength"])
+            # Keep registry spelling in the receipt, calculator spelling in evidence.
+            applied = rule["strength"].replace(" ", "")
+            effective[criterion] = dict(evidence[criterion], strength=applied)
             overrides.append(
                 {
                     "criterion": criterion,
-                    "applied_strength": rule["strength"],
+                    "applied_strength": applied,
                     "when": {"criterion": other, "status": "met"},
                     "official_text": rule["official_text"],
                     "source_location": rule["source_location"],
@@ -459,7 +461,8 @@ def apply_criterion_rules(
             continue
         strength = rule.get("strength")
         if other in met and (
-            strength is None or evidence[other].get("strength") == strength
+            strength is None
+            or evidence[other].get("strength") == strength.replace(" ", "")
         ):
             return (
                 None,

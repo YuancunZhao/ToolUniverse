@@ -63,3 +63,32 @@ def test_scene_guide_is_separate_and_does_not_attest_use(monkeypatch):
         prepare_evidence(args)["data"]["cspec_criteria"]["PS3"]["status"]
         == "unresolved"
     )
+
+
+def test_very_strong_cross_criterion_conditions_use_calculator_spelling():
+    from tooluniverse.cspec_rules import apply_criterion_rules
+
+    evidence = {
+        "PVS1": dict(status="met", strength="VeryStrong"),
+        "PS3": dict(status="met", strength="Strong"),
+    }
+    rule = dict(
+        criterion="PS3",
+        other="PVS1",
+        type="conditional_exclusion",
+        strength="Very Strong",
+        official_text="Synthetic exclusion",
+        source_location="test",
+    )
+    material = dict(
+        rules=[rule], unparsed=[], visible_strengths={"PS3": ["Very Strong"]}
+    )
+    _, _, review = apply_criterion_rules(evidence, material)
+    assert review["reason"] == "mutually_exclusive_criteria"
+    rule["type"] = "strength_override"
+    effective, overrides, review = apply_criterion_rules(evidence, material)
+    assert review is None
+    assert (
+        effective["PS3"]["strength"] == overrides[0]["applied_strength"] == "VeryStrong"
+    )
+    assert material["rules"][0]["strength"] == "Very Strong"
