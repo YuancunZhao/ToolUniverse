@@ -91,6 +91,10 @@ def prepare_evidence(arguments):
     }
     if arguments.get("resolution_receipt") is not None:
         rule["resolution_receipt"] = arguments["resolution_receipt"]
+    if spec:
+        from .cspec_rules import criterion_guide
+
+        data["cspec_criteria"] = criterion_guide(snapshot, _ACMG_CRITERIA, _ACMG_RETIRED)
     data["request"] = {
         "variant_context": context,
         "rule_context": rule,

@@ -22,9 +22,6 @@ import re
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
-
-from bs4 import BeautifulSoup
 
 from .acmg_semantic_validation import (
     allele_specific,
@@ -35,7 +32,11 @@ from .acmg_semantic_validation import (
     verifies_absence,
 )
 from .cspec_calculator_runtime import _frequency_rule, verify_attachment_material
-from .cspec_rules import _criterion_dom, _criterion_text_without_labels
+from .cspec_rules import (
+    _criterion_dom,
+    _criterion_text_without_labels,
+    verified_rule_container,
+)
 from .cspec_runtime import (
     _inheritance,
     _mondo,
@@ -74,7 +75,6 @@ CLAUSE_KEYS = frozenset(
 )
 
 GNOMAD = "https://gnomad.broadinstitute.org/api"
-PAGE_HOSTS = frozenset({"cspec.genome.network", "cspec.clinicalgenome.org"})
 
 POLICY_DIR_ENV = "TOOLUNIVERSE_FREQUENCY_POLICY_DIR"
 POLICY_SCHEMA = "tooluniverse.acmg.frequency_policy/v1"
@@ -726,34 +726,11 @@ def _page_rule(snapshot, criterion):
     for this specification id and version, or the criterion has no single
     visible strength on it.
     """
-    material = snapshot.get("public_material") or {}
-    response = snapshot["response"]
-    page = material.get("official_page") or {}
-    text, url = page.get("text"), page.get("url")
-    if not isinstance(text, str) or not text.strip() or not isinstance(url, str):
+    container = verified_rule_container(snapshot)
+    if container is None:
         return None
-    location = urlsplit(url)
-    if (
-        location.scheme != "https"
-        or location.netloc not in PAGE_HOSTS
-        or location.path.rstrip("/").split("/")[-1] != response.get("spec_id")
-        or parse_qs(location.query).get("version") != [response.get("version")]
-        or hashlib.sha256(text.encode("utf-8")).hexdigest() != page.get("sha256")
-    ):
-        return None
-    # Historical receipts hash the Latin-1 rendering. Verify it above,
-    # then recover the original UTF-8 only in this transient parsing view.
-    if "â\x89" in text:
-        try:
-            text = text.encode("latin1").decode("utf-8")
-        except UnicodeError:
-            return None
-    containers = BeautifulSoup(text, "html.parser").find_all(
-        id=f"ruleSet-{response.get('rule_set_id')}"
-    )
-    if len(containers) != 1:
-        return None
-    dom = _criterion_dom(containers[0])
+    url = snapshot["public_material"]["official_page"]["url"]
+    dom = _criterion_dom(container)
     if dom is None:
         return None
     rules, visible = dom
@@ -763,18 +740,18 @@ def _page_rule(snapshot, criterion):
         # The registry spells BA1's only strength "Stand Alone"; the shared
         # reader leaves it uncategorised. Accept it only when the page shows
         # exactly that one visible strength for BA1.
-        standalone = containers[0].select(
+        standalone = container.select(
             'tr.criteria-code.child[data-cspec-cc-label="BA1"]'
             ' .strength-spec:not(.hide)[data-cspec-strength="Stand Alone"]'
         )
-        shown = containers[0].select(
+        shown = container.select(
             'tr.criteria-code.child[data-cspec-cc-label="BA1"] .strength-spec:not(.hide)'
         )
         if len(standalone) == 1 and len(shown) == 1:
             strengths = ["StandAlone"]
     if not rule_text or len(strengths) != 1 or strengths[0] not in STRENGTHS[criterion]:
         return None
-    label_free = _criterion_text_without_labels(containers[0], criterion)
+    label_free = _criterion_text_without_labels(container, criterion)
     if label_free is None:
         return None
     return rule_text, url, strengths[0], label_free

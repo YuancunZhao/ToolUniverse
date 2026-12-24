@@ -4213,7 +4213,7 @@
   },
   {
     "name": "ACMG_prepare_evidence",
-    "description": "Use a verified current CSpec resolution to copy the exact disease and inheritance scene and initialize a 28-criterion worksheet. Returns a request template with all active criteria not assessed. The reviewer fills evidence and confirms applicable rules are complete.",
+    "description": "Use a verified current CSpec resolution to copy the exact disease and inheritance scene and initialize a 28-criterion worksheet. Returns a request template with all active criteria not assessed. For a resolved scene read data.cspec_criteria by code for visible VCEP instructions, strength choices, applicability and rule_ref. Review all conditions and attachments before filling the separate data.request.",
     "type": "ClinicalCalculatorTool",
     "parameter": {
       "type": "object",

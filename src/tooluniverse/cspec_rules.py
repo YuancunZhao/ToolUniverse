@@ -17,7 +17,9 @@ BS2 but BS1 is also applied") restate a supported rule for the same pair and
 are not treated as unknown syntax.
 """
 
+import hashlib
 import re
+from urllib.parse import parse_qs, urlsplit
 from typing import Any, Dict, List, Optional, Tuple
 
 from bs4 import BeautifulSoup
@@ -151,6 +153,92 @@ def _sentence_rules(
             consumed.append(("?", sentence, None))
     signals = [entry[1] for entry in consumed if entry[0] == "?"]
     return rules, signals
+
+
+PAGE_HOSTS = frozenset({"cspec.genome.network", "cspec.clinicalgenome.org"})
+
+
+def verified_rule_container(snapshot):
+    """Return the single selected rule set after checking the stored page."""
+    material = snapshot.get("public_material") or {}
+    response = snapshot["response"]
+    page = material.get("official_page") or {}
+    text, url = page.get("text"), page.get("url")
+    if not isinstance(text, str) or not text.strip() or not isinstance(url, str):
+        return None
+    location = urlsplit(url)
+    if (
+        location.scheme != "https"
+        or location.netloc not in PAGE_HOSTS
+        or location.path.rstrip("/").split("/")[-1] != response.get("spec_id")
+        or parse_qs(location.query).get("version") != [response.get("version")]
+        or hashlib.sha256(text.encode("utf-8")).hexdigest() != page.get("sha256")
+    ):
+        return None
+    # Historical receipts hash the Latin-1 rendering. Verify it above,
+    # then recover the original UTF-8 only in this transient parsing view.
+    if "â\x89" in text:
+        try:
+            text = text.encode("latin1").decode("utf-8")
+        except UnicodeError:
+            return None
+    containers = BeautifulSoup(text, "html.parser").find_all(
+        id=f"ruleSet-{response.get('rule_set_id')}"
+    )
+    if len(containers) != 1:
+        return None
+    return containers[0]
+
+
+def criterion_guide(snapshot, criteria, retired):
+    """Project the verified page for a reviewer without pre-claiming evidence."""
+    response = snapshot["response"]
+    container = verified_rule_container(snapshot)
+    dom = _criterion_dom(container) if container is not None else None
+    texts = dom[0] if dom else {}
+    rows = (
+        {
+            row["data-cspec-cc-label"]: row
+            for row in container.select("tr.criteria-code.child[data-cspec-cc-label]")
+        }
+        if dom
+        else {}
+    )
+    page = (snapshot.get("public_material") or {}).get("official_page") or {}
+    guide = {}
+    for code in sorted(criteria):
+        row = rows.get(code)
+        entry = guide[code] = {
+            "status": "deprecated" if code in retired else "unresolved"
+        }
+        if row is None or code in retired:
+            continue
+        levels = [
+            node.get("data-cspec-strength")
+            for node in row.select(".strength-spec:not(.hide)")
+        ]
+        disabled = row.select_one(".not-app:not(.hide)") is not None
+        if disabled and not levels:
+            entry["status"] = "not_applicable"
+        elif (
+            not disabled
+            and levels
+            and all(
+                level
+                in ("Stand Alone", "Very Strong", "Strong", "Moderate", "Supporting")
+                for level in levels
+            )
+            and len(set(levels)) == len(levels)
+        ):
+            entry.update(
+                status="available",
+                strengths=[level.replace(" ", "") for level in levels],
+            )
+        entry.update(
+            instructions=texts[code],
+            rule_ref=f"{page['url']}#ruleSet-{response['rule_set_id']}-{code}",
+        )
+    return guide
 
 
 def _visible_blocks(child):

@@ -176,6 +176,22 @@ BA1/BS1/PM2 or variant exemptions that cannot be independently verified all
 pause with `needs_review`; the calculator does not invent an exemption or
 resolve assay/predictor conflicts.
 
+**Every criterion on a Released scene.** Before assigning any code, read
+`ACMG_prepare_evidence.data.cspec_criteria[code]` alongside the separate
+`data.request`. If the response is truncated, read the full result. Verify
+the rule set, strength-specific wording, exceptions, linked tables and
+attachments against the selected version. Follow references to other
+criteria. Check combinations and exclusions again after changing evidence.
+For each used criterion copy its `rule_ref` into the record's `rule_refs`
+and explain how the primary observations satisfy the applicable conditions
+in `rationale`. The worksheet does not attest that this review was performed.
+Keep disabled entries `not_applicable` and retired codes `deprecated`.
+If the relevant rule, condition or source is unresolved, keep the criterion
+unscored, record a material blocker if it could affect classification and
+keep `applicable_rules_complete` false. A necessary population cutoff can
+exclude evidence but cannot on its own award a criterion. Consult the
+versioned source directly if an older runtime lacks the guide.
+
 **2b. Check the gene–disease–inheritance scene before any generic route.**
 Call `ACMG_check_gene_disease_scene(gene=..., mondo_id=..., inheritance_id=...)`
 once for each calculable path, with the three values copied verbatim from the
