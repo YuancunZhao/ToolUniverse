@@ -602,7 +602,14 @@ def _traverse_pinned_scope(tool, pinned, mtdna_scope, gene):
 def _fetch_text(tool, url: str) -> str:
     response = requests.get(url, timeout=tool.timeout)
     response.raise_for_status()
-    text = getattr(response, "text", None)
+    # Requests defaults text/html without a charset to ISO-8859-1. CSpec
+    # publishes UTF-8 HTML and JSON. Decode strictly before hashing either.
+    raw = getattr(response, "content", None)
+    text = (
+        raw.decode("utf-8")
+        if isinstance(raw, bytes)
+        else getattr(response, "text", None)
+    )
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f"public material is empty: {url}")
     return text

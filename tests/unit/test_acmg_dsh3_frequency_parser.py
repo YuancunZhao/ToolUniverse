@@ -961,3 +961,54 @@ def test_recalculation_does_not_add_a_top_level_warnings_key():
         assert result["data"][outcome]["classification_status"] == "needs_review"
         assert conflicts(result["data"][outcome]) == [["PM2", "BA1"]]
     assert "warnings" not in result["data"]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "based on the filtering allele frequency (FAF95)",
+        "using FAF95",
+        "as measured by FAF95",
+    ],
+)
+def test_prose_measure_definition_is_one_binding(prefix):
+    text = f"Allele frequency is **≥1e-4** {prefix} in gnomAD v4.1 joint popmax."
+    parsed = parse_frequency_rule("BS1", "Strong", " ".join([text] * 20), "test")
+    assert parsed["resolution_status"] == "resolved"
+    assert parsed["measure"] == "faf95"
+    assert parsed["threshold_exact"] == "1/10000"
+    assert (
+        evaluate_frequency_rule(parsed, faf_observation(popmax=0.0001))["status"]
+        == "met"
+    )
+    for suffix in (
+        " Unless otherwise specified.",
+        " AF ≥0.003.",
+        " Only for controls.",
+    ):
+        assert rule(text + suffix)["resolution_status"] == "unresolved"
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        " Only if coverage ≥30x.",
+        " If the FAF is ≥0.0002, this rule can be applied.",
+        " Set confidence to 0.95 (95%).",
+        " Except founder variants.",
+        " Consider exomes and genomes separately.",
+    ],
+)
+def test_long_narrative_cannot_hide_qualifiers(suffix):
+    text = (
+        "gnomAD is the preferred database for this calculation. "
+        * 30
+        + "Allele frequency is ≥0.001 based on filtering allele frequency (FAF99) "
+        "in gnomAD in the subpopulation with the highest frequency."
+    )
+
+    def parse(t):
+        return parse_frequency_rule("BA1", "StandAlone", t, "test")
+
+    assert parse(text)["measure"] == "faf99"
+    assert parse(text + suffix)["resolution_status"] == "unresolved"

@@ -3444,3 +3444,115 @@ def test_the_rendezvous_with_the_calculator_is_stable():
     for name in dir(assessor):
         if name.startswith("REASON_"):
             assert getattr(assessor, name) in assessor.REVIEW_REASONS
+
+
+def test_public_cspec_uses_utf8_before_hashing(monkeypatch):
+    from types import SimpleNamespace
+
+    from tooluniverse.cspec_runtime import _fetch_text
+
+    tool = SimpleNamespace(timeout=5)
+
+    res = requests.Response()
+    res.status_code = 200
+    res.encoding = "ISO-8859-1"
+    res._content = "≥0.001 ≤0.00004".encode()
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: res)
+    assert _fetch_text(tool, REGISTRY) == "≥0.001 ≤0.00004"
+    res._content = b"\xff"
+    with pytest.raises(UnicodeDecodeError):
+        _fetch_text(tool, REGISTRY)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("gene,bs1", [("GENEA", "0.0002"), ("GENEB", "0.01%")])
+def test_population_prose_bound_to_scene_and_measurement(tmp_path, legacy, gene, bs1):
+    """A long rule and its cross-reference travel through an ordinary receipt."""
+    ctx = _context(gene, "MONDO:0000001")
+    rid = "123"
+    background = "gnomAD is the preferred database for this calculation. " * 24
+    basis = (" based on the filtering allele frequency (FAF) in gnomAD in the "
+             "subpopulation with the highest frequency (popmax). ")
+    rows = [
+        (
+            "PM2",
+            background,
+            {
+                "Supporting": "A threshold of ≤4e-5 in the subpopulation with the highest frequency when using the upper bound of the 95% CI activates this rule."
+            },
+        ),
+        (
+            "BA1",
+            background,
+            {
+                "Stand Alone": "Allele frequency is ≥0.001"
+                + basis
+                + "Set confidence to 0.95 (95%). If the FAF is ≥0.1%, this rule can be applied."
+            },
+        ),
+        (
+            "BS1",
+            "",
+            {
+                "Strong": f"Allele frequency is ≥{bs1} for {gene}"
+                + basis
+                + "See BA1 for additional specifications that also apply to BS1."
+            },
+        ),
+    ]
+    page = _page("GN900", "2.1", rid, rows)
+
+    def snapshot(text):
+        return _write_snapshot(tmp_path, ctx, ("GN900", "2.1", rid, text))
+
+    resolution = snapshot(page.encode().decode("latin1") if legacy else page)
+
+    def evaluate(ac, faf, resolution_id=resolution, **extra):
+        oid = _observation(
+            ac=ac,
+            an=200000,
+            faf95={"popmax": faf, "popmax_population": "eas"},
+            populations=[{"id": "eas", "ac": ac, "an": 50000}],
+            **extra,
+        )
+        return assess_population_frequency(
+            _request(ctx, resolution_id, [oid], criteria=["PM2", "BA1", "BS1"])
+        )
+
+    result = evaluate(3, 0.00001)
+    assert result["data"]["assessment_status"] == "assessed", result
+    for code, threshold in [
+        ("PM2", 0.00004),
+        ("BA1", 0.001),
+        ("BS1", 0.0002 if gene == "GENEA" else 0.0001),
+    ]:
+        row = _row(result, code)
+        assert row["status"] == "not_met"
+        assert row["rule"]["threshold"] == threshold
+        assert "â" not in row["rule"]["text"]
+    pm2 = _row(result, "PM2")["rule"]
+    assert pm2["measure"] == "af_upper95"
+    assert assessor.evaluate_frequency_rule(pm2, {})["status"] == "unresolved"
+    validations = assessor._frequency_validations(result["data"]["evaluation"])
+    assert {v["measure"] for v in validations} == {"subpopulation_af", "faf95"}
+    assert _row(result, "BS1")["rule"]["measure"] == "faf95"
+    boundary = evaluate(2, 0.0002)
+    assert _row(boundary, "PM2")["status"] == "needs_review"
+    assert _row(boundary, "BS1")["status"] == "needs_review"
+    assert _row(evaluate(3, None), "BA1")["status"] == "needs_review"
+    for override in (
+        dict(callset="exome"),
+        dict(filters=["FAIL"]),
+        dict(release="4.0"),
+    ):
+        incomplete = evaluate(3, 0.00001, **override)["data"]
+        assert "receipt" not in incomplete
+        assert all(row["status"] == "needs_review" for row in incomplete["evaluation"])
+    tampered = load_cspec_snapshot(resolution)
+    tampered["public_material"]["official_page"]["text"] += " "
+    assert assessor._page_rule(tampered, "PM2") is None
+    changed = evaluate(3, 0.00001, snapshot(page.replace("≥0.001", "≥0.002")))
+    for code in ("BA1", "BS1"):
+        assert _row(changed, code)["rule"]["resolution_status"] == "unresolved"
+    mismatch = evaluate(3, 0.00001, snapshot(page.replace(gene, "WRONG")))
+    assert _row(mismatch, "BS1")["status"] == "needs_review"

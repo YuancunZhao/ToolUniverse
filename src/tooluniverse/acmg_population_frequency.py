@@ -741,6 +741,13 @@ def _page_rule(snapshot, criterion):
         or hashlib.sha256(text.encode("utf-8")).hexdigest() != page.get("sha256")
     ):
         return None
+    # Historical receipts hash the Latin-1 rendering. Verify it above,
+    # then recover the original UTF-8 only in this transient parsing view.
+    if "â\x89" in text:
+        try:
+            text = text.encode("latin1").decode("utf-8")
+        except UnicodeError:
+            return None
     containers = BeautifulSoup(text, "html.parser").find_all(
         id=f"ruleSet-{response.get('rule_set_id')}"
     )
@@ -951,6 +958,132 @@ def _cdh1_rule(observations):
     )
 
 
+def _population_cutoff_decision(snapshot, rule, observations):
+    """Disprove a necessary condition only. Passing it cannot award evidence."""
+    criterion = rule["criterion"]
+    scene = snapshot["response"]["scene"]
+    gene = str(scene.get("gene") or "").casefold()
+    if rule["inherits_ba1"]:
+        parent = _page_rule(snapshot, "BA1")
+        base = (
+            parse_frequency_rule("BA1", parent[2], parent[3], parent[1])
+            if parent
+            else {}
+        )
+        if (
+            base.get("interpreter") != rule["interpreter"]
+            or base.get("required_gene") not in (None, gene)
+            or rule["measure"] not in ("faf", base.get("measure"))
+        ):
+            return _decision(
+                criterion,
+                "needs_review",
+                rule=dict(
+                    rule,
+                    reason="referenced_ba1_unresolved",
+                    resolution_status="unresolved",
+                ),
+            )
+        rule.update(
+            measure=base["measure"],
+            requires_ad=base["requires_ad"] or rule["requires_ad"],
+        )
+    if rule["required_gene"] not in (None, gene) or (
+        rule["requires_ad"]
+        and _inheritance(scene.get("inheritance_id")) != "HP:0000006"
+    ):
+        return _decision(
+            criterion,
+            "needs_review",
+            rule=dict(
+                rule,
+                reason="population_rule_scene_mismatch",
+                resolution_status="unresolved",
+            ),
+        )
+    cutoff = Fraction(rule["threshold_exact"])
+    op = rule["comparator"]
+    pm2 = rule["measure"] == "af_upper95"
+    # Supported observation profile. Never add overlapping platform counts.
+    primary, sites = _split_obs(observations)
+    matches = [
+        o
+        for o in primary
+        if o.get("dataset") == "gnomad_r4"
+        and o.get("dataset_release") == "4.1"
+        and o.get("callset") == "joint"
+        and o.get("reference_genome") == "GRCh38"
+    ]
+    if len(matches) != 1:
+        return _decision(
+            criterion,
+            "needs_review",
+            rule=rule,
+            measurements=[{"reason": "required_frequency_missing_or_ambiguous"}],
+        )
+    obs = matches[0]
+    value, details = _measurement(
+        obs, "ac" if pm2 else rule["measure"], sites, criterion
+    )
+    status = "needs_review"
+    if value is None or details.get("observed") is None:
+        details.setdefault("reason", "population_metric_missing")
+    elif pm2:
+        # A single population above the ceiling disproves PM2 even before
+        # computing an upper confidence limit. FAF95 is a LOWER bound.
+        details.pop("observed")
+        details.pop("exact")
+        details["reason"] = "upper95_and_population_conditions_required"
+        for pop in obs.get("populations") or []:
+            if not isinstance(pop, dict) or pop.get("id") not in (
+                "afr",
+                "amr",
+                "eas",
+                "mid",
+                "nfe",
+                "sas",
+            ):
+                continue
+            ac, an = pop.get("ac"), pop.get("an")
+            if (
+                type(ac) is int
+                and type(an) is int
+                and 0 < ac <= an <= obs["an"]
+                and ac <= obs["ac"]
+                and not OPERATORS[op](Fraction(ac, an), cutoff)
+            ):
+                status = "not_met"
+                details.pop("reason")
+                details.update(
+                    basis="subpopulation_af_exceeds_upper95_ceiling",
+                    population=pop["id"],
+                    population_ac=ac,
+                    population_an=an,
+                    observed=float(Fraction(ac, an)),
+                    exact=str(Fraction(ac, an)),
+                    verification="observed_af_exceeds_upper95_ceiling",
+                    clause=dict(
+                        measure="subpopulation_af",
+                        comparator=op,
+                        threshold=float(cutoff),
+                    ),
+                )
+                break
+    else:
+        population = obs[rule["measure"]].get("popmax_population")
+        if not isinstance(population, str) or not population.strip():
+            details["reason"] = "missing_popmax_population"
+        elif not OPERATORS[op](value, cutoff):
+            details["verification"] = "popmax_faf_outside_threshold"
+            status = "not_met"
+        else:
+            # The observation cannot attest comparable disease prevalence.
+            details["reason"] = "population_applicability_required"
+    return _decision(
+        criterion, status, rule["strength"], [details], rule, [obs["observation_id"]]
+    )
+
+
 def _official_rule(snapshot, criterion, observations):
     """Evaluate one criterion against its Released specification."""
     response = snapshot["response"]
@@ -993,6 +1126,8 @@ def _official_rule(snapshot, criterion, observations):
     rule = dict(rule, spec_id=identity[0], version=identity[1])
     if rule.get("resolution_status") != "resolved":
         return _decision(criterion, "needs_review", rule=rule)
+    if rule.get("interpreter") == "necessary_population_cutoff":
+        return _population_cutoff_decision(snapshot, rule, observations)
     primary, sites = _split_obs(observations)
     bound = [
         o

@@ -333,6 +333,169 @@ def _frequency_terms(text: str):
     return terms
 
 
+# A narrative can prove that a necessary cutoff failed without proving
+# eligibility. Never send that limited result through the simple AF evaluator.
+_POPMAX = r"(?:the )?subpopulation with the highest frequency(?: \(popmax\))?"
+_FAF_CLAUSE = re.compile(
+    rf"allele frequency is {_COMPARISON.pattern}(?: for (?P<gene>[a-z][a-z0-9-]*))?"
+    rf" based on (?:the )?filtering allele frequency \(faf(?P<confidence>95|99)?\)"
+    rf" in gnomad in {_POPMAX}"
+)
+_UPPER_CLAUSE = re.compile(
+    rf"a threshold of {_COMPARISON.pattern} in {_POPMAX} "
+    r"when using the upper bound of (?:the )?95% ci activates this rule"
+)
+# Recognize explanatory material by its function, never by a document ID.
+# Unrecognized sentences, exceptions and conflicting restatements stop parsing.
+_CONTEXT = re.compile(
+    r"(?:the values used to calculate (?:the )?(?:ba1|bs1|pm2) thresholds? were derived from studies |"
+    r"if a subpopulation specific faf other than the popmax is needed, |"
+    r"using the inverse af tab, |the faf by platform \(e\.g\., exome vs\. genome; |"
+    r"caution is needed when considering |despite this conservative nature |"
+    r"traditionally, once a variant is classified |see svi guidance \(|"
+    r"confidence interval tools, such as |due to current technical limitations |"
+    r"caution should be used when |population databases may contain )[^<>]+"
+)
+_APPLICATION = re.compile(
+    r"these thresholds can be applied to any population where disease prevalence "
+    r"is considered comparable \(1/[0-9,]+ or lower\)"
+    r"(?:, where the most frequent pathogenic variant accounts for no more than "
+    r"[\d.]+% of cases \(e\.g\., has an allele frequency of <=[\d.]+ in cases "
+    r"based on the upper bound of 95% ci\), and where the penetrance of a pathogenic "
+    r"variant is expected to be at least [\d.]+% \([^<>]+\))?"
+)
+_UPPER_TABLE = re.compile(
+    rf"applying a threshold of {_COMPARISON.pattern} "
+    r"\(upper bound of 95% ci of the allele frequency in gnomad\) is equivalent to "
+    r"the variant being seen in a single subpopulation and that subpopulation meets "
+    r"any of the following: allele count \(ac\) in allele number \(an\)"
+    r"(?: <=\d+ in >=[\d,]+)+ gnomad is the preferred database for this calculation, "
+    r"but currently only displays the filtering allele frequency \(faf\), which is "
+    r"equivalent to a lower bound estimate of the 95% ci, when the upper bound is what is needed"
+)
+
+
+def _population_cutoff(expression, criterion):
+    """Extract a required popmax comparison, retaining applicability gates."""
+    if len(expression) > 16384 or "gnomad" not in expression:
+        return None
+    upper = criterion == "PM2"
+    grammar = _UPPER_CLAUSE if upper else _FAF_CLAUSE
+    bounds, genes, confidence = set(), set(), set()
+    dependency = ad = primary = False
+    for clause in re.split(r"(?<!\bvs)\. (?=[a-z])", expression):
+        if len(clause) > 1024 or re.search(
+            r"\b(?:except|unless|instead|do not|must|only if|override|not applicable|coverage|requires?|separately|but not|alternatively use)\b",
+            clause,
+        ):
+            return None
+        match = grammar.fullmatch(clause)
+        if match:
+            primary = True
+            if not upper:
+                if match["gene"]:
+                    genes.add(match["gene"])
+                if match["confidence"]:
+                    confidence.add(match["confidence"])
+        elif upper and (match := _UPPER_TABLE.fullmatch(clause)):
+            pass
+        elif not upper and (
+            match := re.fullmatch(
+                rf"if the faf is {_COMPARISON.pattern}, this rule can be applied",
+                clause,
+            )
+        ):
+            pass
+        elif not upper and clause == "set confidence to 0.95 (95%)":
+            confidence.add("95")
+            continue
+        elif (
+            criterion == "BS1"
+            and clause == "see ba1 for additional specifications that also apply to bs1"
+        ):
+            dependency = True
+            continue
+        elif re.fullmatch(
+            r"the threshold is applicable when assessing variants in the context of autosomal dominant [a-z-]+",
+            clause,
+        ):
+            ad = True
+            continue
+        elif upper and re.fullmatch(
+            r"alternatively, this is equivalent to the variant not being observed more than once "
+            r"\(<=1 allele\) in gnomad v\.[\d.]+ in one of the non-founder populations "
+            r"\(e\.g\., absence required from the other and ashkenazi jewish subpopulations\)",
+            clause,
+        ):
+            continue
+        elif (
+            _CONTEXT.fullmatch(clause)
+            or _APPLICATION.fullmatch(clause)
+            or clause
+            in {
+                "disease-specific",
+                "gene-specific",
+                "disease-specific,gene-specific",
+                "gnomad is the preferred database for this calculation",
+            }
+            or (
+                criterion == "BS1"
+                and clause
+                == "criterion bs1 may only be used as standalone evidence to classify a variant as likely benign in the absence of conflicting data"
+            )
+        ):
+            continue
+        else:
+            return None
+        bounds.add((match["op"], _comparison_value(match)))
+    if not primary or len(bounds) != 1 or len(genes) > 1 or len(confidence) > 1:
+        return None
+    op, cutoff = bounds.pop()
+    if op not in (("<", "<=") if upper else (">", ">=")):
+        return None
+    if not upper and not confidence and not dependency:
+        return None
+    return dict(
+        interpreter="necessary_population_cutoff",
+        comparator=op,
+        threshold=float(cutoff),
+        threshold_exact=str(cutoff),
+        measure="af_upper95" if upper else "faf" + next(iter(confidence), ""),
+        metric_scope="grpmax",
+        required_gene=next(iter(genes), None),
+        requires_ad=ad,
+        inherits_ba1=dependency,
+        resolution_status="resolved",
+        evaluation_scope="exclusion_only",
+    )
+
+
+def _simple_frequency_expression(expression):
+    """Normalize explicit definitions without conflating independent measures."""
+    # Preserve every clause. Repeated sentences must agree, and a second
+    # condition, exception or unsupported qualifier still fails closed.
+    if len(expression) > 16384:
+        return expression
+    sentences = set(expression.split(". "))
+    if len(sentences) == 1:
+        expression = sentences.pop()
+    if len(expression) > 1024:
+        return expression
+    definition = re.fullmatch(
+        rf"(?:allele frequency|af) (?:is )?(?P<comparison>{_COMPARISON.pattern}) "
+        r"(?:based on|using|as measured by) (?:the )?"
+        r"(?:filtering allele frequency \((?P<long>faf95|faf99)\)|(?P<short>faf95|faf99)) "
+        r"(?P<binding>in gnomad v[\d.]+ (?:exomes?|genomes?|joint)(?: (?:popmax|grpmax))?)",
+        expression,
+    )
+    if definition:
+        measure = definition["long"] or definition["short"]
+        return f"{measure} {definition['comparison']} {definition['binding']}"
+    return re.sub(
+        r"\b(af|allele frequency|faf95|faf99) is (?=[<>])", r"\1 ", expression
+    )
+
+
 def parse_frequency_rule(
     criterion: str, strength: str, text: str, source_location: str
 ) -> Dict[str, Any]:
@@ -348,6 +511,9 @@ def parse_frequency_rule(
         return rule
 
     expression = " ".join(text.casefold().translate(_NORMALIZE).split())
+    expression = re.sub(
+        r"\*\*([<>]=?\s*" + _FREQUENCY_LITERAL + r")\*\*", r"\1", expression
+    )
     expression = _JOINT_CALLSET.sub(" joint ", expression.removesuffix("."))
     expression = " ".join(expression.split())
     exclusion = _FOUNDER_EXCLUSION.search(expression)
@@ -372,6 +538,16 @@ def parse_frequency_rule(
         exception=exclusion[1] if exclusion else None,
     )
 
+    if not exclusion and ("based on" in expression or "upper bound" in expression):
+        try:
+            cutoff = _population_cutoff(expression, criterion)
+        except (ArithmeticError, ValueError):
+            return rule
+        if cutoff:
+            rule.update(cutoff)
+            return rule
+
+    expression = _simple_frequency_expression(expression)
     # The length bound is applied before the scan, not after it.
     comparisons = (
         list(_COMPARISON.finditer(expression)) if len(expression) <= 1024 else []
@@ -504,6 +680,14 @@ def evaluate_frequency_rule(
     rule: Dict[str, Any], observation: Dict[str, Any]
 ) -> Dict[str, Any]:
     """Evaluate one observation without substituting another measure or callset."""
+    # Specialist rules carry additional conditions. Never reinterpret their
+    # metrics (in particular a confidence limit) as an ordinary allele frequency.
+    if rule.get("interpreter"):
+        return {
+            "status": "unresolved",
+            "reason": "specialist_rule_required",
+            "rule": rule,
+        }
     if rule.get("resolution_status") != "resolved":
         return {"status": "unresolved", "rule": rule}
     if observation.get("observation_kind") not in {None, "frequency"}:
