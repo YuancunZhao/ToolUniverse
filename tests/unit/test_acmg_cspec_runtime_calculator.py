@@ -149,6 +149,19 @@ def _arguments(
     }
     if resolution_id:
         rule_context["resolution_id"] = resolution_id
+    # Bind positive synthetic cases to the same version and rule set as their fixtures.
+    ids = {"GN019": "635003681", "GN094": "1532496151", "GN003": "135640513"}
+    if spec_id in ids and evidence:
+        version = rule_context["specification"]["version"]
+        url = (
+            f"https://cspec.genome.network/cspec/ui/svi/doc/{spec_id}?version={version}"
+        )
+        evidence = [
+            dict(row, rule_refs=[f"{url}#ruleSet-{ids[spec_id]}-{row['criterion']}"])
+            if row.get("rule_refs") == ["synthetic:rule"]
+            else row
+            for row in evidence
+        ]
     return {
         "variant_context": variant_context or _variant_context(spec_id),
         "rule_context": rule_context,

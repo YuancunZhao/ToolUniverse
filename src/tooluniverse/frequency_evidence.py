@@ -361,6 +361,10 @@ def _ratio_literal(text: str) -> Fraction:
 
 def _comparison_value(match: re.Match) -> Fraction:
     value = _ratio_literal(match["value"])
+    if match["alias"] and any(
+        op != match["op"] for op in re.findall(r"[<>]=?", match["alias"])
+    ):
+        raise ValueError("frequency comparators disagree")
     if match["alias"] is not None and any(
         _ratio_literal(display) != value
         for display in re.findall(_FREQUENCY_LITERAL, match["alias"])

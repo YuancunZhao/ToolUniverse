@@ -46,6 +46,7 @@ from .cspec_runtime import (
 )
 from .frequency_evidence import (
     ALLELE_NUMBER_KIND,
+    describe_frequency_rule,
     evaluate_frequency_rule,
     generic_observation_problem,
     load_frequency_observation,
@@ -1102,7 +1103,11 @@ def _official_rule(snapshot, criterion, observations):
         rule = _frequency_rule(snapshot, criterion, strength)
     rule = dict(rule, spec_id=identity[0], version=identity[1])
     if rule.get("resolution_status") != "resolved":
-        return _decision(criterion, "needs_review", rule=rule)
+        decision = _decision(criterion, "needs_review", rule=rule)
+        if page_rule:
+            # Reviewer guidance only. Never feed fragments to the evaluator.
+            decision["rule_diagnostics"] = describe_frequency_rule(criterion, label_free)
+        return decision
     if rule.get("interpreter") == "necessary_population_cutoff":
         return _population_cutoff_decision(snapshot, rule, observations)
     primary, sites = _split_obs(observations)

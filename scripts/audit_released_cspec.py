@@ -750,6 +750,10 @@ def frequency_audit(
                 }
             )
             continue
+        diagnostic = decision.get("rule_diagnostics")
+        if diagnostic:
+            parser["blocker"] = diagnostic["blocker"]
+            parser["reasons"] = diagnostic["reasons"]
         outcomes.append(
             {
                 "scene_class": scene_class,

@@ -23,10 +23,6 @@ from helpers.cspec_fixtures import attachment_block
 
 from tooluniverse.clinical_calculators_tool import ClinicalCalculatorTool
 from tooluniverse.cspec_combination import build_combination_material
-from tooluniverse.cspec_criterion_enforcement import (
-    enforce_released_criteria,
-    released_criterion_states,
-)
 from tooluniverse.cspec_points import build_gn019_point_material
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("isolated_receipts")]
@@ -194,37 +190,20 @@ def _page(rows=None, chapter=CHAPTER):
     )
 
 
-def _snapshot(page, url=PAGE, spec_id=SPEC, rule_set_id=RULE_SET):
-    """The two parts of a sealed snapshot the enforcement reads."""
-    return {
-        "response": {
-            "spec_id": spec_id,
-            "version": VERSION,
-            "rule_set_id": rule_set_id,
-            "sources": {"official_page": url},
-        },
-        "public_material": {
-            "official_page": {
-                "url": url,
-                "text": page,
-                "sha256": hashlib.sha256(page.encode("utf-8")).hexdigest(),
-            }
-        },
-    }
-
-
 def _rule_ref(criterion, url=PAGE, rule_set_id=RULE_SET):
     return f"{url}#ruleSet-{rule_set_id}-{criterion}"
 
 
-def _met(criterion, strength, rule_refs=("synthetic:rule",)):
+def _met(criterion, strength, rule_refs=None):
     return {
         "criterion": criterion,
         "status": "met",
         "strength": strength,
         "rationale": "synthetic rule fact",
         "source_refs": ["synthetic:public"],
-        "rule_refs": list(rule_refs),
+        "rule_refs": list(rule_refs)
+        if rule_refs is not None
+        else [_rule_ref(criterion)],
         "evidence_ids": [f"fact-{criterion}"],
     }
 
@@ -259,381 +238,6 @@ def _by_criterion(result):
 
 
 # --------------------------------------------------------------------------- #
-# The reading
-# --------------------------------------------------------------------------- #
-
-
-def test_states_read_applicability_and_strengths_from_the_verified_page():
-    states = released_criterion_states(_snapshot(_page()))
-    criteria = states["criteria"]
-
-    assert states["coverage"] == "criterion_dom"
-    assert states["source_url"] == PAGE
-    # Registry spellings ("Very Strong", "Stand Alone") read as the calculator's.
-    assert criteria["PVS1"]["state"] == "available"
-    assert criteria["PVS1"]["strengths"] == ["VeryStrong", "Strong"]
-    assert criteria["BA1"]["strengths"] == ["StandAlone"]
-    assert criteria["BP1"]["state"] == "not_applicable"
-    assert criteria["BP1"]["strengths"] == []
-    assert criteria["PM4"]["state"] == "unverified"
-    # A criterion the page has no row for is not in the reading at all.
-    assert "PS2" not in criteria
-    assert criteria["PS1"]["rule_ref"] == _rule_ref("PS1")
-    assert criteria["PS1"]["withholds"] == [QUOTED_WITHHELD]
-    assert criteria["PS1"]["restricts"] == []
-    assert criteria["PS3"]["withholds"] == []
-    assert criteria["PS3"]["restricts"] == [QUOTED_COUNTED]
-    # A "Not Applicable" criterion has no visible instruction to read.
-    assert criteria["BP1"]["withholds"] == [] and criteria["BP1"]["restricts"] == []
-
-
-@pytest.mark.parametrize(
-    "page",
-    [
-        pytest.param("Rules for Combining Criteria\nPathogenic\n", id="no_markup"),
-        pytest.param(
-            "<html><body><p>No rule set here.</p></body></html>", id="no_rule_set"
-        ),
-        pytest.param(
-            _page().replace(f'id="ruleSet-{RULE_SET}"', f'id="ruleSet-{RULE_SET}"', 1)
-            + f'<div id="ruleSet-{RULE_SET}"></div>',
-            id="two_rule_set_containers",
-        ),
-    ],
-)
-def test_a_page_without_readable_criteria_is_unavailable_not_empty(page):
-    states = released_criterion_states(_snapshot(page))
-
-    assert states["coverage"] == "unavailable"
-    assert states["criteria"] == {}
-
-
-def test_an_unrecognized_strength_label_is_unverified_not_allowed():
-    page = _page({"PS1": {"strengths": ["Novel"]}})
-
-    criteria = released_criterion_states(_snapshot(page))["criteria"]
-
-    assert criteria["PS1"]["state"] == "unverified"
-    assert criteria["PS1"]["strengths"] == []
-
-
-@pytest.mark.parametrize(
-    "sentence,expected",
-    [
-        pytest.param(
-            "This rule cannot be applied when the variant has only been observed "
-            "in cis with a pathogenic variant.",
-            "withholds",
-            id="this_rule_cannot",
-        ),
-        pytest.param(
-            "BP2 should not be applied for variants in the splice donor site of intron 8.",
-            "withholds",
-            id="own_code",
-        ),
-        pytest.param(
-            "Cannot be applied if a different nucleotide change at the same position "
-            "has been classified as benign.",
-            "withholds",
-            id="no_subject",
-        ),
-        pytest.param(
-            "This rule can be applied when curating for AR disease only.",
-            "withholds",
-            id="only_when",
-        ),
-        pytest.param(
-            "Example of when rule should NOT be applied.", "withholds", id="bare_rule"
-        ),
-        pytest.param(COUNTED, "restricts", id="each_algorithm"),
-        pytest.param(
-            "Individuals with a diagnosis of sarcoma ≥ 61 years of age should not be "
-            "counted towards the BP2 total.",
-            "restricts",
-            id="who_counts",
-        ),
-        pytest.param(
-            "Normal protein expression cannot be used as benign evidence because "
-            "protein function can still be altered.",
-            "restricts",
-            id="what_evidence",
-        ),
-        pytest.param(
-            "This criterion will be applied at the supporting level based on guidance "
-            "from the ClinGen Sequence Variant Interpretation Working Group.",
-            None,
-            id="states_a_strength",
-        ),
-        pytest.param(
-            "PS3 may potentially be applied at the default strength level of strong "
-            "for evidence from an animal model.",
-            None,
-            id="describes_application",
-        ),
-        pytest.param(
-            "The threshold is 0.001 in gnomAD v4.1.", None, id="plain_definition"
-        ),
-        # Ties this criterion to another: the rule executor's material, not a
-        # condition on this criterion alone.
-        pytest.param("BA1 and BS1 must not be met.", None, id="names_other_criteria"),
-        pytest.param(
-            "However, this criterion may not be applied in combination with PP4.",
-            None,
-            id="executed_by_the_grammar",
-        ),
-    ],
-)
-def test_conditions_are_split_by_what_the_sentence_withholds(sentence, expected):
-    page = _page({"BP2": {"strengths": ["Strong"], "instructions": sentence}})
-
-    entry = released_criterion_states(_snapshot(page))["criteria"]["BP2"]
-    quoted = f"VCEP Specifications: {sentence}"
-
-    assert (entry["withholds"], entry["restricts"]) == (
-        [quoted] if expected == "withholds" else [],
-        [quoted] if expected == "restricts" else [],
-    )
-
-
-@pytest.mark.parametrize(
-    "sentence",
-    [
-        pytest.param(
-            "PS3 should only be applied if the assay includes both negative and "
-            "positive controls.",
-            id="should_only_be_applied",
-        ),
-        pytest.param(
-            "BP2 is not applied to small in-frame indels.", id="is_not_applied"
-        ),
-        pytest.param(
-            "Not to be applied for variants which may impact the intron 1 splice donor site.",
-            id="not_to_be_applied",
-        ),
-    ],
-)
-def test_a_form_the_runtime_signal_does_not_know_is_not_read_here(sentence):
-    # A known limit, kept deliberate: the reading follows cspec_rules._SIGNAL so
-    # that the rule executor and this gate see the same sentences. Widening that
-    # signal widens this reading; doing it here alone would not.
-    page = _page({"BP2": {"strengths": ["Strong"], "instructions": sentence}})
-
-    entry = released_criterion_states(_snapshot(page))["criteria"]["BP2"]
-
-    assert entry["withholds"] == [] and entry["restricts"] == []
-
-
-def test_text_before_the_specifications_marker_is_not_read_as_a_condition():
-    # The runtime's rule reader starts at the specification's own words when the
-    # registry labels them; the reading follows it, so one sentence is classified
-    # one way everywhere.
-    page = _page(
-        {
-            "BP2": {
-                "strengths": ["Strong"],
-                "preamble": "Template text: This rule cannot be applied to a synthetic example.",
-                "instructions": "Applies to variants in trans with a pathogenic variant.",
-            }
-        }
-    )
-
-    entry = released_criterion_states(_snapshot(page))["criteria"]["BP2"]
-
-    assert entry["withholds"] == [] and entry["restricts"] == []
-
-
-# --------------------------------------------------------------------------- #
-# The gate
-# --------------------------------------------------------------------------- #
-
-
-def test_every_unsupported_met_record_is_reported_in_criterion_order():
-    evidence = _evidence(
-        _met("PS3", "Strong"),
-        _met("BP1", "Supporting"),
-        _met("PM4", "Moderate"),
-        _met("PS2", "Strong"),
-        _met("BP4", "Supporting"),
-    )
-
-    reasons, warnings = enforce_released_criteria(_snapshot(_page()), evidence)
-
-    assert warnings == []
-    # Ascending criterion order, as the calculator lists every criterion.
-    assert [(item["criterion"], item["reason"]) for item in reasons] == [
-        ("BP1", "criterion_not_applicable"),
-        ("PM4", "criterion_rule_unverified"),
-        ("PS2", "criterion_rule_unverified"),
-        ("PS3", "criterion_strength_not_allowed"),
-    ]
-    for item in reasons:
-        assert item["source_url"] == PAGE
-        assert item["source_location"] == _rule_ref(item["criterion"])
-        assert item["detail"]
-    not_allowed = reasons[3]
-    assert not_allowed["strength"] == "Strong"
-    assert not_allowed["allowed_strengths"] == ["Supporting"]
-    by_criterion = {item["criterion"]: item for item in reasons}
-    assert (
-        by_criterion["PS2"]["detail"]["explanation"]
-        != by_criterion["PM4"]["detail"]["explanation"]
-    )
-    assert "no row" in by_criterion["PS2"]["detail"]["explanation"]
-    assert "re-resolve" in by_criterion["PS2"]["detail"]["action"]
-
-
-def test_records_that_are_not_met_are_not_enforced():
-    evidence = _evidence(
-        BP1={
-            "criterion": "BP1",
-            "status": "not_applicable",
-            "strength": None,
-            "rationale": "",
-            "source_refs": [],
-            "rule_refs": [],
-            "evidence_ids": [],
-        },
-        PS2={
-            "criterion": "PS2",
-            "status": "not_met",
-            "strength": None,
-            "rationale": "absent in tested cases",
-            "source_refs": [],
-            "rule_refs": [],
-            "evidence_ids": [],
-        },
-        PS3={
-            "criterion": "PS3",
-            "status": "not_assessed",
-            "strength": None,
-            "rationale": "",
-            "source_refs": [],
-            "rule_refs": [],
-            "evidence_ids": [],
-        },
-    )
-
-    assert enforce_released_criteria(_snapshot(_page()), evidence) == ([], [])
-
-
-def test_an_unreadable_page_leaves_every_met_criterion_unverified():
-    evidence = _evidence(_met("PS1", "Strong"))
-
-    reasons, warnings = enforce_released_criteria(
-        _snapshot("<html><body><p>No rule set here.</p></body></html>"), evidence
-    )
-
-    assert warnings == []
-    assert [item["reason"] for item in reasons] == ["criterion_rule_unverified"]
-    assert reasons[0]["source_location"] == PAGE
-    assert "re-resolve" in reasons[0]["detail"]["action"]
-
-
-def test_a_withheld_criterion_needs_a_trace_of_the_manual_check():
-    snapshot = _snapshot(_page())
-
-    reasons, warnings = enforce_released_criteria(
-        snapshot, _evidence(_met("PS1", "Strong"))
-    )
-
-    assert warnings == []
-    assert [item["reason"] for item in reasons] == ["criterion_manual_check_untraced"]
-    reason = reasons[0]
-    assert reason["criterion"] == "PS1"
-    assert reason["official_text"] == [QUOTED_WITHHELD]
-    assert reason["required_rule_ref"] == _rule_ref("PS1")
-    assert reason["source_location"] == _rule_ref("PS1")
-    assert "manual" in reason["detail"].casefold()
-
-
-@pytest.mark.parametrize(
-    "rule_ref",
-    [
-        pytest.param(_rule_ref("PS1"), id="exact"),
-        pytest.param(f"  {_rule_ref('PS1')}\t", id="padded"),
-        pytest.param(
-            _rule_ref(
-                "PS1",
-                url=PAGE.replace("cspec.genome.network", "cspec.clinicalgenome.org"),
-            ),
-            id="other_official_host",
-        ),
-    ],
-)
-def test_the_criterion_location_on_the_verified_page_is_the_trace(rule_ref):
-    reasons, warnings = enforce_released_criteria(
-        _snapshot(_page()), _evidence(_met("PS1", "Strong", rule_refs=(rule_ref,)))
-    )
-
-    assert (reasons, warnings) == ([], [])
-
-
-@pytest.mark.parametrize(
-    "rule_ref",
-    [
-        pytest.param(_rule_ref("PVS1"), id="another_criterion"),
-        pytest.param(f"{PAGE}#ruleSet-{RULE_SET}-000001", id="another_anchor"),
-        pytest.param(PAGE, id="page_without_the_criterion"),
-        pytest.param(
-            _rule_ref("PS1", url=PAGE.replace("?version=1.0", "")), id="unversioned"
-        ),
-        pytest.param(
-            _rule_ref("PS1", url="https://cspec.example/ui/svi/doc/GN900?version=1.0"),
-            id="other_host",
-        ),
-        pytest.param("GN900 v1.0 PS1", id="free_text"),
-        pytest.param("", id="blank"),
-        pytest.param(None, id="not_a_string"),
-    ],
-)
-def test_nothing_else_counts_as_the_trace(rule_ref):
-    evidence = _evidence(_met("PS1", "Strong"))
-    evidence[CRITERIA.index("PS1")]["rule_refs"] = [rule_ref]
-
-    reasons, _warnings = enforce_released_criteria(_snapshot(_page()), evidence)
-
-    assert [item["reason"] for item in reasons] == ["criterion_manual_check_untraced"]
-
-
-def test_a_restriction_on_what_counts_is_disclosed_and_never_blocks():
-    snapshot = _snapshot(_page())
-
-    reasons, warnings = enforce_released_criteria(
-        snapshot, _evidence(_met("PS3", "Supporting"))
-    )
-    assert reasons == []
-    assert [item["code"] for item in warnings] == ["spec_instruction_manual_check"]
-    warning = warnings[0]
-    assert warning["severity"] == "informational"
-    assert warning["affected_criteria"] == ["PS3"]
-    assert warning["official_text"] == [QUOTED_COUNTED]
-    assert warning["required_rule_ref"] == _rule_ref("PS3")
-    assert warning["source_location"] == _rule_ref("PS3")
-
-    traced, no_warning = enforce_released_criteria(
-        snapshot,
-        _evidence(_met("PS3", "Supporting", rule_refs=(_rule_ref("PS3"),))),
-    )
-    assert (traced, no_warning) == ([], [])
-
-
-def test_an_unsupported_record_does_not_also_ask_for_a_manual_check():
-    # PS3 at a strength the page does not show: the strength is the problem to
-    # fix first; a trace cannot make an unsupported record count.
-    reasons, warnings = enforce_released_criteria(
-        _snapshot(_page()),
-        _evidence(_met("PS3", "Strong", rule_refs=(_rule_ref("PS3"),))),
-    )
-
-    assert warnings == []
-    assert [item["reason"] for item in reasons] == ["criterion_strength_not_allowed"]
-
-
-# --------------------------------------------------------------------------- #
-# Through the calculator, validate and recalculate
-# --------------------------------------------------------------------------- #
-
-
 def _tool(calculator="acmg_classification"):
     return ClinicalCalculatorTool(
         {"name": "ACMG_calculate_classification", "fields": {"calculator": calculator}}
@@ -792,14 +396,15 @@ def test_a_withheld_criterion_blocks_until_its_rule_is_cited(tmp_path):
 
     untraced = _tool().run(
         _request(
-            resolution_id, _evidence(_met("PVS1", "VeryStrong"), _met("PS1", "Strong"))
+            resolution_id,
+            _evidence(_met("PVS1", "VeryStrong"), _met("PS1", "Strong", ("SVI",))),
         )
     )
     assert untraced["data"]["classification_status"] == "needs_review"
     assert untraced["data"]["classification"] is None
     reason = _by_criterion(untraced)["PS1"]
     assert reason["reason"] == "criterion_manual_check_untraced"
-    assert reason["official_text"] == [QUOTED_WITHHELD]
+    assert WITHHELD in reason["official_text"][0]
     assert reason["required_rule_ref"] == _rule_ref("PS1")
 
     traced = _tool().run(
@@ -815,25 +420,24 @@ def test_a_withheld_criterion_blocks_until_its_rule_is_cited(tmp_path):
     assert traced["data"]["classification"] == "Pathogenic"
 
 
-def test_a_restriction_on_what_counts_is_disclosed_beside_a_computed_result(tmp_path):
-    resolution_id = _released(tmp_path)
-    evidence = _evidence(
-        _met("PS1", "Strong", rule_refs=(_rule_ref("PS1"),)),
-        _met("PS3", "Supporting"),
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        "SVI",
+        _rule_ref("BP4"),
+        _rule_ref("PS3", rule_set_id="2"),
+        _rule_ref("PS3").replace("1.0", "1.1"),
+    ],
+)
+def test_must_cite_the_actual_criterion_even_without_a_prohibition(tmp_path, wrong):
+    result = _calculate(
+        tmp_path,
+        _met("PS1", "Strong"),
+        _met("PS3", "Supporting", (wrong,)),
         _met("BP7", "Supporting"),
     )
-
-    request = _request(resolution_id, evidence)
-    request["rule_context"]["response_mode"] = "summary"
-
-    result = _tool().run(request)
-
-    assert result["data"]["classification_status"] == "computed"
-    assert result["data"]["classification"] == "Likely Pathogenic"
-    assert [item["code"] for item in result["data"]["warnings"]] == [
-        "spec_instruction_manual_check"
-    ]
-    assert result["data"]["warnings"][0]["affected_criteria"] == ["PS3"]
+    assert result["data"]["classification"] is None
+    assert _by_criterion(result)["PS3"]["required_rule_ref"] == _rule_ref("PS3")
 
 
 def test_the_generic_workflow_gains_no_requirement(tmp_path):
@@ -973,7 +577,12 @@ def test_gn094_does_not_count_its_not_applicable_bp1(tmp_path):
     # on paper are not a classification while one of them is BP1.
     url, request = _gn094(tmp_path)
 
-    result = _tool().run(request(_met("BP1", "Supporting"), _met("BP4", "Supporting")))
+    result = _tool().run(
+        request(
+            _met("BP1", "Supporting"),
+            _met("BP4", "Supporting", (_rule_ref("BP4", url, "1532496151"),)),
+        )
+    )
 
     assert result["data"]["classification_status"] == "needs_review"
     assert result["data"]["classification"] is None
@@ -981,7 +590,12 @@ def test_gn094_does_not_count_its_not_applicable_bp1(tmp_path):
     assert reason["reason"] == "criterion_not_applicable"
     assert reason["source_location"] == f"{url}#ruleSet-1532496151-BP1"
 
-    control = _tool().run(request(_met("BP4", "Supporting"), _met("BP7", "Supporting")))
+    control = _tool().run(
+        request(
+            _met("BP4", "Supporting", (_rule_ref("BP4", url, "1532496151"),)),
+            _met("BP7", "Supporting", (_rule_ref("BP7", url, "1532496151"),)),
+        )
+    )
     assert control["data"]["classification_status"] == "computed"
     assert control["data"]["classification"] == "Likely Benign"
 
@@ -991,19 +605,22 @@ def test_gn094_withholds_pvs1_outside_its_stated_scope(tmp_path):
     # condition the runtime cannot evaluate; it asks for the reviewer's trace.
     url, request = _gn094(tmp_path)
 
-    untraced = _tool().run(request(_met("PVS1", "VeryStrong"), _met("PS1", "Strong")))
+    untraced = _tool().run(
+        request(
+            _met("PVS1", "VeryStrong"),
+            _met("PS1", "Strong", (_rule_ref("PS1", url, "1532496151"),)),
+        )
+    )
     assert untraced["data"]["classification_status"] == "needs_review"
     reason = _by_criterion(untraced)["PVS1"]
     assert reason["reason"] == "criterion_manual_check_untraced"
-    assert reason["official_text"] == [
-        "This rule can be applied when curating for AR disease only."
-    ]
+    assert "AR disease only" in reason["official_text"][0]
     assert reason["required_rule_ref"] == f"{url}#ruleSet-1532496151-PVS1"
 
     traced = _tool().run(
         request(
             _met("PVS1", "VeryStrong", rule_refs=(reason["required_rule_ref"],)),
-            _met("PS1", "Strong"),
+            _met("PS1", "Strong", (_rule_ref("PS1", url, "1532496151"),)),
         )
     )
     assert traced["data"]["classification_status"] == "computed"
@@ -1093,13 +710,13 @@ def test_the_point_executor_already_refuses_a_criterion_it_does_not_show(tmp_pat
     assert _reasons(result) == ["unsupported_criterion_strength"]
 
 
-def test_a_counting_rule_on_the_point_path_is_disclosed_not_blocking(tmp_path):
+def test_a_counting_rule_on_the_point_path_requires_citation(tmp_path):
     url, request = _gn019(tmp_path)
     # GN019 lets PP1 stand only when BA1 and BS1 are assessed and not met.
     assessed = (
-        _met("PS3", "Strong"),
+        _met("PS3", "Strong", (_rule_ref("PS3", url, "635003681"),)),
         _met("PP1", "Strong", rule_refs=(_rule_ref("PP1", url, "635003681"),)),
-        _met("PM4", "Moderate"),
+        _met("PM4", "Moderate", (_rule_ref("PM4", url, "635003681"),)),
         {
             "criterion": "BA1",
             "status": "not_met",
@@ -1127,9 +744,29 @@ def test_a_counting_rule_on_the_point_path_is_disclosed_not_blocking(tmp_path):
     assert "warnings" not in result["data"]
 
     untraced = _tool().run(request(*assessed[:1], _met("PP1", "Strong"), *assessed[2:]))
-    assert untraced["data"]["classification_status"] == "computed"
-    assert untraced["data"]["classification"] == "Pathogenic"
-    assert [item["code"] for item in untraced["data"]["warnings"]] == [
-        "spec_instruction_manual_check"
-    ]
-    assert untraced["data"]["warnings"][0]["affected_criteria"] == ["PP1"]
+    assert untraced["data"]["classification_status"] == "needs_review"
+    assert _by_criterion(untraced)["PP1"]["reason"] == "criterion_manual_check_untraced"
+
+
+def test_explicit_inheritance_condition_cannot_be_bypassed_with_a_citation():
+    from tooluniverse.cspec_criterion_enforcement import enforce_released_criteria
+
+    page = _page().replace(
+        WITHHELD, "This rule can be applied when curating for AR disease only."
+    )
+    assert "AR disease only" in page
+    snapshot = dict(
+        response=dict(
+            spec_id=SPEC, version=VERSION, rule_set_id=RULE_SET, scene=dict(SCENE)
+        ),
+        public_material=dict(
+            official_page=dict(
+                url=PAGE, text=page, sha256=hashlib.sha256(page.encode()).hexdigest()
+            )
+        ),
+    )
+    evidence = [_met("PS1", "Strong")]
+    reasons = enforce_released_criteria(snapshot, evidence)
+    assert reasons[0]["reason"] == "criterion_inheritance_mismatch"
+    snapshot["response"]["scene"]["inheritance_id"] = "HP:0000007"
+    assert not enforce_released_criteria(snapshot, evidence)

@@ -330,6 +330,18 @@ def _request(
         rule_context["resolution_id"] = resolution_id
     if resolution_receipt is not None:
         rule_context["resolution_receipt"] = resolution_receipt
+    ids = {"GN094": "1532496151", "GN003": "135640513"}
+    if spec_id in ids and evidence:
+        version = rule_context["specification"]["version"]
+        url = (
+            f"https://cspec.genome.network/cspec/ui/svi/doc/{spec_id}?version={version}"
+        )
+        evidence = [
+            dict(row, rule_refs=[f"{url}#ruleSet-{ids[spec_id]}-{row['criterion']}"])
+            if row.get("rule_refs") == [f"synthetic:rule-{row['criterion']}"]
+            else row
+            for row in evidence
+        ]
     return {
         "variant_context": variant_context or _variant_context(scene_name),
         "rule_context": rule_context,
@@ -1256,7 +1268,13 @@ def test_generic_frequency_rejects_mismatches_and_invalid_sources(
 
     # Bare not_found on PM2 without verified coverage -> rejected
     bare_nf = _store_freq(
-        tmp_path, monkeypatch, lookup_status="not_found", ac=None, an=None, af=None, faf95=None
+        tmp_path,
+        monkeypatch,
+        lookup_status="not_found",
+        ac=None,
+        an=None,
+        af=None,
+        faf95=None,
     )
     res_bare_nf = _calc_tool().run(
         _request(
@@ -1318,7 +1336,13 @@ def test_generic_frequency_rejects_mismatches_and_invalid_sources(
     # An exome miss paired with the exome covered_no_alternate site-AN, both
     # from the official source -> verified absence accepted.
     exome_nf = _store_freq(
-        tmp_path, monkeypatch, lookup_status="not_found", ac=None, an=None, af=None, faf95=None,
+        tmp_path,
+        monkeypatch,
+        lookup_status="not_found",
+        ac=None,
+        an=None,
+        af=None,
+        faf95=None,
         callset="exome",
     )
     res_covered = _calc_tool().run(
@@ -2080,7 +2104,9 @@ def test_validate_accepts_a_tool_written_miss_only_beside_its_own_callsets_recei
     same = _store_site_an(tmp_path, monkeypatch, callset=callset)
     elsewhere = _store_site_an(tmp_path, monkeypatch, callset=other)
 
-    paired = _validate_tool().run({"request": _pm2_request(res_id, [miss, same])})["data"]
+    paired = _validate_tool().run({"request": _pm2_request(res_id, [miss, same])})[
+        "data"
+    ]
     assert paired["ready"] is True, paired["review_reasons"]
     assert paired["classification"] is None
 
@@ -2135,7 +2161,9 @@ def test_calculate_and_recalculate_pair_a_tool_written_miss_per_observation(
     monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
     res_id, _ = _write_snapshot(tmp_path)
-    miss = _tool_miss_receipts(callset="exome")["frequency_evidence"][0]["observation_id"]
+    miss = _tool_miss_receipts(callset="exome")["frequency_evidence"][0][
+        "observation_id"
+    ]
     same = _store_site_an(tmp_path, monkeypatch, callset="exome")
     elsewhere = _store_site_an(tmp_path, monkeypatch, callset="genome")
 
@@ -2147,7 +2175,12 @@ def test_calculate_and_recalculate_pair_a_tool_written_miss_per_observation(
         {
             "original_request": _pm2_request(res_id, [miss, same]),
             "replacements": [
-                _ev("PM2", "met", "Supporting", frequency_observation_ids=[miss, elsewhere])
+                _ev(
+                    "PM2",
+                    "met",
+                    "Supporting",
+                    frequency_observation_ids=[miss, elsewhere],
+                )
             ],
         }
     )["data"]
@@ -2160,7 +2193,9 @@ def test_calculate_and_recalculate_pair_a_tool_written_miss_per_observation(
     # pause names the pair that was not verified.
     assert recalc["point_delta"] is None
     assert recalc["after"]["total_score"] is None
-    assert _reason_codes(recalc["after"]) == ["frequency_observation_unverified_absence"]
+    assert _reason_codes(recalc["after"]) == [
+        "frequency_observation_unverified_absence"
+    ]
     change = recalc["changes"][0]
     assert change["criterion"] == "PM2" and change["changed"] is True
     assert change["before_contribution"]["points"] == 1
@@ -2201,12 +2236,16 @@ def test_validate_refuses_site_receipts_of_an_untrusted_or_mismatched_origin(
     monkeypatch.setenv("TOOLUNIVERSE_CSPEC_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setenv("TOOLUNIVERSE_FREQUENCY_OBSERVATION_DIR", str(tmp_path))
     res_id, _ = _write_snapshot(tmp_path)
-    miss = _tool_miss_receipts(callset="exome")["frequency_evidence"][0]["observation_id"]
+    miss = _tool_miss_receipts(callset="exome")["frequency_evidence"][0][
+        "observation_id"
+    ]
 
     def codes(**kwargs):
         receipt = _store_site_an(tmp_path, monkeypatch, callset="exome", **kwargs)
         return _reason_codes(
-            _validate_tool().run({"request": _pm2_request(res_id, [miss, receipt])})["data"]
+            _validate_tool().run({"request": _pm2_request(res_id, [miss, receipt])})[
+                "data"
+            ]
         )
 
     # No source at all.

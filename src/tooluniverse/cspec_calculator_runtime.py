@@ -424,21 +424,6 @@ def execute_resolution_snapshot(
             material_gap["method"] = {"name": verified_method}
         material_gap["resolution"] = _resolution_block(snapshot)
         return material_gap
-    result = _execute_verified_rules(
-        snapshot, evidence, verified_method, variant_context, validated_frequency
-    )
-    return _veto_unsupported(snapshot, result, evidence)
-
-
-def _execute_verified_rules(
-    snapshot: Dict[str, Any],
-    evidence: List[Dict[str, Any]],
-    verified_method: str,
-    variant_context: Dict[str, Any],
-    validated_frequency: Optional[Dict[str, Any]],
-) -> Dict[str, Any]:
-    """Frequency evidence against the verified rules, then the rule executor."""
-    spec_id = snapshot["response"].get("spec_id")
     if (
         validated_frequency
         and validated_frequency["authority"]["type"] == "released_cspec"
@@ -462,39 +447,17 @@ def _execute_verified_rules(
     if "method" not in result:
         result["method"] = {"name": verified_method}
     result["resolution"] = _resolution_block(snapshot)
+    if result.get("classification_status") == "computed":
+        reasons = enforce_released_criteria(snapshot, evidence)
+        if reasons:
+            return {
+                "classification_status": "needs_review",
+                "classification": None,
+                "review_reasons": reasons,
+                "method": result["method"],
+                "resolution": result["resolution"],
+            }
     return result
-
-
-def _veto_unsupported(
-    snapshot: Dict[str, Any],
-    result: Dict[str, Any],
-    evidence: List[Dict[str, Any]],
-) -> Dict[str, Any]:
-    """A formal result rests only on met records the verified page supports.
-
-    The executors read a rule set's rows, points and cross-criterion rules;
-    whether the page keeps each criterion, which strengths it shows for it and
-    what it says about applying the criterion itself are checked here, against
-    the same stored page. Enforcement is a veto: it replaces a computed
-    classification, and leaves a pause as its executor wrote it, because a
-    pause already issues no classification. A condition the runtime cannot
-    evaluate that does not withhold the criterion rides along as a warning.
-    """
-    reasons, warnings = enforce_released_criteria(snapshot, evidence)
-    if warnings:
-        result["warnings"] = warnings
-    if not reasons or result.get("classification_status") != "computed":
-        return result
-    vetoed: Dict[str, Any] = {
-        "classification_status": "needs_review",
-        "classification": None,
-        "review_reasons": reasons,
-        "method": result.get("method"),
-        "resolution": result.get("resolution"),
-    }
-    if warnings:
-        vetoed["warnings"] = warnings
-    return vetoed
 
 
 def summarize_result(data: Dict[str, Any]) -> Dict[str, Any]:

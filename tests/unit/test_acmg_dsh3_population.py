@@ -1357,6 +1357,10 @@ def test_the_saved_registry_page_keeps_its_words_and_loses_only_its_labels(
     for code in ("BA1", "PM2"):
         rule = _row(result, code)["rule"]
         assert rule["resolution_status"] == "unresolved"
+        diagnostic = _row(result, code)["rule_diagnostics"]
+        assert diagnostic["criterion"] == code
+        assert diagnostic["blocker"] and diagnostic["reasons"]
+        assert rule["threshold"] is None and "receipt" not in result["data"]
         # The assessment quotes the page as the registry rendered it.
         assert rule["text"] == assessor._page_rule(snapshot, code)[0]
     assert _row(result, "BS1")["rule"] == {

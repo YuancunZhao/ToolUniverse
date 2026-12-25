@@ -1141,13 +1141,21 @@ def test_a_description_is_deterministic_and_leaves_its_text_alone():
 
 def test_a_single_threshold_is_reported_with_only_what_it_says():
     """A threshold without its confidence, release or callset is described, not bound."""
-    described = describe("gnomAD Grpmax FAF ≥ 1:20,000 (≥ 0.005% or 0.00005) Gene-specific")
+    described = describe(
+        "gnomAD Grpmax FAF ≥ 1:20,000 (≥ 0.005% or 0.00005) Gene-specific"
+    )
     assert described["form"] == "single_threshold"
     assert described["blocker"] == "binding_incomplete"
     assert described["text_fully_read"] is True
     item = only(described)
-    assert (item["comparator"], item["threshold_exact"], item["threshold"]) == (">=", "1/20000", 5e-5)
-    assert item["displays"] == ["0.005%", "0.00005"] and item["displays_disagree"] is False
+    assert (item["comparator"], item["threshold_exact"], item["threshold"]) == (
+        ">=",
+        "1/20000",
+        5e-5,
+    )
+    assert (
+        item["displays"] == ["0.005%", "0.00005"] and item["displays_disagree"] is False
+    )
     assert item["measure"] == "faf" and item["confidence"] is None
     assert item["scope"] == "grpmax"
     assert item["datasets"] == [
@@ -1166,35 +1174,58 @@ def test_a_single_threshold_is_reported_with_only_what_it_says():
 
 def test_bindings_are_reported_as_written_never_filled_in():
     """Release, callset and confidence come from the page or stay empty."""
-    stated = only(describe("Applicable to variants with a GrpMax FAF >= 0.003 in gnomAD v4.1.0."))
+    stated = only(
+        describe("Applicable to variants with a GrpMax FAF >= 0.003 in gnomAD v4.1.0.")
+    )
     assert stated["datasets"][0]["releases"] == ["4.1.0"]
     assert stated["confidence"] is None and stated["callsets"] == []
 
-    floating = only(describe("Any variant with Grpmax >0.006 in the most recent version of gnomAD."))
+    floating = only(
+        describe("Any variant with Grpmax >0.006 in the most recent version of gnomAD.")
+    )
     assert floating["datasets"] == [
         {"dataset": "gnomad", "releases": [], "unbounded": True, "example": False}
     ]
-    assert "dataset_release_unbounded" in codes(describe("Any variant with Grpmax >0.006 in the most recent version of gnomAD."))
+    assert "dataset_release_unbounded" in codes(
+        describe("Any variant with Grpmax >0.006 in the most recent version of gnomAD.")
+    )
 
-    example = describe("Use the current version of gnomAD (e.g. v.4.1.1 on GRCh38). AF < 0.0004 in gnomAD.")
+    example = describe(
+        "Use the current version of gnomAD (e.g. v.4.1.1 on GRCh38). AF < 0.0004 in gnomAD."
+    )
     # The example version is guidance, not a release of the threshold's sentence.
     assert only(example)["datasets"][0]["releases"] == []
     assert "dataset_release_unspecified" in codes(example)
-    assert example["guidance"]["datasets"] == ["gnomad (version unbounded; e.g. v4.1.1)"]
+    assert example["guidance"]["datasets"] == [
+        "gnomad (version unbounded; e.g. v4.1.1)"
+    ]
 
-    either = describe("The minor allele frequency using the FAF of either exomes or genomes in gnomAD is >= 0.00002.")
+    either = describe(
+        "The minor allele frequency using the FAF of either exomes or genomes in gnomAD is >= 0.00002."
+    )
     assert only(either)["callsets"] == ["exome", "genome"]
     assert "callset_alternatives" in codes(either)
 
-    alternatives = describe("Allele frequency is above 0.04% in gnomAD or other large population database.")
-    assert [d["dataset"] for d in only(alternatives)["datasets"]] == ["gnomad", "population_database"]
+    alternatives = describe(
+        "Allele frequency is above 0.04% in gnomAD or other large population database."
+    )
+    assert [d["dataset"] for d in only(alternatives)["datasets"]] == [
+        "gnomad",
+        "population_database",
+    ]
     assert {"dataset_alternatives", "dataset_unsupported"} <= codes(alternatives)
 
-    moving = describe("Met by Grpmax FAF >= 0.0006 in gnomAD v4.1.1 or the most up-to-date version of gnomAD.")
+    moving = describe(
+        "Met by Grpmax FAF >= 0.0006 in gnomAD v4.1.1 or the most up-to-date version of gnomAD."
+    )
     assert [d["releases"] for d in only(moving)["datasets"]] == [["4.1.1"], []]
     assert "dataset_alternatives" in codes(moving)
 
-    release_in_brackets = only(describe("Use a FAF cutoff of >= 0.00016 GroupMax Filtering Allele Frequency in gnomAD (based on gnomAD v4 release)."))
+    release_in_brackets = only(
+        describe(
+            "Use a FAF cutoff of >= 0.00016 GroupMax Filtering Allele Frequency in gnomAD (based on gnomAD v4 release)."
+        )
+    )
     assert release_in_brackets["datasets"][0]["releases"] == ["4"]
     assert release_in_brackets["scope"] == "grpmax"
 
@@ -1205,17 +1236,26 @@ def test_scope_and_measure_are_named_or_flagged_not_assumed():
     # The parser binds a scope-less FAF at its population maximum and a
     # scope-less AF as pooled; the description says the same and marks it implied.
     pooled = describe("Allele frequency >= 0.002 (0.2%)")
-    assert (only(pooled)["measure"], only(pooled)["scope"], only(pooled)["scope_implied"]) == ("af", "overall", True)
+    assert (
+        only(pooled)["measure"],
+        only(pooled)["scope"],
+        only(pooled)["scope_implied"],
+    ) == ("af", "overall", True)
     assert "scope_unspecified" not in codes(pooled)
 
     written = describe("Allele frequency >= 0.002 (0.2%) overall.")
-    assert (only(written)["scope"], only(written)["scope_implied"]) == ("overall", False)
+    assert (only(written)["scope"], only(written)["scope_implied"]) == (
+        "overall",
+        False,
+    )
 
     highest = describe("Highest minor allele frequency >0.01 (>1%) in gnomAD.")
     assert only(highest)["measure"] == "af" and only(highest)["scopes"] == ["max"]
     assert "scope_unsupported" in codes(highest)
 
-    continental = describe("Minor allele frequency < 0.001 in any continental population in gnomAD.")
+    continental = describe(
+        "Minor allele frequency < 0.001 in any continental population in gnomAD."
+    )
     assert only(continental)["scopes"] == ["continental_population"]
     assert "scope_unsupported" in codes(continental)
 
@@ -1227,7 +1267,9 @@ def test_scope_and_measure_are_named_or_flagged_not_assumed():
     assert only(abbreviation)["measure"] == "faf"
     assert "measure_alternatives" not in codes(abbreviation)
 
-    both = describe("The minor allele frequency using the filtering allele frequency of either exomes or genomes in gnomAD is >= 0.0002.")
+    both = describe(
+        "The minor allele frequency using the filtering allele frequency of either exomes or genomes in gnomAD is >= 0.0002."
+    )
     assert sorted(only(both)["measures"]) == ["af", "faf"]
     assert "measure_alternatives" in codes(both)
 
@@ -1237,10 +1279,15 @@ def test_scope_and_measure_are_named_or_flagged_not_assumed():
 
 def test_no_threshold_is_chosen_for_the_caller():
     """Two bounds that are not one closed range are both reported."""
-    conditioned = describe("MAF of >=0.005 (0.5%) for autosomal recessive; MAF of >=0.001 (0.1%) for autosomal dominant.")
+    conditioned = describe(
+        "MAF of >=0.005 (0.5%) for autosomal recessive; MAF of >=0.001 (0.1%) for autosomal dominant."
+    )
     assert conditioned["form"] == "multiple_thresholds"
     assert conditioned["blocker"] == "multiple_thresholds"
-    assert [t["threshold_exact"] for t in conditioned["thresholds"]] == ["1/200", "1/1000"]
+    assert [t["threshold_exact"] for t in conditioned["thresholds"]] == [
+        "1/200",
+        "1/1000",
+    ]
     assert kinds(conditioned) == ["inheritance_condition", "inheritance_condition"]
 
     conflicting = describe(
@@ -1259,12 +1306,18 @@ def test_no_threshold_is_chosen_for_the_caller():
     assert closed["form"] == "threshold_range"
     item = only(closed)
     assert (item["comparator"], item["upper_comparator"]) == (">=", "<")
-    assert (item["threshold_exact"], item["upper_threshold_exact"]) == ("1/2000", "1/1000")
+    assert (item["threshold_exact"], item["upper_threshold_exact"]) == (
+        "1/2000",
+        "1/1000",
+    )
 
     for wording in ("between 0.0274 and 0.00274", "of 0.00057 - 0.00569"):
         ranged = describe(f"Allele frequency {wording}")
         assert ranged["form"] == "threshold_range"
-        assert (only(ranged)["comparator"], only(ranged)["upper_comparator"]) == (None, None)
+        assert (only(ranged)["comparator"], only(ranged)["upper_comparator"]) == (
+            None,
+            None,
+        )
         assert "comparator_unspecified" in ranged["reasons"]
         assert only(ranged)["threshold"] < only(ranged)["upper_threshold"]
 
@@ -1272,7 +1325,11 @@ def test_no_threshold_is_chosen_for_the_caller():
     assert bare["form"] == "single_threshold"
     assert only(bare)["comparator"] is None
     assert only(bare)["annotated_comparators"] == [">"]
-    assert {"comparator_unspecified", "measure_unspecified", "dataset_unspecified"} <= codes(bare)
+    assert {
+        "comparator_unspecified",
+        "measure_unspecified",
+        "dataset_unspecified",
+    } <= codes(bare)
 
     cutoff = describe("MAF cutoff of 0.2%.")
     assert only(cutoff)["comparator"] is None
@@ -1297,9 +1354,13 @@ def test_another_criterion_s_threshold_is_not_this_rule_s():
     described = describe(text, "BA1")
     assert [t["threshold_exact"] for t in described["thresholds"]] == ["9/500"]
     assert described["other_criterion_comparisons"] == [
-        {"comparator": ">", "threshold_exact": "9/5000", "upper_threshold_exact": None,
-         "sentence": "The BA1 value was derived by raising the BS1 lower cutoff (> 0.0018) by one order of magnitude",
-         "read": False}
+        {
+            "comparator": ">",
+            "threshold_exact": "9/5000",
+            "upper_threshold_exact": None,
+            "sentence": "The BA1 value was derived by raising the BS1 lower cutoff (> 0.0018) by one order of magnitude",
+            "read": False,
+        }
     ]
     assert "> 0.0018" in described["unread_comparisons"]
 
@@ -1308,8 +1369,13 @@ def test_another_criterion_s_threshold_is_not_this_rule_s():
     foreign_label = describe("BS1: Minor allele frequency >= 0.0015 (0.15%).", "PM2")
     assert foreign_label["form"] == "unrecognised"
     assert foreign_label["other_criterion_comparisons"] == [
-        {"comparator": ">=", "threshold_exact": "3/2000", "upper_threshold_exact": None,
-         "sentence": "BS1: Minor allele frequency >= 0.0015 (0.15%)", "read": True}
+        {
+            "comparator": ">=",
+            "threshold_exact": "3/2000",
+            "upper_threshold_exact": None,
+            "sentence": "BS1: Minor allele frequency >= 0.0015 (0.15%)",
+            "read": True,
+        }
     ]
     own_turn = describe("Use BS1 cut off of >= 0.0000156 FAF in gnomAD.", "BS1")
     assert only(own_turn)["threshold_exact"] == "39/2500000"
@@ -1331,12 +1397,27 @@ def test_conditions_are_named_and_keep_the_rule_unresolved():
         "coverage_depth",
     ]
     by_kind = {item["kind"]: item for item in described["conditions"]}
-    assert (by_kind["allele_count_unmarked"]["comparator"], by_kind["allele_count_unmarked"]["value"]) == (">", 2000)
-    assert (by_kind["alternate_count"]["comparator"], by_kind["alternate_count"]["value"]) == (">=", 5)
-    assert (by_kind["coverage_depth"]["comparator"], by_kind["coverage_depth"]["value"]) == ("<", 30)
-    assert {"condition_allele_count_unmarked", "condition_alternate_count", "condition_coverage_depth"} <= codes(described)
+    assert (
+        by_kind["allele_count_unmarked"]["comparator"],
+        by_kind["allele_count_unmarked"]["value"],
+    ) == (">", 2000)
+    assert (
+        by_kind["alternate_count"]["comparator"],
+        by_kind["alternate_count"]["value"],
+    ) == (">=", 5)
+    assert (
+        by_kind["coverage_depth"]["comparator"],
+        by_kind["coverage_depth"]["value"],
+    ) == ("<", 30)
+    assert {
+        "condition_allele_count_unmarked",
+        "condition_alternate_count",
+        "condition_coverage_depth",
+    } <= codes(described)
 
-    tested = describe("Variant must be present in >= 5 alleles in any continental population dataset of at least 2,000 observed alleles.")
+    tested = describe(
+        "Variant must be present in >= 5 alleles in any continental population dataset of at least 2,000 observed alleles."
+    )
     assert kinds(tested) == ["alternate_count", "site_allele_number"]
     assert tested["form"] == "unrecognised"
 
@@ -1345,11 +1426,17 @@ def test_conditions_are_named_and_keep_the_rule_unresolved():
         "Read depth must be at least 25x. Consider exceptions for well-established founder variants."
     )
     # A kind is reported once per statement that carries it; each keeps its text.
-    assert set(kinds(attached)) == {"coverage_depth", "founder_exclusion", "variant_exception_list"}
+    assert set(kinds(attached)) == {
+        "coverage_depth",
+        "founder_exclusion",
+        "variant_exception_list",
+    }
     assert len(attached["conditions"]) == 5
     assert attached["blocker"] == "unsupported_conditions"
 
-    zygotes = describe("Allele frequency >0.01 (1.0%) in gnomAD with no homozygotes observed.")
+    zygotes = describe(
+        "Allele frequency >0.01 (1.0%) in gnomAD with no homozygotes observed."
+    )
     assert "zygote_condition" in kinds(zygotes)
 
     quality = describe(
@@ -1359,11 +1446,19 @@ def test_conditions_are_named_and_keep_the_rule_unresolved():
     assert kinds(quality) == ["quality_filters"]
     assert only(quality)["datasets"] == []
 
-    strength = describe("Apply as PM2_Supporting (not moderate). gnomAD Grpmax FAF <= 0.000003 in gnomAD v4.1 joint.", "PM2")
+    strength = describe(
+        "Apply as PM2_Supporting (not moderate). gnomAD Grpmax FAF <= 0.000003 in gnomAD v4.1 joint.",
+        "PM2",
+    )
     # The strength to use and the strength not to use are each kept.
-    assert sorted(item["tier"] for item in strength["conditions"]) == ["moderate", "supporting"]
+    assert sorted(item["tier"] for item in strength["conditions"]) == [
+        "moderate",
+        "supporting",
+    ]
 
-    populations = describe("FAF >= 0.001 in gnomAD. Do not use Finnish, Ashkenazi Jewish, or Other populations in gnomAD.")
+    populations = describe(
+        "FAF >= 0.001 in gnomAD. Do not use Finnish, Ashkenazi Jewish, or Other populations in gnomAD."
+    )
     assert "population_restriction" in kinds(populations)
 
     inheritance = describe("MAF of >=0.005 (0.5%) for autosomal recessive.")
@@ -1383,7 +1478,9 @@ def test_unread_text_is_returned_and_its_numbers_are_not_read():
     assert described["blocker"] == "unread_text"
     assert "text_unparsed" in described["reasons"]
 
-    nothing = describe("Rare in controls, defined by an AF of 0.0003% if the AC is > 1.")
+    nothing = describe(
+        "Rare in controls, defined by an AF of 0.0003% if the AC is > 1."
+    )
     assert nothing["form"] == "unrecognised" and nothing["thresholds"] == []
     assert nothing["unread_comparisons"] == ["> 1"]
     assert "comparison_in_unread_text" in nothing["reasons"]
@@ -1394,7 +1491,10 @@ def test_unread_text_is_returned_and_its_numbers_are_not_read():
     assert [item["role"] for item in glued["unparsed"]] == ["number"]
     assert "50%" in glued["unread_comparisons"]
 
-    weight = describe("Absent/rare from controls in an ethnically-matched cohort population sample ( >=1).", "PM2")
+    weight = describe(
+        "Absent/rare from controls in an ethnically-matched cohort population sample ( >=1).",
+        "PM2",
+    )
     assert weight["form"] == "absence"
     assert kinds(weight) == ["count_unspecified"]
 
@@ -1407,11 +1507,17 @@ def test_absence_rules_and_alternatives():
     assert absent["absence"][0]["max_alleles"] == 0
     assert "absence_rule" in absent["reasons"]
 
-    allowed = describe("The MAF in population databases of at least 2000 alleles is absent (1 allele allowed).", "PM2")
+    allowed = describe(
+        "The MAF in population databases of at least 2000 alleles is absent (1 allele allowed).",
+        "PM2",
+    )
     assert allowed["form"] == "absence"
     assert allowed["absence"][0]["max_alleles"] == 1
 
-    alternative = describe("PM2_Supporting can be applied for variants either absent from gnomAD or with <= 0.00000156 (0.000156%) FAF in gnomAD.", "PM2")
+    alternative = describe(
+        "PM2_Supporting can be applied for variants either absent from gnomAD or with <= 0.00000156 (0.000156%) FAF in gnomAD.",
+        "PM2",
+    )
     assert alternative["form"] == "single_threshold"
     assert "alternative_statements" in alternative["reasons"]
     assert alternative["blocker"] == "threshold_ambiguous"
@@ -1430,11 +1536,16 @@ def test_registry_values_are_not_part_of_the_rule():
     assert kinds(described) == ["site_allele_number"]
     assert only(described)["threshold_exact"] == "3/10000"
 
-    leading = describe("None Variant must be absent in females in population databases, such as gnomAD. 1", "PM2")
+    leading = describe(
+        "None Variant must be absent in females in population databases, such as gnomAD. 1",
+        "PM2",
+    )
     assert leading["form"] == "absence"
     assert kinds(leading) == ["sex_restriction"]
 
-    joined = describe("Allele frequency is greater than expected for disorder Met for GrpMax FAF >= 1.11 x 10 -6 (0.00000111) in gnomAD.")
+    joined = describe(
+        "Allele frequency is greater than expected for disorder Met for GrpMax FAF >= 1.11 x 10 -6 (0.00000111) in gnomAD."
+    )
     item = only(joined)
     assert (item["measure"], item["threshold_exact"]) == ("faf", "111/100000000")
     assert item["scope"] == "grpmax"
@@ -1448,8 +1559,14 @@ def test_a_fully_bound_statement_agrees_with_the_parser():
     ):
         described = describe(text)
         assert described["blocker"] == "none" and described["reasons"] == []
-        assert described["binding_complete"] is True and described["text_fully_read"] is True
-        assert parse_frequency_rule("BA1", "StandAlone", text, "test")["resolution_status"] == "resolved"
+        assert (
+            described["binding_complete"] is True
+            and described["text_fully_read"] is True
+        )
+        assert (
+            parse_frequency_rule("BA1", "StandAlone", text, "test")["resolution_status"]
+            == "resolved"
+        )
 
 
 def test_describing_never_resolves_or_evaluates():
@@ -1461,7 +1578,9 @@ def test_describing_never_resolves_or_evaluates():
     assert parsed["resolution_status"] == "unresolved"
     assert parsed["threshold"] is None and parsed["comparator"] is None
     assert "thresholds" not in parsed
-    assert evaluate_frequency_rule(parsed, faf_observation(0.5))["status"] == "unresolved"
+    assert (
+        evaluate_frequency_rule(parsed, faf_observation(0.5))["status"] == "unresolved"
+    )
 
 
 def test_a_huge_text_is_reported_not_parsed():
@@ -1483,7 +1602,11 @@ def test_a_database_that_begins_with_a_number_is_not_a_number():
     item = only(legacy)
     assert (item["comparator"], item["threshold_exact"]) == (">", "3/1000")
     assert [d["dataset"] for d in item["datasets"]] == ["esp", "1000g", "exac"]
-    assert {"dataset_alternatives", "dataset_unsupported", "scope_unsupported"} <= codes(legacy)
+    assert {
+        "dataset_alternatives",
+        "dataset_unsupported",
+        "scope_unsupported",
+    } <= codes(legacy)
     assert kinds(legacy) == ["sex_restriction"]
 
     depth = describe(
@@ -1491,7 +1614,8 @@ def test_a_database_that_begins_with_a_number_is_not_a_number():
     )
     assert only(depth)["threshold_exact"] == "1/25000"
     assert {(c["kind"], c.get("value")) for c in depth["conditions"]} == {
-        ("site_allele_number", 2500), ("coverage_depth", 30)
+        ("site_allele_number", 2500),
+        ("coverage_depth", 30),
     }
 
     ratio = describe(
@@ -1510,7 +1634,11 @@ def test_a_name_is_kept_as_written_and_never_read():
     )
     assert named["named_for"] == ["ABCD1"]
     item = only(named)
-    assert (item["comparator"], item["threshold_exact"], item["scope"]) == (">=", "1/5000", "subpopulation_max")
+    assert (item["comparator"], item["threshold_exact"], item["scope"]) == (
+        ">=",
+        "1/5000",
+        "subpopulation_max",
+    )
     assert item["measures"] == ["af", "faf"] and item["measure"] is None
     assert "measure_alternatives" in codes(named)
 
@@ -1534,21 +1662,34 @@ def test_how_a_threshold_was_derived_is_cut_away_from_it():
         "frequency >0.0043."
     )
     assert derived["form"] == "single_threshold"
-    assert [(t["comparator"], t["threshold_exact"]) for t in derived["thresholds"]] == [(">", "43/10000")]
+    assert [(t["comparator"], t["threshold_exact"]) for t in derived["thresholds"]] == [
+        (">", "43/10000")
+    ]
     assert len(only(derived)["sentences"]) == 2
     # The calculator's own numbers are not read; the bound they sit beside is.
     assert [u["role"] for u in derived["unparsed"]] == ["regulatory", "number"]
     assert derived["conditions"] == []
 
-    marked = describe("Applicable when GrpMax Filtering Allele Frequency is ≥0.00025 (0.025%) -4 Disease-specific")
+    marked = describe(
+        "Applicable when GrpMax Filtering Allele Frequency is ≥0.00025 (0.025%) -4 Disease-specific"
+    )
     assert marked["text_fully_read"] is True
-    assert only(marked)["sentences"] == ["Applicable when GrpMax Filtering Allele Frequency is ≥0.00025 (0.025%)"]
+    assert only(marked)["sentences"] == [
+        "Applicable when GrpMax Filtering Allele Frequency is ≥0.00025 (0.025%)"
+    ]
 
-    science = describe("Used if the gnomAD total allele frequency is ≤ 2.5 x 10 -4 -4 Disease-specific,Strength")
+    science = describe(
+        "Used if the gnomAD total allele frequency is ≤ 2.5 x 10 -4 -4 Disease-specific,Strength"
+    )
     assert only(science)["threshold_exact"] == "1/4000"
-    assert only(science)["sentences"] == ["Used if the gnomAD total allele frequency is ≤ 2.5 x 10 -4"]
+    assert only(science)["sentences"] == [
+        "Used if the gnomAD total allele frequency is ≤ 2.5 x 10 -4"
+    ]
 
-    point = describe("Variant is absent in the most recent version of gnomAD available at the time of curation 12 Disease-specific", "PM2")
+    point = describe(
+        "Variant is absent in the most recent version of gnomAD available at the time of curation 12 Disease-specific",
+        "PM2",
+    )
     assert point["form"] == "absence" and point["conditions"] == []
     assert point["absence"][0]["sentence"] == (
         "Variant is absent in the most recent version of gnomAD available at the time of curation"
@@ -1560,7 +1701,11 @@ def test_reference_numbers_are_not_counts():
         "Allele frequency >0.0045 (0.45%) in gnomAD v4 in any continental population with >2,300 alleles. "
         "Variants in Appendix 5 are excluded from this criterion."
     )
-    assert set(kinds(appendix)) == {"allele_count_unmarked", "variant_exception_list", "external_reference"}
+    assert set(kinds(appendix)) == {
+        "allele_count_unmarked",
+        "variant_exception_list",
+        "external_reference",
+    }
     prevalence = describe(
         "gnomAD popmax filtering allele frequency >0.0051. Prevalence: 1 in 90,000 "
         "(calculated at 1 in 6,000,000 based on a cohort, PMID 12345678)."
@@ -1576,17 +1721,31 @@ def test_an_allowance_in_one_sex_keeps_both_the_cap_and_the_sex():
         "PM2",
     )
     assert allowed["form"] == "absence" and allowed["absence"][0]["max_alleles"] == 1
-    assert set(kinds(allowed)) == {"site_allele_number", "sex_restriction", "strength_restriction"}
+    assert set(kinds(allowed)) == {
+        "site_allele_number",
+        "sex_restriction",
+        "strength_restriction",
+    }
 
 
 def test_a_dataset_named_as_an_instance_is_not_a_second_choice():
-    instance = describe("Variant must be absent in males in population databases, such as gnomAD.", "PM2")
+    instance = describe(
+        "Variant must be absent in males in population databases, such as gnomAD.",
+        "PM2",
+    )
     assert instance["form"] == "absence"
-    assert "dataset_alternatives" not in codes(instance) and "dataset_unsupported" in codes(instance)
-    assert [d["dataset"] for d in instance["absence"][0]["datasets"]] == ["population_database", "gnomad"]
+    assert "dataset_alternatives" not in codes(
+        instance
+    ) and "dataset_unsupported" in codes(instance)
+    assert [d["dataset"] for d in instance["absence"][0]["datasets"]] == [
+        "population_database",
+        "gnomad",
+    ]
     assert instance["absence"][0]["datasets"][1]["instance_of_previous"] is True
 
-    example = describe("Allele frequency is ≥0.9% in general population databases (e.g. gnomAD) based on Popmax FAF.")
+    example = describe(
+        "Allele frequency is ≥0.9% in general population databases (e.g. gnomAD) based on Popmax FAF."
+    )
     assert "dataset_alternatives" not in codes(example)
     assert "dataset_unsupported" in codes(example)
 
@@ -1601,7 +1760,9 @@ def test_absence_and_a_bound_are_alternatives_only_when_or_joins_them():
     assert both["form"] == "single_threshold" and only(both)["scope"] == "max"
     assert both["absence"][0]["max_alleles"] == 0
 
-    count_or_bound = describe("<7 total alleles in gnomAD or <0.00005 (0.005%) in gnomAD subpopulations.")
+    count_or_bound = describe(
+        "<7 total alleles in gnomAD or <0.00005 (0.005%) in gnomAD subpopulations."
+    )
     assert "alternative_statements" in codes(count_or_bound)
     assert only(count_or_bound)["threshold_exact"] == "1/20000"
     assert kinds(count_or_bound) == ["alternate_count"]
@@ -1623,10 +1784,18 @@ def test_ranges_carry_their_displays_and_never_invent_a_comparator():
     item = only(bracketed)
     assert bracketed["form"] == "threshold_range"
     assert (item["comparator"], item["upper_comparator"]) == (None, None)
-    assert (item["threshold_exact"], item["upper_threshold_exact"]) == ("19/100000", "19/10000")
-    assert item["displays"] == ["0.019%", "0.19%"] and item["displays_disagree"] is False
+    assert (item["threshold_exact"], item["upper_threshold_exact"]) == (
+        "19/100000",
+        "19/10000",
+    )
+    assert (
+        item["displays"] == ["0.019%", "0.19%"] and item["displays_disagree"] is False
+    )
     assert "comparator_unspecified" in codes(bracketed)
-    assert (kinds(bracketed), item["scope"]) == (["site_allele_number"], "continental_population")
+    assert (kinds(bracketed), item["scope"]) == (
+        ["site_allele_number"],
+        "continental_population",
+    )
 
     closed = describe(
         "GnomAD v3 GrpMax filtering allele frequency ≥ 0.0002 and < 0.002 (0.02-0.2%) "
@@ -1634,15 +1803,26 @@ def test_ranges_carry_their_displays_and_never_invent_a_comparator():
     )
     item = only(closed)
     assert closed["form"] == "threshold_range"
-    assert (item["comparator"], item["threshold_exact"], item["upper_comparator"], item["upper_threshold_exact"]) == (
-        ">=", "1/5000", "<", "1/500",
+    assert (
+        item["comparator"],
+        item["threshold_exact"],
+        item["upper_comparator"],
+        item["upper_threshold_exact"],
+    ) == (
+        ">=",
+        "1/5000",
+        "<",
+        "1/500",
     )
     assert item["displays"] == ["0.02-0.2%"] and item["displays_disagree"] is False
 
     plain = describe("Allele frequency of 0.00071 - 0.0071.")
     item = only(plain)
     assert item["displays"] == [] and item["displays_disagree"] is False
-    assert (item["threshold_exact"], item["upper_threshold_exact"]) == ("71/100000", "71/10000")
+    assert (item["threshold_exact"], item["upper_threshold_exact"]) == (
+        "71/100000",
+        "71/10000",
+    )
 
 
 def test_absence_with_inheritance_conditioned_bounds_reports_every_bound():
@@ -1663,8 +1843,13 @@ def test_a_comparison_under_another_criterion_s_label_is_not_this_rule_s():
     assert labelled["form"] == "unrecognised"
     assert labelled["thresholds"] == []
     assert labelled["other_criterion_comparisons"] == [
-        {"comparator": ">=", "threshold_exact": "7/5000", "upper_threshold_exact": None,
-         "sentence": "BS1: Minor allele frequency >= 0.0014 (0.14%)", "read": True}
+        {
+            "comparator": ">=",
+            "threshold_exact": "7/5000",
+            "upper_threshold_exact": None,
+            "sentence": "BS1: Minor allele frequency >= 0.0014 (0.14%)",
+            "read": True,
+        }
     ]
     assert "other_criterion_threshold_only" in codes(labelled)
 
@@ -1688,7 +1873,9 @@ def test_statements_joined_without_a_full_stop_are_separated():
     )
     assert only(exception)["threshold_exact"] == "1/50000"
 
-    either = describe("Top-level haplogroup defining variants in individuals of that haplogroup OR Allele frequency > 0.02 (2%).")
+    either = describe(
+        "Top-level haplogroup defining variants in individuals of that haplogroup OR Allele frequency > 0.02 (2%)."
+    )
     assert only(either)["threshold_exact"] == "1/50"
     assert either["blocker"] == "unread_text"
 
@@ -1700,7 +1887,9 @@ def test_statements_joined_without_a_full_stop_are_separated():
     )
     assert restated["form"] == "absence" and restated["absence"][0]["max_alleles"] == 1
 
-    uncut = describe("(based on a prevalence of 1 in 5,000; rounded to 10%) FAF >0.004 in gnomAD.")
+    uncut = describe(
+        "(based on a prevalence of 1 in 5,000; rounded to 10%) FAF >0.004 in gnomAD."
+    )
     assert only(uncut)["threshold_exact"] == "1/250"
 
 
@@ -1711,7 +1900,11 @@ def test_brackets_are_reported_not_interpreted():
         "effects, such as Finnish, Amish, and “Remaining”)."
     )
     item = only(excluding)
-    assert (item["comparator"], item["threshold_exact"], item["upper_threshold_exact"]) == (">=", "1/2500", "3/2500")
+    assert (
+        item["comparator"],
+        item["threshold_exact"],
+        item["upper_threshold_exact"],
+    ) == (">=", "1/2500", "3/2500")
     assert "parenthetical_not_interpreted" in codes(excluding)
 
     nested = describe(
@@ -1722,8 +1915,14 @@ def test_brackets_are_reported_not_interpreted():
         "Asian) (PMID 22222222)."
     )
     item = only(nested)
-    assert (item["threshold_exact"], item["scope"], item["datasets"][0]["releases"]) == (
-        "1/250", "continental_population", ["3.1"],
+    assert (
+        item["threshold_exact"],
+        item["scope"],
+        item["datasets"][0]["releases"],
+    ) == (
+        "1/250",
+        "continental_population",
+        ["3.1"],
     )
     assert nested["text_fully_read"] is True
     assert set(kinds(nested)) == {"allele_count_unmarked", "population_restriction"}
@@ -1737,7 +1936,11 @@ def test_a_bound_written_in_the_other_order_and_a_version_note():
     item = only(note)
     assert item["bound"] == "lower95" and item["measure"] == "grpmax"
     assert item["datasets"][0]["unbounded"] is True
-    assert {"measure_ambiguous", "measure_confidence_in_bound", "parenthetical_not_interpreted"} <= codes(note)
+    assert {
+        "measure_ambiguous",
+        "measure_confidence_in_bound",
+        "parenthetical_not_interpreted",
+    } <= codes(note)
 
 
 def test_maximum_filter_allele_frequency_is_a_faf_at_its_maximum():
@@ -1748,7 +1951,11 @@ def test_maximum_filter_allele_frequency_is_a_faf_at_its_maximum():
         "outbred population(s)."
     )
     item = only(described)
-    assert (item["measure"], item["scope"], item["threshold_exact"]) == ("faf", "grpmax", "9/10000")
+    assert (item["measure"], item["scope"], item["threshold_exact"]) == (
+        "faf",
+        "grpmax",
+        "9/10000",
+    )
     assert [d["releases"] for d in item["datasets"]] == [["2.1"], ["3.1"]]
     assert described["guidance"]["scopes"] == ["grpmax"]
 
@@ -1763,3 +1970,18 @@ def test_a_bracket_cut_short_still_annotates_and_does_not_compare():
     assert only(cut)["sentences"] == ["0.004 (>0.4%"]
     assert [u["text"] for u in cut["unparsed"]] == ["AR)"]
     assert whole["text_fully_read"] is True
+
+
+def test_aliases_must_preserve_direction_and_inclusive_boundary():
+    from tooluniverse.frequency_evidence import parse_frequency_rule
+
+    for alias in ("<", "<=", ">", ">="):
+        rule = parse_frequency_rule(
+            "BS1",
+            "Strong",
+            f"FAF95 >=0.001 ({alias}0.1%) in gnomAD v4.1 joint grpmax",
+            "test",
+        )
+        assert rule["resolution_status"] == (
+            "resolved" if alias == ">=" else "unresolved"
+        )
