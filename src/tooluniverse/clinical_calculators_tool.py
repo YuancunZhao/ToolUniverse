@@ -2322,6 +2322,11 @@ def _acmg_classification_core(
         runtime_result = execute_resolution_snapshot(
             snapshot, evidence, combination_method, variant_context, **frequency_option
         )
+        # A warning the Released-scene enforcement attached to the result joins
+        # this request's own; `_with_warnings` would otherwise replace it.
+        enforcement_warnings = runtime_result.pop("warnings", None)
+        if enforcement_warnings:
+            warnings.extend(enforcement_warnings)
         if validated_frequency is not None:
             runtime_result["population_frequency"] = validated_frequency
         runtime_result.update(
