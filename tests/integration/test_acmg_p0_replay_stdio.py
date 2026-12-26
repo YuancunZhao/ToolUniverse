@@ -315,6 +315,15 @@ def _evidence(*records):
 
 
 def _arguments(context, rule_context, evidence, blocking_issues=None, mode="summary"):
+    spec = rule_context.get("specification")
+    if spec:
+        fixture_sets = {"GN003": "135640513", "GN019": "635003681"}
+        prefix = f"{spec['source_url']}#ruleSet-{fixture_sets[spec['id']]}-"
+        evidence = [
+            dict(row, rule_refs=[prefix + row["criterion"]])
+            if row["status"] == "met" else row
+            for row in evidence
+        ]
     return {
         "variant_context": dict(context),
         "rule_context": dict(rule_context, response_mode=mode),

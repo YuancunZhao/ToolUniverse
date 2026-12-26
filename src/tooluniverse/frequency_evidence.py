@@ -534,6 +534,8 @@ def _simple_frequency_expression(expression):
     # condition, exception or unsupported qualifier still fails closed.
     if len(expression) > 16384:
         return expression
+    # Registry modification labels are metadata. Keep all actual qualifiers.
+    expression = re.sub(r" (?:gene-specific|disease-specific|no change)$", "", expression)
     sentences = set(expression.split(". "))
     if len(sentences) == 1:
         expression = sentences.pop()

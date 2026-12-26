@@ -1883,7 +1883,7 @@ def _ev(criterion, status="not_assessed", strength=None, **extra):
         "strength": strength,
         "rationale": "synthetic public rule fact" if met else "",
         "source_refs": ["synthetic:public"] if met else [],
-        "rule_refs": ["synthetic:rule"] if met else [],
+        "rule_refs": [f"{SYNTHETIC_OFFICIAL_PAGE}#ruleSet-{SYNTHETIC_SPEC[2]}-{criterion}"] if met else [],
         "evidence_ids": [f"fact-{criterion}"] if met else [],
     }
     from helpers.acmg_sources import source_record

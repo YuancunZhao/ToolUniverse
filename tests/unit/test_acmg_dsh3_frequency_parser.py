@@ -1985,3 +1985,13 @@ def test_aliases_must_preserve_direction_and_inclusive_boundary():
         assert rule["resolution_status"] == (
             "resolved" if alias == ">=" else "unresolved"
         )
+
+
+def test_modification_label_does_not_hide_complete_rule_or_waive_conditions():
+    base = "Allele frequency > 0.01 in gnomAD v2.1.1 exomes"
+    for label in ("Gene-specific", "Disease-specific", "No change"):
+        for condition, expected in (("", "resolved"), (" unless mosaic", "unresolved")):
+            rule = parse_frequency_rule(
+                "BA1", "StandAlone", f"{base}{condition} {label}", "test"
+            )
+            assert rule["resolution_status"] == expected

@@ -240,13 +240,13 @@ def _readers():
     from tooluniverse import __file__ as package_root, __version__
     from tooluniverse.acmg_population_frequency import (
         AUTOSOMAL_DOMINANT,
-        PAGE_HOSTS,
         STRENGTHS,
         _official_rule,
         _page_rule,
     )
     from tooluniverse.clinical_calculators_tool import _ACMG_CRITERIA, _ACMG_RETIRED
     from tooluniverse.cspec_rules import (
+        PAGE_HOSTS,
         _canonical_strength,
         _criterion_dom,
         build_criterion_rules,
